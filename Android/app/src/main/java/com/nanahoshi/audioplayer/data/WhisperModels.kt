@@ -7,6 +7,8 @@ import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.playback.GeneratedSubtitles
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.net.URI
 
 internal const val WHISPER_MODEL_QWEN = "qwen-audio-3.1-asr"
@@ -20,8 +22,24 @@ internal const val QWEN_TEMP_BYTES = 1024L * 1024L * 1024L
 
 /** 文件转写轮询的总上限；服务端长期 RUNNING 时不能让任务永久占住串行队列。 */
 internal const val QWEN_POLL_TIMEOUT_MS = 30 * 60 * 1000L
+internal const val QWEN3_POLL_INTERVAL_MS = 3_000L
+internal const val QWEN3_RECOVERY_GRACE_MS = 15_000L
+internal val QWEN3_RETRY_BACKOFF_MS = longArrayOf(3_000L, 5_000L, 8_000L, 10_000L)
 
 internal const val QWEN_WHISPER_BASE = "https://dashscope.aliyuncs.com"
+
+@Serializable
+internal data class Qwen3RemoteJob(val jobId: String, val statusUrl: String, val resultUrl: String)
+
+private val qwen3RemoteJobJson = Json { ignoreUnknownKeys = true }
+
+internal fun encodeQwen3RemoteJob(job: Qwen3RemoteJob): String = qwen3RemoteJobJson.encodeToString(job)
+
+internal fun decodeQwen3RemoteJob(raw: String?): Qwen3RemoteJob? =
+    raw?.let { runCatching { qwen3RemoteJobJson.decodeFromString<Qwen3RemoteJob>(it) }.getOrNull() }
+        ?.takeIf { it.jobId.isNotBlank() && isQwen3RelativePath(it.statusUrl) && isQwen3RelativePath(it.resultUrl) }
+
+internal fun isQwen3RelativePath(path: String): Boolean = path.startsWith('/') && !path.startsWith("//")
 
 @StringRes
 internal fun whisperModelLabelRes(model: String): Int? = when (model) {
@@ -43,6 +61,18 @@ internal fun knownWhisperModel(model: String?): String? =
     }
 
 internal fun isCloudWhisperModel(model: String?): Boolean = model == WHISPER_MODEL_QWEN
+
+internal fun isResumableQwen3Remote(job: WhisperJobEntity): Boolean =
+    knownWhisperModel(job.model) == WHISPER_MODEL_QWEN3 && !job.remoteJobId.isNullOrBlank()
+
+internal fun isResumableRemoteWhisper(job: WhisperJobEntity): Boolean =
+    isResumableQwen3Remote(job) || (knownWhisperModel(job.model) == WHISPER_MODEL_QWEN && !job.remoteJobId.isNullOrBlank())
+
+internal fun canRunWhisperJob(job: WhisperJobEntity): Boolean =
+    (job.status == DownloadStatus.QUEUED ||
+        (job.status == DownloadStatus.RUNNING &&
+            (knownWhisperModel(job.model) != WHISPER_MODEL_QWEN3 || isResumableQwen3Remote(job)))) &&
+        job.fingerprint.isNotBlank() && (job.localPath != null || isResumableRemoteWhisper(job))
 
 /** 完全在本机运行的听写模型：没有地址和 API Key，模型文件下载到手机里。 */
 internal fun isOnDeviceWhisperModel(model: String?): Boolean = OfflineWhisperModel.fromId(model) != null
@@ -153,7 +183,234 @@ internal fun groupTimedPieces(pieces: List<WhisperCue>): List<WhisperCue> {
     return cues
 }
 
+private const val QWEN3_PAUSE_MS = 480L
+private const val QWEN3_TARGET_CUE_MS = 6_000L
+private const val QWEN3_TARGET_CUE_CHARS = 40
+private const val QWEN3_LOOKBACK_MS = 1_500L
+private const val QWEN3_SECONDARY_PAUSE_MS = 240L
+private const val QWEN3_MIN_CUE_MS = 1_000L
+private const val QWEN3_MIN_CUE_CHARS = 6
+private const val QWEN3_HARD_MAX_CUE_MS = 10_000L
+private const val QWEN3_HARD_MAX_CUE_CHARS = 50
+private const val QWEN3_ASR_MARKER = "<asr_text>"
+
 private val QWEN3_SENTENCE_END = charArrayOf('。', '！', '？', '!', '?').toSet()
+private val QWEN3_SOFT_BREAK = setOf('、', '，', ',', '；', ';')
+private val QWEN3_PUNCTUATION = Regex("""[\p{P}\s]+""")
+private val QWEN3_OPENING_PUNCTUATION = setOf(CharCategory.START_PUNCTUATION, CharCategory.INITIAL_QUOTE_PUNCTUATION)
+private val QWEN3_CLOSING_PUNCTUATION = setOf(CharCategory.END_PUNCTUATION, CharCategory.FINAL_QUOTE_PUNCTUATION)
+private val QWEN3_FORMAT_GAP_CATEGORIES = setOf(
+    CharCategory.DASH_PUNCTUATION,
+    CharCategory.START_PUNCTUATION,
+    CharCategory.END_PUNCTUATION,
+    CharCategory.CONNECTOR_PUNCTUATION,
+    CharCategory.OTHER_PUNCTUATION,
+    CharCategory.INITIAL_QUOTE_PUNCTUATION,
+    CharCategory.FINAL_QUOTE_PUNCTUATION,
+)
+
+/**
+ * 将 Qwen3-ASR 返回的词/字级时间戳按标点、停顿与长度限制合并为字幕条。
+ * 若同时提供了完整 `rawTranscript`，优先在不改动原有词序的前提下对齐恢复标点与空格。
+ */
+internal fun groupQwen3TimedPieces(pieces: List<WhisperCue>, rawTranscript: String = ""): List<WhisperCue> {
+    val cleaned = stripAsrTextMarker(pieces).filter { it.text.isNotBlank() }
+    if (cleaned.isEmpty()) return emptyList()
+    val formatted = attachTranscriptFormatting(cleaned, rawTranscript)
+    val workingPieces = formatted ?: cleaned
+    val insertAsciiSpaces = formatted == null
+    val words = workingPieces.indices.filter { workingPieces[it].text.isNotBlank() }
+    if (words.isEmpty()) return emptyList()
+
+    return buildList {
+        var first = 0
+        while (first < words.size) {
+            val startMs = workingPieces[words[first]].startMs
+            var previous = first
+            var characterCount = 0
+            var hasText = false
+            var sentenceEnded = false
+            var endsWithSoftBreak = false
+            var endsWithOpeningQuote = false
+            var softBreak: Int? = null
+            var shortPause: Int? = null
+            var next = first
+            while (next < words.size) {
+                val piece = workingPieces[words[next]]
+                val text = piece.text.trim()
+                val punctuationOnly = QWEN3_PUNCTUATION.matches(text)
+                val trailingPunctuation = punctuationOnly && text.first().category !in QWEN3_OPENING_PUNCTUATION
+                val characters = text.count { !it.isWhitespace() && !it.isLowSurrogate() }
+                val lastPiece = workingPieces[words[previous]]
+                val gap = piece.startMs - lastPiece.endMs
+                val candidateEndMs = maxOf(lastPiece.endMs, piece.endMs)
+                if (hasText && !trailingPunctuation && !endsWithOpeningQuote) {
+                    if (gap >= 0) {
+                        if (sentenceEnded || gap >= QWEN3_PAUSE_MS) break
+                        if (lastPiece.endMs - startMs >= QWEN3_MIN_CUE_MS &&
+                            characterCount >= QWEN3_MIN_CUE_CHARS
+                        ) {
+                            if (endsWithSoftBreak) softBreak = next
+                            if (gap >= QWEN3_SECONDARY_PAUSE_MS) shortPause = next
+                        }
+                        if (candidateEndMs - startMs > QWEN3_TARGET_CUE_MS ||
+                            characterCount + characters > QWEN3_TARGET_CUE_CHARS
+                        ) {
+                            val earliest = lastPiece.endMs - QWEN3_LOOKBACK_MS
+                            val cut = softBreak?.takeIf { workingPieces[words[it - 1]].endMs >= earliest }
+                                ?: shortPause?.takeIf { workingPieces[words[it - 1]].endMs >= earliest }
+                            if (cut != null) {
+                                next = cut
+                                break
+                            }
+                        }
+                    }
+                    if ((candidateEndMs - startMs > QWEN3_HARD_MAX_CUE_MS ||
+                            characterCount + characters > QWEN3_HARD_MAX_CUE_CHARS) &&
+                        (gap >= 0 || piece.startMs > startMs)
+                    ) {
+                        val earliest = lastPiece.endMs - QWEN3_LOOKBACK_MS
+                        val cut = findBestPauseCut(workingPieces, words, first, next, startMs, earliest)
+                        if (cut != null) next = cut
+                        break
+                    }
+                }
+                characterCount += characters
+                hasText = hasText || !punctuationOnly
+                val last = text.trimEnd { it.category in QWEN3_CLOSING_PUNCTUATION }.lastOrNull()
+                sentenceEnded = last in QWEN3_SENTENCE_END || (trailingPunctuation && sentenceEnded)
+                endsWithSoftBreak = last in QWEN3_SOFT_BREAK || (last == null && endsWithSoftBreak)
+                endsWithOpeningQuote = text.last().category in QWEN3_OPENING_PUNCTUATION
+                previous = next
+                next++
+            }
+            var cueEndMs = startMs + 1
+            for (index in first until next) {
+                cueEndMs = maxOf(cueEndMs, workingPieces[words[index]].endMs)
+            }
+            val slice = words.subList(first, next).map { workingPieces[it] }
+            val line = joinPieceTexts(slice, insertAsciiSpaces)
+            if (line.isNotEmpty()) {
+                add(WhisperCue(startMs, cueEndMs, line))
+            }
+            first = next
+        }
+    }
+}
+
+private fun stripAsrTextMarker(pieces: List<WhisperCue>): List<WhisperCue> {
+    val markerIndex = pieces.indexOfLast { it.text.contains(QWEN3_ASR_MARKER) }
+    if (markerIndex < 0) return pieces
+    val markerPiece = pieces[markerIndex]
+    val after = markerPiece.text.substringAfterLast(QWEN3_ASR_MARKER)
+    return buildList {
+        if (after.isNotBlank()) add(markerPiece.copy(text = after))
+        for (index in markerIndex + 1 until pieces.size) {
+            add(pieces[index])
+        }
+    }
+}
+
+private fun attachTranscriptFormatting(pieces: List<WhisperCue>, rawTranscript: String): List<WhisperCue>? {
+    val clean = qwen3TranscriptText(rawTranscript)
+    if (clean.isEmpty() || pieces.isEmpty()) return null
+    val texts = ArrayList<String>(pieces.size)
+    val matchStarts = IntArray(pieces.size)
+    val matchEnds = IntArray(pieces.size)
+    var cursor = 0
+    for (index in pieces.indices) {
+        val token = pieces[index].text.trim()
+        if (token.isEmpty()) return null
+        while (cursor < clean.length && !clean.startsWith(token, cursor, ignoreCase = true)) {
+            if (!isTranscriptFormatGapChar(clean[cursor])) return null
+            cursor++
+        }
+        if (cursor >= clean.length || !clean.startsWith(token, cursor, ignoreCase = true)) return null
+        matchStarts[index] = cursor
+        matchEnds[index] = cursor + token.length
+        texts += clean.substring(cursor, cursor + token.length)
+        cursor += token.length
+    }
+    val tail = clean.substring(cursor)
+    if (tail.any { !isTranscriptFormatGapChar(it) }) return null
+
+    if (matchStarts[0] > 0) {
+        texts[0] = clean.substring(0, matchStarts[0]) + texts[0]
+    }
+    for (index in 1 until pieces.size) {
+        val gap = clean.substring(matchEnds[index - 1], matchStarts[index])
+        if (gap.isEmpty()) continue
+        val splitAt = gap.indexOfFirst {
+            it.isWhitespace() || it.category in QWEN3_OPENING_PUNCTUATION
+        }
+        if (splitAt < 0) {
+            texts[index - 1] = texts[index - 1] + gap
+        } else {
+            texts[index - 1] = texts[index - 1] + gap.substring(0, splitAt)
+            texts[index] = gap.substring(splitAt) + texts[index]
+        }
+    }
+    val trimmedTail = tail.trimEnd()
+    if (trimmedTail.isNotEmpty()) {
+        texts[texts.lastIndex] = texts.last() + trimmedTail
+    }
+    return pieces.indices.map { index -> pieces[index].copy(text = texts[index]) }
+}
+
+private fun isTranscriptFormatGapChar(ch: Char): Boolean =
+    ch.isWhitespace() || ch == '～' || ch == '~' || ch.category in QWEN3_FORMAT_GAP_CATEGORIES
+
+private fun findBestPauseCut(
+    pieces: List<WhisperCue>,
+    words: List<Int>,
+    first: Int,
+    next: Int,
+    startMs: Long,
+    earliest: Long,
+): Int? {
+    var bestCut: Int? = null
+    var bestPause = 0L
+    var prefixChars = 0
+    var prefixHasText = false
+    for (left in first until next - 1) {
+        val leftPiece = pieces[words[left]]
+        val leftText = leftPiece.text.trim()
+        val leftPunctuationOnly = QWEN3_PUNCTUATION.matches(leftText)
+        prefixChars += leftText.count { !it.isWhitespace() && !it.isLowSurrogate() }
+        prefixHasText = prefixHasText || !leftPunctuationOnly
+        val leftEndsWithOpeningQuote = leftText.last().category in QWEN3_OPENING_PUNCTUATION
+        val candidate = left + 1
+        val rightPiece = pieces[words[candidate]]
+        val rightText = rightPiece.text.trim()
+        val rightTrailingPunctuation =
+            QWEN3_PUNCTUATION.matches(rightText) && rightText.first().category !in QWEN3_OPENING_PUNCTUATION
+        if (!prefixHasText || rightTrailingPunctuation || leftEndsWithOpeningQuote) continue
+        if (leftPiece.endMs < earliest) continue
+        if (leftPiece.endMs - startMs < QWEN3_MIN_CUE_MS || prefixChars < QWEN3_MIN_CUE_CHARS) continue
+        val pause = rightPiece.startMs - leftPiece.endMs
+        if (pause > 0L && pause >= bestPause) {
+            bestPause = pause
+            bestCut = candidate
+        }
+    }
+    return bestCut
+}
+
+private fun joinPieceTexts(pieces: List<WhisperCue>, insertAsciiSpaces: Boolean): String {
+    if (!insertAsciiSpaces) return qwen3TranscriptText(pieces.joinToString("") { it.text })
+    val builder = StringBuilder()
+    for (piece in pieces) {
+        val part = piece.text
+        if (builder.isNotEmpty() && part.isNotEmpty() && isAsciiAlphanumeric(builder.last()) && isAsciiAlphanumeric(part.first())) {
+            builder.append(' ')
+        }
+        builder.append(part)
+    }
+    return qwen3TranscriptText(builder.toString())
+}
+
+private fun isAsciiAlphanumeric(ch: Char): Boolean =
+    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
 
 internal fun qwenHttpOrigin(base: String): String? {
     val trimmed = base.trim()

@@ -168,6 +168,9 @@ interface WhisperDao {
     )
     suspend fun markRunningIfActive(id: Long, progress: Float): Int
 
+    @Query("UPDATE whisper_jobs SET status = 'RUNNING', progress = 0, error = NULL, translateStatus = NULL WHERE id = :id AND status = 'QUEUED'")
+    suspend fun startQueued(id: Long): Int
+
     @Query("UPDATE whisper_jobs SET progress = :progress WHERE id = :id")
     suspend fun setProgress(id: Long, progress: Float)
 
@@ -209,6 +212,9 @@ interface WhisperDao {
 
     @Query("UPDATE whisper_jobs SET error = :error, translateStatus = 'FAILED' WHERE translateStatus = 'RUNNING' AND NOT EXISTS (SELECT 1 FROM subtitle_publications WHERE whisperJobId = whisper_jobs.id)")
     suspend fun failInterruptedTranslations(error: String)
+
+    @Query("UPDATE whisper_jobs SET status = 'FAILED', error = :error WHERE status = 'RUNNING' AND model = :model AND remoteJobId IS NULL")
+    suspend fun failInterruptedModel(model: String, error: String)
 
     @Query("UPDATE whisper_jobs SET status = 'FAILED', error = :error WHERE id = :id")
     suspend fun fail(id: Long, error: String)

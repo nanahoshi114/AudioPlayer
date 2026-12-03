@@ -11,6 +11,7 @@
 - 公开客户端 [dlsite-manager](https://github.com/AcrylicShrimp/dlsite-manager/blob/main/crates/dm-api/src/client.rs)、[dlsite-utils](https://github.com/bhrevol/dlsite-utils/blob/main/src/dlsite_utils/__main__.py)（原始压缩包、商店跳转与分卷下载）
 - 2026-10-07 对 `RJ243448` 的 `product.json` 只读请求
 - 2026-10-08 对商店搜索、登录页，以及未登录时的 Play 地址做的只读请求
+- 2026-11-30 对 `RJ01701070` 及其关联多语言/翻译子项（`RJ01626280`、`RJ01741000`、`RJ01733509`、`RJ01701068`、`RJ01698802`）的 `product.json`、`product/info/ajax` 与作品网页只读请求
 
 下面凡是这次请求里看见的，标「实测」。只在客户端源码里看见、这次没亲自打到返回正文的，标「客户端」。没见过的取值不编。
 
@@ -64,7 +65,7 @@ Referer: https://www.dlsite.com/{站点}/
 
 ### 商店搜索
 
-自己搜索时 App 只查 `maniax`，固定 `language=jp`、`work_type=SOU`，每页 20 条。文字放进 `keyword`，声优或社团文字放进 `keyword_creator`；「全年龄」加 `age_category[0]=general`；标签用固定列表里的数字编号。排序对应关系：
+自己搜索时支持选择 `maniax`（同人）或 `girls`（女性向）站点，固定 `language=jp`、`work_type=SOU`，每页 20 条。文字放进 `keyword`，声优或社团文字放进 `keyword_creator`；「全年龄」加 `age_category[0]=general`；标签用固定列表里的数字编号；单选语言通过 `options[0]` 传入（`JPN`、`CHI_HANS`、`CHI_HANT`、`ENG`、`KO_KR`、`NM`）；开启「排除 AI」时通过 `options_not` 同时排除 `AIG` 与 `AIP`。排序对应关系：
 
 | App 里的排序 | `order` |
 | --- | --- |
@@ -77,13 +78,17 @@ Referer: https://www.dlsite.com/{站点}/
 | 评价数 | `review_d` |
 | 其它 | `trend` |
 
-搜索只在不是热门模式时发；没填搜索词，也没有标签、声优、社团、全年龄或排序时，热门列表只来自 asmr.one。其余情况 App 会同时查 asmr.one，再按 `canonicalWorkno` 合并，两边都有的用 asmr.one 的资料，并标「DLsite 也有」。
+搜索只在不是热门模式时发；没填搜索词，也没有标签、声优、社团、全年龄、语言筛选、排除 AI，且站点为 `maniax`、排序为默认时，热门列表只来自 asmr.one。当站点切为 `girls`、开启「排除 AI」或选择仅 DLsite 支持的语言（`KO_KR`、`NM`）时，跳过 asmr.one 搜索与 `lookupCatalog` 补查，仅搜 DLsite 并禁用「有字幕」开关（保留原勾选状态）；此情况下若无普通关键词且仅选了未映射标签，将标签名降级并入 DLsite `keyword`，避免两路同时跳过。其余情况 App 会同时并发查 asmr.one 和 DLsite：如果 DLsite 先返回而 asmr.one 仍在请求中，页面会先基于本页不可变基线展示临时合并结果（不推进任一来源页码）；两路都完成后再从同一基线重算最终结果，按 `canonicalWorkno` 合并（两边都有的仍优先保留 asmr.one 资料）并仅推进成功来源的页码。仅当本页 asmr.one 搜索未跳过且未失败时，才对本页新增且尚未收录的 DLsite 条目补查 `lookupCatalog`。
 
-商店返回的 `search_result` 是一段 HTML，App 先从卡片里取 RJ 号、标题、社团和封面，再用 `product.json` 补齐声优、标签、发售日和类型。补到的类型不是 `SOU` 的会丢掉。`product.json` 也拿不到时，退回作品网页读标题、社团和封面。
+商店返回的 `search_result` 是一段 HTML，App 先从卡片里取 RJ 号、标题、社团和封面，再用 `product.json`（非 `maniax` 站点返回空数组时回退查 `maniax`）补齐声优、标签、发售日和类型。补到的类型不是 `SOU` 的会丢掉。`product.json` 也拿不到时，退回作品网页读标题、社团和封面。
 
 ### 商品页和试听
 
-`showcase` 先请求 `product.json`，站点用返回的 `site_id`；然后打开作品网页取图库，图库为空时用 `product.json` 里的 `image_samples`。`product.json` 本身为空时，只从作品页读标题、社团、封面和试听。
+`showcase` 先请求 `product.json`，读取基础资料以及 `file_type`、`file_type_special`、`contents_file_size`、`intro_s` 与 `translation_info`；随后并发请求作品网页（站点优先使用 `site_id`，`/work/` 全部 404 时回退 `/announce/` 预告页；遇非 404 错误立即记录并停止继续探测，且在 `product.json` 已成功时保留商品资料）、单条 `product/info/ajax`（4 秒超时，读取 `dl_count_items`、`translators` 在售译者子项含 `dl_count` 与 `translation_info`；若当前为译者子项且 `translators` 为空，则在同 4 秒预算内补查 `parent_workno` 的 `product/info/ajax` 以保留同语言译者切换列表）以及 `chobitEmbeds`。图库优先取作品网页图片，为空时用 `product.json` 的 `image_samples`；短简介优先取 `intro_s`，为空时取清洗商城尾注后的网页 `<meta name="description">`；完整长简介优先解码网页 `__NUXT_DATA__` 的 `introductions`（带深度/环路保护），为空时回退 `.work_parts_container`，与短简介相同时隐藏。`product.json` 本身为空时（如仅存在预告页的作品），从作品页与 `__NUXT_DATA__` 兜底标题、社团、封面、短简介、长简介与试听，并在详情页顶部标注「预告」及拼接对应的 `/announce/` 浏览器链接。
+
+在线作品详情页（`OnlineWorkViewModel`）在切换或重载时立即清空旧作品状态（含格式/容量、短/长简介、预告标记与语言/译者列表），并**并发**请求 asmr.one（`loadWork`）与 DLsite（`showcase` + 已购校验）：DLsite 资料与已购状态一旦返回即先行渲染，不被较慢或挂起的 asmr.one 阻塞；`playTree` 通过单次去重并发加载器在初始加载与手动切换「DLsite Play」间共享结果，避免重复拉取；asmr.one 失败或超时也不会用阻塞式错误页覆盖已加载的 DLsite 内容。此外，仅在用户尚未手动切换来源标签时才执行初始自动切源。退出登录或成功切换账号后，重新进入同一作品时会清空并重新加载已购状态、Play 文件树和译者的已购标记。
+
+多语言与译者版本区块以 DLsite 已上架列表为主，合并补充 asmr.one `other_language_editions_in_db`（按 `source_id` / `workno` 及规范化语言代码与父项去重关联，不展示未确认的占位语言号）。打开包含在售译者的语言聚合父项时，优先按「已购 → asmr.one 已收录 → 销量最高」自动替换跳转到默认译者子项，单译者且无 `jaPost` 或本地入库目录时跳过额外站内补查直接跳转；在译者子项页始终保留「在售翻译版本」并高亮当前语言父项及异步补查同语言其他译者的「站内」与「已购」徽章。若语言父项未跳转或无在售译者，则隐藏「asmr.one 未收录」及 JA 缺失提示，改为显示「请选择翻译版本 / 暂无在售翻译版本」引导状态。点击其他语言或译者芯片时，导航层通过 `popUpTo` 替换当前详情页并保持 `launchSingleTop`，连续切换不堆叠返回栈。
 
 剪贴板导入在 asmr.one 确认未收录时，后台请求 `product.json` 取得标题和封面。由纯数字推断的候选在用户点击「查找作品」后才启动查询。空数组或 `404` 表示商品未找到，主动查找时底部提示「没有找到这部作品」。连接失败时显示对应的网络提示。查到商品后用 Play 的已购记录核对作品编号。已购作品在用户确认后才读取 Play 文件树并加入音频库，未购作品提供「查看详情页」。
 
@@ -97,15 +102,16 @@ Referer: https://www.dlsite.com/{站点}/
 
 ### 登录和已购
 
-登录在 WebView 里完成，也可以粘贴整段 Cookie。网页登录时，系统返回键先回到上一网页，网页历史用完后关闭弹窗。顶栏可刷新当前网页或直接关闭。两种登录方式成功后会再打开 Play 的登录页和 `api/authorize`，让 Play 也认这次登录。WebView 拿到的 Cookie 会先去掉 Cloudflare 项。Cookie 存在加密偏好里，App 不保存密码，也不把 Cookie 写进日志。
+登录在 WebView 里完成，也可以粘贴整段 Cookie。WebView 使用系统原生 Chromium User-Agent（与 `Sec-CH-UA*` Client Hints 保持一致），并在主框架 HTTP 错误处理中放行 Cloudflare 交互式 `403` 验证页（`Cf-Mitigated: challenge` 或 `login.dlsite.com` 403），仅对服务端硬错误或非验证 4xx 提示错误。网页登录时，系统返回键先回到上一网页，网页历史用完后关闭弹窗。顶栏可刷新当前网页或直接关闭。完成登录时从 `login.dlsite.com`、`www.dlsite.com`、`www.dlsite.com/maniax/`、`play.dlsite.com` 与 `play.dl.dlsite.com/api/v3/download/sign/cookie` 分别读取原始 Cookie 映射提交给 `loginWithWebCookies`（粘贴 Cookie 仍走 `loginWithCookie`），成功后会再打开 Play 的登录页和 `api/authorize`，让 Play 也认这次登录。保存时会去掉 Cloudflare 项；Cookie 存在加密偏好里，App 不保存密码，也不把 Cookie 写进日志。
+
+重新登录验证失败或取消时，当前会话、缓存和正在处理的请求继续有效。成功提交新会话或退出登录会清空会话缓存并使旧请求失效。新的验证尝试会阻止上一次尚未完成的验证提交。
 
 登录后不会自动列已购作品。打开「查看已购买作品」时：
 
-1. `GET /api/v3/content/count?last=0`，`user` 小于 1 就结束。
-2. `GET /api/v3/content/sales?last=0` 取编号和购买时间。
-3. 每 100 个编号一次 `POST /api/v3/content/works` 取标题、社团、封面和标签。
+1. 先在 `Dispatchers.IO` 异步读取 `noBackupFilesDir/dlsite-cache/purchases-v1.json`（按 Cookie 指纹 `accountHash` 隔离，不落盘明文 Cookie，且不提前写入内存 `owned`），若存在缓存立即渲染列表，并在顶栏下方以非阻塞进度条同步后台刷新。
+2. 增量同步携带上次服务端 `Date` 游标（提前 60 秒重叠）请求 `GET /api/v3/content/count?last={lastSyncSec}`；若 `user == 0` 仅更新游标并发布缓存里的权威 `ownedWorknos`；若 `user > 0` 或用户触发「全量重新同步」，则请求 `GET /api/v3/content/sales?last={last}` 与按每批 100 个 RJ 号并发请求 `POST /api/v3/content/works`，全部批次成功后原子合并并覆盖落盘（退出或换号时同步清理缓存）。
 
-判断某部作品是否已购买时，用 `canonicalWorkno` 对照这张表。作品详情里的「已购买内容」和「DLSite Play」文件区都靠它。
+已购页默认开启「仅音声（`workType == "SOU"`）」，支持关键字搜索（标题、RJ 号、社团、声优）及购买时间、发售日、更新时间、标题排序；卡片显示购买日期与非 `SOU` 类型徽章，并在「仅音声」过滤为空或搜索无结果时提供一键恢复操作。缓存内容被筛选为空时，后台刷新失败或登录失效的提示仍会显示。判断某部作品是否已购买时，用 `canonicalWorkno` 对照权威已购集合。作品详情里的「已购买内容」和「DLSite Play」文件区都靠它。
 
 补充安全与下载约束：WebView 登录后通过 `mergeDlsiteCookies` 过滤 `cf_`、`__cf`、`_cfuvid` 等条目保存，退出时清理 WebView Cookie。试听虽使用 `DLSITE` 来源但 `fileKey` 为空，请求不得携带 DLsite 登录凭证。部分下载及听写前置下载先选择完整原始包、Play 部分文件或取消（试听除外）；原始包使用独立桌面浏览器标识、登录会话和受限重定向以避免进入手机文件列表，严禁将 Play 媒体凭证发往任意下载主机，临时地址不得落库或写入日志（原始文件音质以作者上传为准，不承诺无损）。
 
@@ -115,7 +121,9 @@ Referer: https://www.dlsite.com/{站点}/
 
 1. `GET https://play.dl.dlsite.com/api/v3/download/sign/cookie?workno={编号}` 换带时效的目录地址和凭证。
 2. `GET {url}ziptree.json`。
-3. 播放或下载单个文件用 `{url}optimized/{optimized.name}`，带 Play 的 `Referer` 和登录 Cookie。
+3. 播放或下载单个文件用 `{url}optimized/{optimized.name}`，带 Play 的 `Referer` 和签发的媒体 Cookie。
+
+旧版和粘贴的 Cookie 在 `play.dl.dlsite.com` 上仅用于签名端点，WebView 从该端点读取的 Cookie 也使用同一范围。该主机的媒体路径和 `media.dlsite.com` 上的 Play 请求仅使用签发的媒体 Cookie。
 
 文件树的过滤：
 
@@ -124,13 +132,13 @@ Referer: https://www.dlsite.com/{站点}/
 - 音频按 `type` 或扩展名判断，扩展名认 `mp3`、`m4a`、`aac`、`wav`、`ogg`。
 - 非音频保留 `image`、`text` 类型及其它具有非加密 `optimized` 文件地址的条目；未知类型保留为普通文件，供外部应用打开。没有优化地址、加密或分段媒体的条目仍跳过。
 
-播放和下载前都会重新签一次目录地址。遇到 `403` 或 `404` 会再签一次并重试；`401` 提示「登录已失效，请重新登录」。下完的文件放在 `filesDir/dlsite/{作品编号}/`，之后播放读本地文件。
+播放、预览和下载会复用内存中的 Play 签名缓存（按 `sessionGeneration` 与 `canonicalWorkno` 隔离、并发 `CompletableDeferred` 去重，解析服务端 `expires` 并提前 60 秒过期、单次缓存上限 15 分钟；完整保留签发 `Set-Cookie` 路径作用域且绝不落盘或写入日志）。过期时间支持 Unix 秒或毫秒、带时区偏移的 ISO 时间及无偏移的本地时间。遇到 `403` 或 `404` 时携带上次签发 `signId` 条件失效缓存并再签一次重试；`401` 提示「登录已失效，请重新登录」。定位超过文件末尾遇到 `416` 时，播放器收到 Media3 的读取位置越界错误。下完的文件放在 `filesDir/dlsite/{作品编号}/`，之后播放读本地文件。
 
 试听行虽然来源也记成 DLsite，但 `fileKey` 为空。空 `fileKey` 的请求不带 DLsite 登录，避免把已购凭证发给试听地址。
 
 文本文件同样最多读 512KB，超过时在末尾加「…（只显示前面一段）」；`401` 表示登录失效。
 
-未知类型的远端文件点击「使用其他应用打开」后暂存到 `cacheDir/external-open`。预览请求在内存中保留作品号和优化文件身份，传输前重新获取授权，遇到 401/403 时最多再获取一次；Cookie 仅提供给本次签发地址的 HTTPS 主机及默认端口，跳转到其它主机时不携带。外部应用只收到暂存文件的临时只读 content URI，不收到地址或凭证。已有原始本地文件优先使用；缺少本地副本且没有单文件地址时提示重新下载完整包。
+未知类型的远端文件点击「使用其他应用打开」后暂存到 `cacheDir/external-open`。预览请求在内存中保留作品号和优化文件身份，传输前获取授权，遇到 401/403/404 时携带上次签名条件重签并最多再尝试一次；Cookie 按签发路径作用域仅提供给同主机受信任的 DLsite 地址，跳转到其它路径或主机时不泄露多余 Cookie。外部应用只收到暂存文件的临时只读 content URI，不收到地址或凭证。已有原始本地文件优先使用；缺少本地副本且没有单文件地址时提示重新下载完整包。
 
 ### 原始压缩包
 
@@ -237,7 +245,7 @@ GET https://www.dlsite.com/{站点}/fsr/ajax/=/language/jp/keyword/ASMR/order/tr
 
 ### 2.1 `product.json`（实测）
 
-2026-10-07，`RJ243448`。
+2026-10-07，`RJ243448`；2026-11-30，`RJ01701070`、`RJ01626280`、`RJ01741000`。
 
 ```http
 GET https://www.dlsite.com/{站点}/api/=/product.json?workno=RJ243448&locale=zh_CN
@@ -268,8 +276,12 @@ GET https://www.dlsite.com/{站点}/api/=/product.json?workno=RJ243448&locale=zh
 | `contents_file_size` | 整数 | 文件总字节数 |
 | `site_id` | `home` | 作品实际所在站点 |
 | `contents` | 数组 | 文件名清单。每一项有 `file_name`、`extension`、`file_size`、`workno`，没有网址 |
+| `on_sale` | 整数 `0` 或 `1` | 是否直接可售（语言聚合父项常见为 `0`，原版和在售译者子项为 `1`） |
+| `options` | 字符串，如 `SND#DLP#REV#CHI_HANT` | 用 `#` 分隔的标记代码 |
+| `language_editions` | 数组 | 同一作品各语言版本列表，每项含 `workno`、`edition_id`、`edition_type`、`display_order`、`label`、`lang`。**包含尚未上架的占位语言号**，且即便请求带 `locale=zh_CN`，`label` 仍保持日文（如 `日本語`、`簡体中文`、`繁体中文`） |
+| `translation_info` | 对象 | 翻译关系信息，含 `is_original`、`is_parent`、`is_child`、`is_volunteer`、`is_translation_agree`、`is_translation_bonus_child`、`original_workno`、`parent_workno`、`child_worknos`、`lang`、`translation_bonus_langs`、`translation_status_for_translator` |
 
-`contents` 不能拿来播放或下载。
+`contents` 不能拿来播放或下载。多语言聚合父项（`is_parent: true`，如 `RJ01701070`）的 `contents` 为空数组、`contents_file_size` 为 `0`，实际文件挂在翻译者子项（如 `RJ01741000`）上；`language_editions` 包含未上架占位号，详见 2.5 节。
 
 客户端把 `age_category` 收成：`1` 全年龄，`2` R-15，`3` 成人。`work_type` 收成：
 
@@ -303,24 +315,31 @@ GET https://www.dlsite.com/{站点}/api/=/product.json?workno=RJ243448&locale=zh
 
 书籍还有 `book_type`：`comic`、`magazine`、`publication`、`oneshot`。音声作品不一定有这项。
 
-### 2.2 `product/info/ajax`（客户端）
+### 2.2 `product/info/ajax`（实测）
 
 ```http
 GET https://www.dlsite.com/maniax/product/info/ajax?product_id=RJ243448
+GET https://www.dlsite.com/maniax/product/info/ajax?product_id=RJ01701070&locale=zh_CN
+GET https://www.dlsite.com/maniax/product/info/ajax?product_id=RJ01626280,RJ01701068,RJ01741000
 ```
 
-客户端把返回当成一个 JSON 对象，用 RJ 号当键，取出这一条。它读取的字段：
+2026-11-30 实测支持单条查询与英文逗号分隔的批量查询，可选 `locale` 参数（如 `zh_CN`）。返回为一个以 RJ 号为键的 JSON 对象，不存在或未公开的编号不会出现在返回键中。结合公开客户端读取与 2026-11-30 实测，常用字段如下：
 
-| 字段 | 客户端怎么用 |
+| 字段 | 怎么用 / 实测情况 |
 | --- | --- |
-| `age_category` | 整数，对照上一节 |
-| `work_type` | 类型代码 |
-| `book_type.value` | 书籍形态。没有就跳过 |
-| `regist_date` | `2019-01-13 16:00:00` 这种时间 |
-| `options` | 用 `#` 拼起来的标记代码，例如语言。对不上上一节代码表的片段会丢掉 |
-| `site_id`、`maker_id`、`work_name` | 和 `product.json` 同一类资料 |
+| `age_category` | 整数，对照上一节（客户端） |
+| `work_type` | 类型代码（客户端） |
+| `book_type.value` | 书籍形态。没有就跳过（客户端） |
+| `regist_date` | `2019-01-13 16:00:00` 这种时间（客户端） |
+| `options` | 用 `#` 拼起来的标记代码，例如语言。对不上上一节代码表的片段会丢掉（客户端 / 实测） |
+| `site_id`、`maker_id`、`work_name` | 和 `product.json` 同一类资料（客户端 / 实测） |
+| `on_sale` / `is_sale` | 实测语言聚合父项为 `on_sale: 0`、`is_sale: true`，在售原版与译者子项为 `on_sale: 1`、`is_sale: true`，未上架占位父项为 `on_sale: 0`、`is_sale: false` |
+| `dl_count` / `dl_count_total` | 单作销量与全语言汇总销量。`dl_count_total` 仅在单条查询时返回，逗号批量查询时为 `null` |
+| `dl_count_items` | **仅单条查询返回**（批量查询时为 `null`），数组只包含当前已上架可切换的语言版本（不含未上架占位号）。每项含 `workno`、`edition_id`、`edition_type`、`display_order`、`label`、`lang`、`dl_count`、`display_label`；`display_label` 随 `locale` 变（如 `locale=zh_CN` 下为 `日语`、`繁体中文`） |
+| `translation_info` | 结构与 `product.json` 一致，另多出 `production_trade_price_rate` 字段 |
+| `translators` | **仅单条或批量查询中包含语言聚合父项（如 `RJ01701070`）时非空**，列出该语言下当前在售的翻译者子项数组（含 `product_id`、`maker_name`、`on_sale`、`is_sale`、`down_url`、`translation_info` 等；未在售子项不在此数组内）；查询原版或子项自身时为 `null` |
 
-2026-10-08 对这个地址的请求没有连上，所以不把「这次返回里还有哪些键」写死。要完整字段时用 `product.json`。
+该接口不返回 `language_editions` 字段；要完整商品文件列表时仍用 `product.json`。
 
 ### 2.3 作品网页（客户端）
 
@@ -362,6 +381,28 @@ GET https://www.dlsite.com/maniax/circle/profile/=/maker_id/{社团编号}.html/
 ```
 
 社团编号形如 `RG` 加数字。客户端打开这页是为了补社团资料，不是为了拿音频。
+
+### 2.5 多语言版本与翻译子项（实测）
+
+播放器已按以下三层结构解析 `product/info/ajax` 的 `dl_count_items`、`translators`、`translation_info` 及网页已过滤语言列表，并在详情页提供多语言版本与在售译者子项的替换式跳转。跳转目标仅接受 `RJ`、`VJ`、`BJ` 加数字的作品编号。
+
+2026-11-30 对 `RJ01701070` 及其关联编号的实测表明，DLsite 的官方翻译作品采用**原版 — 语言聚合父项 — 翻译者子项**三层结构：
+
+| 角色 | 实测编号 | `translation_info` 关键取值 | 商品页 / 文件特征 |
+| --- | --- | --- | --- |
+| 日语原版 | `RJ01626280` | `is_original: true`、`is_parent: false`、`is_child: false`、`is_translation_agree: true`、`lang: null` | `product.json` 带 `on_sale: 1` 与完整 `contents`（`RJ01626280.zip`），另附按语言统计申请/在售数的 `translation_status_for_translator`；网页 HTTP 200 |
+| 语言聚合父项（繁体中文） | `RJ01701070` | `is_original: false`、`is_parent: true`、`is_child: false`、`original_workno: "RJ01626280"`、`child_worknos: ["RJ01741000", "RJ01733509"]`、`lang: "CHI_HANT"` | 网页语言选择区跳转的入口号，网页 HTTP 200，页面下方「翻译者」区指向 `?locale=zh_CN&select=RJ01741000`；`product.json` 中 `on_sale: 0`、**`contents_file_size: 0`、`contents: []`**；`product/info/ajax` 中 `is_sale: true` 并返回 `translators` 数组 |
+| 在售翻译者子项（文森） | `RJ01741000` | `is_original: false`、`is_parent: false`、`is_child: true`、`original_workno: "RJ01626280"`、`parent_workno: "RJ01701070"`、`lang: "CHI_HANT"` | `product.json` 中 `on_sale: 1`，实际文件挂在这里（`contents_file_size: 2250003163`，`contents` 含 `RJ01741000.zip`）；直接请求 `/home/work/=/product_id/RJ01741000.html/?locale=zh_CN` 返回 **HTTP 302**，重定向至 `/home/work/=/product_id/RJ01701070.html?translation=RJ01741000` |
+| 未在售翻译者子项 | `RJ01733509` | 出现在 `RJ01701070` 的 `child_worknos` 中 | `product.json` 返回 `[]`，不出现在 `product/info/ajax` 返回键或父项 `translators` 中 |
+| 未上架占位语言父项（简中 / 英语） | `RJ01701068` / `RJ01698802` | `is_parent: true`、`original_workno: "RJ01626280"`（`RJ01701068` 含未上架 `child_worknos: ["RJ01713850", "RJ01755811"]`） | 仍出现在 `product.json` 的 `language_editions` 中，但单独请求 `RJ01701068` 的 `product.json` 返回 `[]`，网页返回 **HTTP 404**；`product/info/ajax` 可查到 `on_sale: 0`、`is_sale: false`、`dl_count: 0` |
+
+三处数据来源的多语言字段差异：
+
+| 来源 | 返回内容与限制 |
+| --- | --- |
+| `product.json` | 对 `RJ01626280`、`RJ01701070`、`RJ01741000` 均返回相同的全部 6 项 `language_editions`（`RJ01626280` `JPN`、`RJ01698802` `ENG`、`RJ01701068` `CHI_HANS`、`RJ01701070` `CHI_HANT`、`RJ01698804` `KO_KR`、`RJ01718191` `THA`）。**包含未上架占位语言号**，且即使传 `locale=zh_CN`，`label` 仍为日文；不含 `translators` |
+| `product/info/ajax` | 不返回 `language_editions`。**单条查询**时返回 `dl_count_items`（本例仅含已上架可切换的 `RJ01626280` 和 `RJ01701070` 两项，且 `display_label` 随 `locale` 本地化）与 `dl_count_total`；**批量查询多个 RJ 号时这两项为 `null`**。查询到语言父项时额外返回仅含在售子项的 `translators` |
+| 作品网页 HTML | 桌面端与播放器使用的 Android 移动端 `User-Agent` 实测均返回新版 Nuxt 页面结构（未出现旧版 `.work_edition_linklist`）。语言选择区位于 `.c-workEdition > .c-workEdition__list`，链接为 `a.c-workEdition__item--language`（当前项带 `.c-workEdition__item--active`），只列已上架语言；页面 `<script id="__NUXT_DATA__">` 中的 `language_editions` 同样只含已上架的 2 项（字段为 `product_id`、`edition_id`、`display_label`、`dl_count`、`url`、`lang` 数组） |
 
 ## 3. 登录
 
@@ -527,7 +568,7 @@ GET {url}ziptree.json
 GET {url}optimized/{optimized.name}
 ```
 
-这就是已购作品里单个文件的地址。音频播放器把这个地址交给播放器即可，请求仍要带登录 cookie，并带 `Referer: https://play.dlsite.com/`。凭证过期就回到 4.2 重要一次。
+这就是已购作品里单个文件的地址。音频播放器把这个地址交给播放器即可，请求使用第 4.2 节签发的媒体 Cookie 和 `Referer: https://play.dlsite.com/`。凭证过期就回到 4.2 重要一次。
 
 Play 单文件模式跳过没有 `optimized` 的文件，不把原始相对路径当成 Play 文件名。完整原始包使用下一节的独立入口。
 

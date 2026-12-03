@@ -102,6 +102,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -135,8 +136,13 @@ import com.nanahoshi.audioplayer.bilibili.BilibiliException
 import com.nanahoshi.audioplayer.bilibili.QrPoll
 import com.nanahoshi.audioplayer.bilibili.qrBitmap
 import com.nanahoshi.audioplayer.data.toHttps
+import com.nanahoshi.audioplayer.data.ByteSizeFormatter
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.DlsiteLanguageEdition
+import com.nanahoshi.audioplayer.dlsite.DlsiteTranslationInfo
 import com.nanahoshi.audioplayer.asmr.AsmrCatalogItem
+import com.nanahoshi.audioplayer.asmr.AsmrClient
+import com.nanahoshi.audioplayer.asmr.AsmrLanguageEdition
 import com.nanahoshi.audioplayer.asmr.AsmrNode
 import com.nanahoshi.audioplayer.asmr.AsmrWork
 import com.nanahoshi.audioplayer.asmr.CatalogLookup
@@ -191,12 +197,17 @@ import com.nanahoshi.audioplayer.ui.library.observeFolderListing
 import com.nanahoshi.audioplayer.ui.library.observeWorkPath
 import com.nanahoshi.audioplayer.ui.library.observeWorkSubtitleTrackIds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -237,28 +248,32 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         if (jaPosts.isNotEmpty()) add(WorkFileSource.JAPANESE_ASMR)
     }
 
-    var work by mutableStateOf<AsmrWork?>(null)
-        private set
-    var facts by mutableStateOf<WorkFacts?>(null)
-        private set
-    var coverUrl by mutableStateOf<String?>(null)
-        private set
-    var purchased by mutableStateOf(false)
-        private set
-    var asmrMissing by mutableStateOf(false)
-        private set
-    var dlsiteSite by mutableStateOf("maniax")
-        private set
-    var gallery by mutableStateOf<List<String>>(emptyList())
-        private set
-    var trials by mutableStateOf<List<com.nanahoshi.audioplayer.dlsite.RemotePlayable>>(emptyList())
-        private set
+    private val progressive = OnlineWorkProgressiveState()
+    private val playTreeLoader = SingleFlightPlayTreeLoader(viewModelScope)
+
+    val work: AsmrWork? get() = progressive.work
+    val facts: WorkFacts? get() = progressive.facts
+    val coverUrl: String? get() = progressive.coverUrl
+    val purchased: Boolean get() = progressive.purchased
+    val asmrMissing: Boolean get() = progressive.asmrMissing
+    val dlsiteSite: String get() = progressive.dlsiteSite
+    val gallery: List<String> get() = progressive.gallery
+    val trials: List<com.nanahoshi.audioplayer.dlsite.RemotePlayable> get() = progressive.trials
+    val fileType: String get() = progressive.fileType
+    val fileTypeSpecial: String get() = progressive.fileTypeSpecial
+    val contentsFileSizeBytes: Long get() = progressive.contentsFileSizeBytes
+    val shortIntro: String get() = progressive.shortIntro
+    val fullIntro: String get() = progressive.fullIntro
+    val isAnnounce: Boolean get() = progressive.isAnnounce
+    val isTranslationParent: Boolean get() = progressive.isTranslationParent
+    val autoRedirectWorkno: String? get() = progressive.autoRedirectWorkno
+    val languageOptions: List<WorkLanguageOption> get() = progressive.languageOptions
+    val translatorOptions: List<WorkTranslatorOption> get() = progressive.translatorOptions
+    val fileSummary: String get() = formatWorkFileSummary(fileType, fileTypeSpecial, contentsFileSizeBytes)
     var allowGallery by mutableStateOf(false)
         private set
-    var showPlay by mutableStateOf(false)
-        private set
-    var fileSource by mutableStateOf(WorkFileSource.ASMR)
-        private set
+    val showPlay: Boolean get() = progressive.showPlay
+    val fileSource: WorkFileSource get() = progressive.fileSource
     var downloadedPlay by mutableStateOf<Set<String>>(emptySet())
         private set
     var downloadedAsmr by mutableStateOf<Set<String>>(emptySet())
@@ -267,10 +282,8 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var playFiles by mutableStateOf<List<com.nanahoshi.audioplayer.dlsite.PlayEntry>>(emptyList())
         private set
-    var error by mutableStateOf<String?>(null)
-        private set
-    var busy by mutableStateOf(false)
-        private set
+    val error: String? get() = progressive.error
+    val busy: Boolean get() = progressive.busy
     var working by mutableStateOf(false)
         private set
     var usingLibrary by mutableStateOf(false)
@@ -331,11 +344,15 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
     private val libraryStack = mutableListOf<Long>()
     private val nodeStack = mutableListOf<AsmrNode>()
     private val playStack = mutableListOf<com.nanahoshi.audioplayer.dlsite.PlayEntry>()
-    private var playRoot = emptyList<com.nanahoshi.audioplayer.dlsite.PlayEntry>()
+    private var playRoot: List<com.nanahoshi.audioplayer.dlsite.PlayEntry>
+        get() = progressive.playRoot
+        set(value) { progressive.playRoot = value }
     private val browseRequest = MutableStateFlow<WorkFolderRequest?>(null)
     private var loadJob: Job? = null
-    private var loadRevision = 0L
-    private var sourceRevision = 0L
+    private val loadRevision: Long get() = progressive.loadRevision
+    private var sourceRevision: Long
+        get() = progressive.sourceRevision
+        set(value) { progressive.sourceRevision = value }
 
     init {
         viewModelScope.launch {
@@ -383,18 +400,20 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
 
     fun load(sourceId: String, metered: Boolean, force: Boolean = false,
         jaPost: String? = initialJaPost) {
-        val sameRoute = sourceKey == sourceId && initialJaPost == jaPost
         routeSourceKey.value = sourceId
         initialJaPost = jaPost
-        if (!force && sameRoute && (facts != null || loadJob?.isActive == true)) {
+        val revision = progressive.beginLoad(
+            sourceId, jaPost, graph.dlsite.committedSessionGeneration, force, loadJob?.isActive == true,
+        )
+        if (revision == null) {
             if (facts != null) refreshDownloads(sourceId)
             return
         }
-        val revision = ++loadRevision
         val initialSourceRevision = sourceRevision
         loadJob?.cancel()
         jaJob?.cancel()
         jaDiscovery?.cancel()
+        playTreeLoader.reset()
         jaPosts = emptyList()
         jaSelected = null
         jaArticle = null
@@ -404,25 +423,22 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         jaChecked = false
         jaDiscoveryFailed = false
         verifyingJaRefresh = false
-        work = null
-        facts = null
-        purchased = false
+        libraryLink = null
+        playFolders = emptyList()
+        playFiles = emptyList()
+        nodeFolders = emptyList()
+        nodeFiles = emptyList()
+        nodeStack.clear()
+        playStack.clear()
+        libraryStack.clear()
+        usingLibrary = false
+        browseRequest.value = null
+        libraryListing = null
+        downloadedPlay = emptySet()
+        downloadedAsmr = emptySet()
+        allowGallery = !metered
+        publishNodes()
         loadJob = viewModelScope.launch {
-            busy = true
-            error = null
-            nodeStack.clear()
-            playStack.clear()
-            libraryStack.clear()
-            playRoot = emptyList()
-            showPlay = false
-            usingLibrary = false
-            browseRequest.value = null
-            libraryListing = null
-            fileSource = WorkFileSource.ASMR
-            publishNodes()
-            downloadedPlay = emptySet()
-            downloadedAsmr = emptySet()
-            allowGallery = !metered
             try {
                 val (link, existing) = withContext(Dispatchers.IO) {
                     val folders = graph.db.folders().all()
@@ -438,9 +454,9 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
                     known.firstOrNull { it.postId == id } ?: graph.japaneseAsmr.postRef(id) ?: JaPostRef(id, sourceId, getApplication<Application>().getString(R.string.online_post_fallback_title, id), null, JapaneseAsmrClient.postUrl(id), null)
                 } + known).distinctBy { it.postId }
                 if (jaPosts.isNotEmpty() && jaPost != null) {
-                    facts = jaPosts.first().facts()
-                    coverUrl = jaPosts.first().coverUri
-                    fileSource = WorkFileSource.JAPANESE_ASMR
+                    progressive.facts = jaPosts.first().facts()
+                    progressive.coverUrl = jaPosts.first().coverUri
+                    progressive.fileSource = WorkFileSource.JAPANESE_ASMR
                     publishLocation()
                     (jaPosts.firstOrNull { it.postId == jaPost } ?: jaPosts.singleOrNull())?.let(::openJaPost)
                 }
@@ -450,101 +466,66 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
                 if (original != null && localFacts != null &&
                     initialSourceRevision == sourceRevision && fileSource != WorkFileSource.JAPANESE_ASMR
                 ) {
-                    facts = localFacts
-                    coverUrl = existing.coverUri
-                    fileSource = WorkFileSource.PLAY
+                    progressive.facts = localFacts
+                    progressive.coverUrl = existing.coverUri
+                    progressive.fileSource = WorkFileSource.PLAY
                     showOriginalLibrary(original)
                 }
-                var missing = false
-                val loaded = try {
-                    graph.asmr.loadWork(sourceId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    missing = (failure as? AsmrException)?.kind == AsmrErrorKind.NOT_FOUND
-                    if (!missing) graph.showError(failure, R.string.online_asmr_connection_failed)
-                    null
-                }
-                val page = try {
-                    graph.dlsite.showcase(sourceId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-                if (revision != loadRevision) return@launch
-                work = loaded
-                val pageFacts = page?.facts()
-                val nextFacts = loaded?.facts() ?: pageFacts ?: localFacts ?: jaArticle?.let { article ->
-                    article.post.facts(article.voiceActors)
-                } ?: jaPosts.firstOrNull()?.facts()
-                if (nextFacts == null) {
-                    facts = null
-                    error = getApplication<Application>().getString(R.string.online_work_not_found)
-                    return@launch
-                }
-                facts = nextFacts
-                dlsiteSite = page?.siteId?.filter { it.isLetter() }?.ifBlank { null } ?: "maniax"
-                coverUrl = loaded?.coverUrl ?: page?.coverUrl ?: existing?.coverUri ?: jaArticle?.post?.coverUri ?: jaPosts.firstOrNull()?.coverUri
-                gallery = page?.gallery.orEmpty()
-                trials = page?.trials.orEmpty().map { clip ->
-                    clip.copy(artist = nextFacts.circle.ifBlank { null }, coverUri = coverUrl)
-                }
-                asmrMissing = missing
-                purchased = try {
-                    graph.dlsite.isPurchased(nextFacts.sourceId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    false
-                }
-                if (revision != loadRevision) return@launch
-                if (purchased && originalRootId == null && playRoot.isEmpty()) {
-                    playRoot = try {
-                        graph.dlsite.playTree(nextFacts.sourceId, nextFacts.circle, coverUrl)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        graph.showError(failure, R.string.online_read_files_failed)
-                        emptyList()
-                    }
-                }
-                if (revision != loadRevision) return@launch
-                val localRoot = originalRootId
-                if (initialSourceRevision != sourceRevision || fileSource == WorkFileSource.JAPANESE_ASMR) {
-                    if (fileSource == WorkFileSource.ASMR && !usingLibrary) publishNodes()
-                } else if (localRoot != null) {
-                    fileSource = WorkFileSource.PLAY
-                    showOriginalLibrary(localRoot)
-                } else if (purchased && playRoot.isNotEmpty()) {
-                    fileSource = WorkFileSource.PLAY
-                    showPlay = true
-                    usingLibrary = false
-                    browseRequest.value = null
-                    publishPlay()
-
-                } else if (fileSource == WorkFileSource.PLAY) {
-                    useFallbackFileSource()
-                } else if (loaded == null && jaPosts.isNotEmpty()) {
-                    useFileSource(WorkFileSource.JAPANESE_ASMR)
-                } else if (loaded != null && existing != null && graph.library.hasSavedAsmr(existing) && existing.id == localRootId) {
-                    showPlay = false
-                    showLibrary(existing.id)
-                } else if (loaded != null) {
-                    showPlay = false
-                    usingLibrary = false
-                    publishNodes()
-                } else {
-                    showPlay = false
-                    usingLibrary = false
-                }
-                refreshDownloads(nextFacts.sourceId)
+                runProgressiveWorkLoad(
+                    state = progressive,
+                    playTreeLoader = playTreeLoader,
+                    revision = revision,
+                    initialSourceRevision = initialSourceRevision,
+                    sourceId = sourceId,
+                    existingCoverUri = existing?.coverUri,
+                    localFacts = localFacts,
+                    currentOriginalRootId = { originalRootId },
+                    currentLibraryFolderId = { libraryFolderId },
+                    onBackfillWorkMeta = graph.library::backfillWorkMeta,
+                    currentLocalRootId = { localRootId },
+                    isUsingLibrary = { usingLibrary },
+                    currentLibraryRequest = { browseRequest.value },
+                    currentJaPosts = { jaPosts },
+                    currentJaArticle = { jaArticle },
+                    hasExplicitJaPost = jaPost != null,
+                    fetchAsmr = graph.asmr::loadWork,
+                    fetchShowcase = graph.dlsite::showcase,
+                    checkPurchased = graph.dlsite::isPurchased,
+                    cachedPurchased = graph.dlsite::cachedPurchased,
+                    lookupAsmrCatalog = graph.asmr::lookupCatalog,
+                    fetchPlayTree = graph.dlsite::playTree,
+                    hasSavedAsmr = { existing != null && existing.id == localRootId && graph.library.hasSavedAsmr(existing) },
+                    onShowOriginalLibrary = ::showOriginalLibrary,
+                    onShowLibrary = { rootId ->
+                        progressive.showPlay = false
+                        showLibrary(rootId)
+                    },
+                    onClearLibrary = {
+                        progressive.showPlay = false
+                        usingLibrary = false
+                    },
+                    onPublishPlay = {
+                        usingLibrary = false
+                        browseRequest.value = null
+                        publishPlay()
+                    },
+                    onPublishNodes = {
+                        usingLibrary = false
+                        publishNodes()
+                    },
+                    onFallbackFileSource = ::useFallbackFileSource,
+                    onSelectJapaneseAsmr = { useFileSource(WorkFileSource.JAPANESE_ASMR) },
+                    onRefreshDownloads = ::refreshDownloads,
+                    onAsmrError = { failure -> graph.showError(failure, R.string.online_asmr_connection_failed) },
+                    onPlayTreeError = { failure -> graph.showError(failure, R.string.online_read_files_failed) },
+                    notFoundMessage = { getApplication<Application>().getString(R.string.online_work_not_found) },
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (revision == loadRevision) error = getApplication<Application>().resolveUserError(failure, R.string.online_connection_failed)
+                if (revision == loadRevision) progressive.error = getApplication<Application>().resolveUserError(failure, R.string.online_connection_failed)
             } finally {
-                if (revision == loadRevision) busy = false
+                if (revision == loadRevision) progressive.busy = false
             }
         }
     }
@@ -553,9 +534,9 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         if (source == fileSource) return
         if (source == WorkFileSource.PLAY && !purchased && originalRootId == null) return
         sourceRevision += 1
-        fileSource = source
+        progressive.fileSource = source
         if (source == WorkFileSource.JAPANESE_ASMR) {
-            showPlay = false
+            progressive.showPlay = false
             usingLibrary = false
             browseRequest.value = null
             publishLocation()
@@ -569,7 +550,7 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
             }
             showRemotePlay()
         } else {
-            showPlay = false
+            progressive.showPlay = false
             usingLibrary = false
             browseRequest.value = null
             publishNodes()
@@ -582,7 +563,7 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
             useFallbackFileSource()
             return
         }
-        showPlay = true
+        progressive.showPlay = true
         usingLibrary = false
         browseRequest.value = null
         publishPlay()
@@ -590,25 +571,25 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         val currentLoad = loadRevision
         val currentSource = sourceRevision
         viewModelScope.launch {
-            val nodes = try {
+            val result = playTreeLoader.load(currentLoad, currentFacts.sourceId) {
                 graph.dlsite.playTree(currentFacts.sourceId, currentFacts.circle, coverUrl)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (currentLoad == loadRevision && currentSource == sourceRevision && !usingLibrary) {
-                    graph.showError(failure, R.string.online_read_files_failed)
-                }
-                emptyList()
             }
             if (currentLoad != loadRevision || currentSource != sourceRevision ||
                 fileSource != WorkFileSource.PLAY || usingLibrary
             ) return@launch
-            if (nodes.isEmpty()) {
-                useFallbackFileSource()
-            } else {
-                playRoot = nodes
-                publishPlay()
-            }
+            result.fold(
+                onSuccess = { nodes ->
+                    if (nodes.isEmpty()) {
+                        useFallbackFileSource()
+                    } else {
+                        playRoot = nodes
+                        publishPlay()
+                    }
+                },
+                onFailure = { failure ->
+                    if (failure is Exception) graph.showError(failure, R.string.online_read_files_failed)
+                },
+            )
         }
     }
 
@@ -640,9 +621,9 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
                 localRootId?.let { graph.library.rememberJapanesePosts(it, found) }
                 val first = found.firstOrNull() ?: return@launch
                 if (facts == null) {
-                    facts = first.facts()
-                    coverUrl = first.coverUri
-                    error = null
+                    progressive.facts = first.facts()
+                    progressive.coverUrl = first.coverUri
+                    progressive.error = null
                 }
                 if (!busy && fileSource == WorkFileSource.ASMR && work == null &&
                     !purchased && originalRootId == null && initialSourceRevision == sourceRevision
@@ -658,9 +639,6 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
-    private fun JaPostRef.facts(actors: List<String> = emptyList()) =
-        WorkFacts(title, "", actors, emptyList(), "", rj)
 
     internal var verifyingJaRefresh by mutableStateOf(false)
         private set
@@ -724,8 +702,8 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (revision != loadRevision || jaSelected?.postId != post.postId) return
         if (facts == null || facts?.title == old?.title && old?.coverUri == null && work == null) {
-            facts = post.facts(article.voiceActors)
-            coverUrl = post.coverUri
+            progressive.facts = post.facts(article.voiceActors)
+            progressive.coverUrl = post.coverUri
         }
         if (fileSource == WorkFileSource.JAPANESE_ASMR) publishLocation()
     }
@@ -785,7 +763,7 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
                 val count = graph.downloads.prepare {
                     graph.library.importJapaneseAsmrPost(article, root)
                     val track = savedJaTrack(article, media) ?: throw UserFacingException(TextRef.Res(R.string.online_saved_track_missing))
-                    graph.downloads.enqueue(listOf(track))
+                    graph.downloads.enqueue(listOf(track), skipSplits = false)
                 }
                 if (count > 0) graph.show(R.string.online_download_task_added_count, count)
                 else graph.show(R.string.online_no_audio_to_download)
@@ -1009,7 +987,7 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun showOriginalLibrary(rootId: Long) {
-        showPlay = false
+        progressive.showPlay = false
         if (!usingLibrary || libraryStack.firstOrNull() != rootId || browseRequest.value?.source != TrackSource.DLSITE) {
             showLibrary(rootId, TrackSource.DLSITE)
         }
@@ -1060,3 +1038,680 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 }
+
+data class WorkLanguageOption(
+    val workno: String,
+    val lang: String,
+    val label: String,
+    val isCurrent: Boolean,
+    val inAsmrDb: Boolean,
+    val purchased: Boolean,
+)
+
+data class WorkTranslatorOption(
+    val workno: String,
+    val makerName: String,
+    val isCurrent: Boolean,
+    val purchased: Boolean,
+    val inAsmrDb: Boolean = false,
+    val dlCount: Int? = null,
+)
+
+private const val MAX_TRANSLATOR_ASMR_LOOKUPS = 6
+private const val TRANSLATOR_ASMR_LOOKUP_BUDGET_MS = 3_000L
+
+internal fun pickDefaultTranslatorOption(translators: List<WorkTranslatorOption>): WorkTranslatorOption? =
+    translators.withIndex().minWithOrNull(
+        compareByDescending<IndexedValue<WorkTranslatorOption>> { it.value.purchased }
+            .thenByDescending { it.value.inAsmrDb }
+            .thenByDescending { it.value.dlCount ?: Int.MIN_VALUE }
+            .thenBy { it.index },
+    )?.value
+
+internal fun formatWorkFileSummary(
+    fileType: String,
+    fileTypeSpecial: String,
+    contentsFileSizeBytes: Long,
+): String {
+    val format = fileType.trim().ifBlank { fileTypeSpecial.trim() }
+    val size = if (contentsFileSizeBytes > 0L) ByteSizeFormatter.format(contentsFileSizeBytes) else ""
+    return listOf(format, size).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+internal fun mergeWorkLanguageEditions(
+    currentWorkno: String,
+    dlsiteEditions: List<DlsiteLanguageEdition>,
+    asmrEditions: List<AsmrLanguageEdition>,
+    translationInfo: DlsiteTranslationInfo?,
+    translatorOptions: List<WorkTranslatorOption> = emptyList(),
+    isAsmrCurrentInDb: Boolean = false,
+    currentPurchased: Boolean = false,
+    cachedPurchased: (String) -> Boolean? = { null },
+): List<WorkLanguageOption> {
+    val currentKey = DlsiteClient.canonicalWorkno(currentWorkno)
+    val parentKey = translationInfo?.takeIf { it.isChild }?.parentWorkno
+        ?.let(DlsiteClient::canonicalWorkno)
+        ?.takeIf { it.isNotEmpty() }
+    val asmrInDbByKey = asmrEditions
+        .filter { it.inDb }
+        .associateBy { DlsiteClient.canonicalWorkno(it.workno) }
+    val matchedAsmrKeys = mutableSetOf<String>()
+
+    val singleLangAsmrByLang = linkedMapOf<String, MutableList<Pair<String, AsmrLanguageEdition>>>()
+    for ((key, edition) in asmrInDbByKey) {
+        val norm = AsmrClient.normalizeEditionLang(edition.lang)
+        if (norm.isNotEmpty() && ',' !in norm) {
+            singleLangAsmrByLang.getOrPut(norm) { mutableListOf() }.add(key to edition)
+        }
+    }
+
+    val singleLangDlsiteCounts = dlsiteEditions
+        .map { AsmrClient.normalizeEditionLang(it.lang) }
+        .filter { it.isNotEmpty() && ',' !in it }
+        .groupingBy { it }
+        .eachCount()
+
+    val merged = linkedMapOf<String, WorkLanguageOption>()
+
+    fun isOptionPurchased(workno: String, key: String): Boolean {
+        if (cachedPurchased(workno) == true) return true
+        if (key == currentKey && currentPurchased) return true
+        if (parentKey != null && key == parentKey &&
+            (currentPurchased || cachedPurchased(currentWorkno) == true || translatorOptions.any { it.purchased })
+        ) {
+            return true
+        }
+        return (key == currentKey && translationInfo?.isParent == true) &&
+            (translatorOptions.any { it.purchased } ||
+                translationInfo.childWorknos.any { cachedPurchased(it) == true })
+    }
+
+    for (edition in dlsiteEditions) {
+        val key = DlsiteClient.canonicalWorkno(edition.workno)
+        if (key.isEmpty() || key in merged) continue
+        val asmrMatch = asmrInDbByKey[key]
+        if (asmrMatch != null) matchedAsmrKeys += key
+        val normLang = AsmrClient.normalizeEditionLang(edition.lang)
+        val langMatchedAsmr = if (normLang.isNotEmpty() && ',' !in normLang && singleLangDlsiteCounts[normLang] == 1) {
+            singleLangAsmrByLang[normLang].orEmpty().onEach { matchedAsmrKeys += it.first }.firstOrNull()?.second
+        } else {
+            null
+        }
+        val effectiveAsmr = asmrMatch ?: langMatchedAsmr
+        val isCurrent = key == currentKey || (parentKey != null && key == parentKey)
+        val hasTranslatorInAsmr = translatorOptions.any { it.inAsmrDb } &&
+            ((key == currentKey && translationInfo?.isParent == true) || (parentKey != null && key == parentKey))
+        val inAsmr = effectiveAsmr != null || (isAsmrCurrentInDb && isCurrent) || hasTranslatorInAsmr
+        val label = edition.label.ifBlank { effectiveAsmr?.label.orEmpty() }.ifBlank { edition.lang }.ifBlank { edition.workno }
+        val lang = normLang.ifBlank { effectiveAsmr?.lang.orEmpty() }
+        merged[key] = WorkLanguageOption(
+            workno = edition.workno,
+            lang = lang,
+            label = label,
+            isCurrent = isCurrent,
+            inAsmrDb = inAsmr,
+            purchased = isOptionPurchased(edition.workno, key),
+        )
+    }
+
+    for ((key, edition) in asmrInDbByKey) {
+        if (key.isEmpty() || key in merged || key in matchedAsmrKeys) continue
+        val normLang = AsmrClient.normalizeEditionLang(edition.lang)
+        val isCurrent = key == currentKey || (parentKey != null && key == parentKey)
+        val label = edition.label.ifBlank { edition.lang }.ifBlank { edition.workno }
+        merged[key] = WorkLanguageOption(
+            workno = edition.workno,
+            lang = normLang,
+            label = label,
+            isCurrent = isCurrent,
+            inAsmrDb = true,
+            purchased = isOptionPurchased(edition.workno, key),
+        )
+    }
+
+    return merged.values.toList()
+}
+
+internal class OnlineWorkProgressiveState {
+    private data class LoadKey(val sourceId: String, val jaPost: String?, val dlsiteGeneration: Long)
+
+    private var loadKey: LoadKey? = null
+    var work by mutableStateOf<AsmrWork?>(null)
+    var facts by mutableStateOf<WorkFacts?>(null)
+    var coverUrl by mutableStateOf<String?>(null)
+    var purchased by mutableStateOf(false)
+    var asmrMissing by mutableStateOf(false)
+    var dlsiteSiteRaw by mutableStateOf<String?>(null)
+    val dlsiteSite: String get() = dlsiteSiteRaw ?: "maniax"
+    var gallery by mutableStateOf<List<String>>(emptyList())
+    var trials by mutableStateOf<List<com.nanahoshi.audioplayer.dlsite.RemotePlayable>>(emptyList())
+    var fileType by mutableStateOf("")
+    var fileTypeSpecial by mutableStateOf("")
+    var contentsFileSizeBytes by mutableLongStateOf(0L)
+    var shortIntro by mutableStateOf("")
+    var fullIntro by mutableStateOf("")
+    var isAnnounce by mutableStateOf(false)
+    var isTranslationParent by mutableStateOf(false)
+    var autoRedirectWorkno by mutableStateOf<String?>(null)
+    var languageOptions by mutableStateOf<List<WorkLanguageOption>>(emptyList())
+    var translatorOptions by mutableStateOf<List<WorkTranslatorOption>>(emptyList())
+    var showPlay by mutableStateOf(false)
+    var fileSource by mutableStateOf(WorkFileSource.ASMR)
+    var playRoot by mutableStateOf<List<com.nanahoshi.audioplayer.dlsite.PlayEntry>>(emptyList())
+    var error by mutableStateOf<String?>(null)
+    var busy by mutableStateOf(false)
+    var loadRevision = 0L
+    var sourceRevision = 0L
+
+    fun beginLoad(
+        sourceId: String,
+        jaPost: String?,
+        dlsiteGeneration: Long,
+        force: Boolean,
+        loadInFlight: Boolean,
+    ): Long? {
+        val key = LoadKey(sourceId, jaPost, dlsiteGeneration)
+        if (!force && loadKey == key && (facts != null || loadInFlight)) return null
+        loadKey = key
+        return (loadRevision + 1).also(::resetForLoad)
+    }
+
+    fun resetForLoad(revision: Long) {
+        loadRevision = revision
+        work = null
+        facts = null
+        coverUrl = null
+        purchased = false
+        asmrMissing = false
+        dlsiteSiteRaw = null
+        gallery = emptyList()
+        trials = emptyList()
+        fileType = ""
+        fileTypeSpecial = ""
+        contentsFileSizeBytes = 0L
+        shortIntro = ""
+        fullIntro = ""
+        isAnnounce = false
+        isTranslationParent = false
+        autoRedirectWorkno = null
+        languageOptions = emptyList()
+        translatorOptions = emptyList()
+        playRoot = emptyList()
+        error = null
+        showPlay = false
+        fileSource = WorkFileSource.ASMR
+        busy = true
+    }
+}
+
+internal class SingleFlightPlayTreeLoader(private val scope: CoroutineScope) {
+    private var activeRevision = -1L
+    private var activeKey: String? = null
+    private var inFlight: Deferred<Result<List<com.nanahoshi.audioplayer.dlsite.PlayEntry>>>? = null
+    private var completed: Result<List<com.nanahoshi.audioplayer.dlsite.PlayEntry>>? = null
+
+    fun reset() {
+        inFlight?.cancel()
+        activeRevision = -1L
+        activeKey = null
+        inFlight = null
+        completed = null
+    }
+
+    suspend fun load(
+        revision: Long,
+        sourceId: String,
+        fetch: suspend () -> List<com.nanahoshi.audioplayer.dlsite.PlayEntry>,
+    ): Result<List<com.nanahoshi.audioplayer.dlsite.PlayEntry>> {
+        val key = DlsiteClient.canonicalWorkno(sourceId).ifBlank { sourceId.uppercase() }
+        if (activeRevision == revision && activeKey == key) {
+            completed?.let { return it }
+            inFlight?.takeIf { it.isActive }?.let { return it.await() }
+        } else {
+            inFlight?.cancel()
+            completed = null
+        }
+        activeRevision = revision
+        activeKey = key
+        val deferred = scope.async { catchPage { fetch() } }
+        inFlight = deferred
+        val result = deferred.await()
+        if (activeRevision == revision && activeKey == key && inFlight === deferred) {
+            if (result.isSuccess) {
+                completed = result
+            } else {
+                inFlight = null
+            }
+        }
+        return result
+    }
+}
+
+internal suspend fun runProgressiveWorkLoad(
+    state: OnlineWorkProgressiveState,
+    playTreeLoader: SingleFlightPlayTreeLoader,
+    revision: Long,
+    initialSourceRevision: Long,
+    sourceId: String,
+    existingCoverUri: String?,
+    localFacts: WorkFacts?,
+    currentOriginalRootId: () -> Long?,
+    currentLocalRootId: () -> Long?,
+    isUsingLibrary: () -> Boolean,
+    currentJaPosts: () -> List<JaPostRef>,
+    currentJaArticle: () -> JaArticle?,
+    hasExplicitJaPost: Boolean = false,
+    fetchAsmr: suspend (String) -> AsmrWork,
+    fetchShowcase: suspend (String) -> com.nanahoshi.audioplayer.dlsite.DlsiteShowcase,
+    checkPurchased: suspend (String) -> Boolean,
+    cachedPurchased: (String) -> Boolean? = { null },
+    checkTranslatorPurchased: suspend (String) -> Boolean = { workno ->
+        cachedPurchased(workno) ?: checkPurchased(workno)
+    },
+    lookupAsmrCatalog: suspend (String) -> CatalogLookup = { CatalogLookup.Unknown },
+    fetchPlayTree: suspend (String, String?, String?) -> List<com.nanahoshi.audioplayer.dlsite.PlayEntry>,
+    hasSavedAsmr: suspend () -> Boolean,
+    onShowOriginalLibrary: (Long) -> Unit,
+    onShowLibrary: (Long) -> Unit,
+    onClearLibrary: () -> Unit,
+    onPublishPlay: () -> Unit,
+    onPublishNodes: () -> Unit,
+    onFallbackFileSource: () -> Unit,
+    onSelectJapaneseAsmr: () -> Unit,
+    onRefreshDownloads: (String) -> Unit,
+    onAsmrError: (Exception) -> Unit,
+    onPlayTreeError: (Exception) -> Unit,
+    notFoundMessage: () -> String,
+    currentLibraryFolderId: () -> Long? = { null },
+    onBackfillWorkMeta: suspend (Long, String, WorkFacts) -> Unit = { _, _, _ -> },
+    currentLibraryRequest: () -> WorkFolderRequest? = { null },
+) = coroutineScope {
+    var loadedWork: AsmrWork? = null
+    var loadedShowcase: com.nanahoshi.audioplayer.dlsite.DlsiteShowcase? = null
+    val currentRouteKey = DlsiteClient.canonicalWorkno(sourceId)
+    val translatorAsmrInDb = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun showSavedAsmrLibrary(rootId: Long) {
+        val request = currentLibraryRequest()
+        if (isUsingLibrary() && request?.source == TrackSource.ASMR && request.pathIds.firstOrNull() == rootId) return
+        onShowLibrary(rootId)
+    }
+
+    fun resolveDisplayFacts(): WorkFacts? {
+        val jaArticle = currentJaArticle()
+        val showcaseFacts = loadedShowcase?.facts()
+        val base = loadedWork?.facts()
+            ?: showcaseFacts
+            ?: localFacts
+            ?: jaArticle?.let { it.post.facts(it.voiceActors) }
+            ?: currentJaPosts().firstOrNull()?.facts()
+            ?: return null
+        return base.copy(
+            shortIntro = base.shortIntro.ifBlank { showcaseFacts?.shortIntro.orEmpty() }
+                .ifBlank { localFacts?.shortIntro.orEmpty() },
+            fullIntro = base.fullIntro.ifBlank { showcaseFacts?.fullIntro.orEmpty() }
+                .ifBlank { localFacts?.fullIntro.orEmpty() },
+        )
+    }
+
+    fun resolveDisplayCover(): String? {
+        return loadedWork?.coverUrl
+            ?: loadedShowcase?.coverUrl
+            ?: existingCoverUri
+            ?: currentJaArticle()?.post?.coverUri
+            ?: currentJaPosts().firstOrNull()?.coverUri
+    }
+
+    fun publishMetadata() {
+        val nextFacts = resolveDisplayFacts() ?: return
+        val resolvedCover = resolveDisplayCover()
+        state.facts = nextFacts
+        state.error = null
+        state.coverUrl = resolvedCover
+        loadedShowcase?.let { page ->
+            state.dlsiteSiteRaw = page.siteId.filter { it.isLetter() }.ifBlank { null }
+            state.gallery = page.gallery
+            state.trials = page.trials.map { clip ->
+                clip.copy(artist = nextFacts.circle.ifBlank { null }, coverUri = resolvedCover)
+            }
+            state.fileType = page.fileType
+            state.fileTypeSpecial = page.fileTypeSpecial
+            state.contentsFileSizeBytes = page.contentsFileSizeBytes
+            state.shortIntro = page.shortIntro
+            state.fullIntro = page.fullIntro
+            state.isAnnounce = page.isAnnounce
+        }
+        state.languageOptions = mergeWorkLanguageEditions(
+            currentWorkno = nextFacts.sourceId.ifBlank { sourceId },
+            dlsiteEditions = loadedShowcase?.languageEditions.orEmpty(),
+            asmrEditions = loadedWork?.languageEditions.orEmpty(),
+            translationInfo = loadedShowcase?.translationInfo,
+            translatorOptions = state.translatorOptions,
+            isAsmrCurrentInDb = loadedWork != null,
+            currentPurchased = state.purchased,
+            cachedPurchased = cachedPurchased,
+        )
+    }
+
+    suspend fun resolveTranslatorAsmrStatuses(worknos: List<String>) {
+        val pending = worknos
+            .map { it to DlsiteClient.canonicalWorkno(it) }
+            .filter { (_, key) -> key.isNotEmpty() && !translatorAsmrInDb.containsKey(key) }
+            .distinctBy { (_, key) -> key }
+            .take(MAX_TRANSLATOR_ASMR_LOOKUPS)
+        if (pending.isEmpty()) return
+        val permits = Semaphore(4)
+        withTimeoutOrNull(TRANSLATOR_ASMR_LOOKUP_BUDGET_MS) {
+            coroutineScope {
+                pending.map { (workno, key) ->
+                    async {
+                        permits.withPermit {
+                            val found = try {
+                                lookupAsmrCatalog(workno) is CatalogLookup.Found
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                false
+                            }
+                            translatorAsmrInDb[key] = found
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+    }
+
+    suspend fun buildTranslatorOptions(
+        translators: List<com.nanahoshi.audioplayer.dlsite.DlsiteTranslatorEdition>,
+        purchaseChecked: Boolean,
+        currentKey: String,
+    ): List<WorkTranslatorOption> = translators.map { translator ->
+        val key = DlsiteClient.canonicalWorkno(translator.workno)
+        val translatorOwned = cachedPurchased(translator.workno)
+            ?: if (purchaseChecked) {
+                try {
+                    checkTranslatorPurchased(translator.workno)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+        WorkTranslatorOption(
+            workno = translator.workno,
+            makerName = translator.makerName.ifBlank { translator.workno },
+            isCurrent = key == currentKey,
+            purchased = translatorOwned,
+            inAsmrDb = translatorAsmrInDb[key] == true,
+            dlCount = translator.dlCount,
+        )
+    }
+
+    val asmrTask = async {
+        val loaded = try {
+            fetchAsmr(sourceId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val missing = (failure as? AsmrException)?.kind == AsmrErrorKind.NOT_FOUND
+            if (revision == state.loadRevision) {
+                state.asmrMissing = missing
+                if (!missing) onAsmrError(failure)
+            }
+            null
+        }
+        if (revision != state.loadRevision) return@async null
+        loadedWork = loaded
+        state.work = loaded
+        if (currentRouteKey.isNotEmpty()) {
+            translatorAsmrInDb[currentRouteKey] = (loaded != null)
+        }
+        loaded?.languageEditions.orEmpty().filter { it.inDb }.forEach { ed ->
+            val edKey = DlsiteClient.canonicalWorkno(ed.workno)
+            if (edKey.isNotEmpty()) translatorAsmrInDb[edKey] = true
+        }
+        if (loaded != null) {
+            state.asmrMissing = false
+            if (state.translatorOptions.isNotEmpty()) {
+                state.translatorOptions = state.translatorOptions.map { option ->
+                    val optionKey = DlsiteClient.canonicalWorkno(option.workno)
+                    if (translatorAsmrInDb.containsKey(optionKey)) {
+                        option.copy(inAsmrDb = translatorAsmrInDb[optionKey] == true)
+                    } else {
+                        option
+                    }
+                }
+            }
+            publishMetadata()
+            onRefreshDownloads(loaded.facts().sourceId)
+            val localRoot = currentOriginalRootId()
+            if (initialSourceRevision == state.sourceRevision && state.fileSource != WorkFileSource.JAPANESE_ASMR) {
+                if (localRoot != null) {
+                    state.fileSource = WorkFileSource.PLAY
+                    onShowOriginalLibrary(localRoot)
+                } else if (state.purchased && state.playRoot.isNotEmpty()) {
+                    state.fileSource = WorkFileSource.PLAY
+                    state.showPlay = true
+                    onPublishPlay()
+                } else if (hasSavedAsmr()) {
+                    state.showPlay = false
+                    currentLocalRootId()?.let(::showSavedAsmrLibrary)
+                } else {
+                    state.showPlay = false
+                    onPublishNodes()
+                }
+            } else if (state.fileSource == WorkFileSource.ASMR && !isUsingLibrary()) {
+                onPublishNodes()
+            }
+        }
+        loaded
+    }
+
+    val dlsiteTask = async<String?> {
+        val showcaseTask = async {
+            val page = try {
+                fetchShowcase(sourceId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (revision == state.loadRevision && page != null) {
+                loadedShowcase = page
+                val isParent = page.translationInfo?.isParent == true && page.translationInfo.isChild != true
+                val willAutoRedirect = isParent && !hasExplicitJaPost &&
+                    currentOriginalRootId() == null && currentLocalRootId() == null &&
+                    page.translators.isNotEmpty()
+                if (!willAutoRedirect) {
+                    publishMetadata()
+                    onRefreshDownloads(page.workno)
+                }
+                if (page.shortIntro.isNotBlank() || page.fullIntro.isNotBlank()) {
+                    val folderId = currentLibraryFolderId()
+                    if (folderId != null) {
+                        try {
+                            onBackfillWorkMeta(folderId, page.workno, page.facts())
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Metadata already published can still be used.
+                        }
+                    }
+                }
+            }
+            page
+        }
+        val purchaseTask = async {
+            var checked = false
+            val owned = try {
+                checkPurchased(sourceId).also { checked = true }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (revision == state.loadRevision) {
+                state.purchased = owned
+            }
+            owned to checked
+        }
+        val page = showcaseTask.await()
+        if (revision != state.loadRevision) {
+            purchaseTask.cancel()
+            return@async null
+        }
+        val currentWorkKey = DlsiteClient.canonicalWorkno(page?.workno ?: sourceId)
+        val isParent = page?.translationInfo?.isParent == true && page.translationInfo.isChild != true
+        state.isTranslationParent = isParent
+        val canAutoRedirect = page != null && isParent && !hasExplicitJaPost &&
+            currentOriginalRootId() == null && currentLocalRootId() == null &&
+            page.translators.isNotEmpty()
+
+        if (canAutoRedirect) {
+            val nonNullPage = checkNotNull(page)
+            if (nonNullPage.translators.size == 1) {
+                val sole = nonNullPage.translators.single()
+                if (DlsiteClient.canonicalWorkno(sole.workno) != currentWorkKey) {
+                    state.autoRedirectWorkno = sole.workno
+                    purchaseTask.cancel()
+                    return@async sole.workno
+                }
+            }
+            val (_, purchaseChecked) = purchaseTask.await()
+            if (revision != state.loadRevision) return@async null
+            var translators = buildTranslatorOptions(nonNullPage.translators, purchaseChecked, currentWorkKey)
+            val purchasedList = translators.filter { it.purchased }
+            val winner = if (purchasedList.size == 1) {
+                purchasedList.single()
+            } else {
+                val candidates = if (purchasedList.size >= 2) purchasedList else translators
+                resolveTranslatorAsmrStatuses(candidates.map { it.workno })
+                if (revision != state.loadRevision) return@async null
+                translators = translators.map { option ->
+                    val optionKey = DlsiteClient.canonicalWorkno(option.workno)
+                    if (translatorAsmrInDb.containsKey(optionKey)) {
+                        option.copy(inAsmrDb = translatorAsmrInDb[optionKey] == true)
+                    } else {
+                        option
+                    }
+                }
+                pickDefaultTranslatorOption(translators)
+            }
+            state.translatorOptions = translators
+            if (winner != null && DlsiteClient.canonicalWorkno(winner.workno) != currentWorkKey) {
+                state.autoRedirectWorkno = winner.workno
+                return@async winner.workno
+            }
+            publishMetadata()
+            onRefreshDownloads(nonNullPage.workno)
+            return@async null
+        }
+
+        val (owned, purchaseChecked) = purchaseTask.await()
+        if (revision != state.loadRevision) return@async null
+        val translators = buildTranslatorOptions(page?.translators.orEmpty(), purchaseChecked, currentWorkKey)
+        state.translatorOptions = translators
+        publishMetadata()
+
+        val siblingAsmrJob = if (translators.any { DlsiteClient.canonicalWorkno(it.workno) != currentWorkKey }) {
+            async {
+                val siblingIds = translators
+                    .filter { DlsiteClient.canonicalWorkno(it.workno) != currentWorkKey }
+                    .map { it.workno }
+                resolveTranslatorAsmrStatuses(siblingIds)
+                if (revision == state.loadRevision && state.translatorOptions.isNotEmpty()) {
+                    state.translatorOptions = state.translatorOptions.map { option ->
+                        val optionKey = DlsiteClient.canonicalWorkno(option.workno)
+                        if (translatorAsmrInDb.containsKey(optionKey)) {
+                            option.copy(inAsmrDb = translatorAsmrInDb[optionKey] == true)
+                        } else {
+                            option
+                        }
+                    }
+                    publishMetadata()
+                }
+            }
+        } else {
+            null
+        }
+
+        if (owned && currentOriginalRootId() == null) {
+            val targetId = resolveDisplayFacts()?.sourceId ?: page?.workno ?: sourceId
+            val playArtist = (resolveDisplayFacts()?.circle ?: localFacts?.circle).orEmpty()
+            val playCover = resolveDisplayCover()
+            val treeResult = playTreeLoader.load(revision, targetId) {
+                fetchPlayTree(targetId, playArtist, playCover)
+            }
+            if (revision != state.loadRevision) {
+                siblingAsmrJob?.cancel()
+                return@async null
+            }
+            treeResult.fold(
+                onSuccess = { nodes ->
+                    state.playRoot = nodes
+                    if (nodes.isNotEmpty()) {
+                        if (initialSourceRevision == state.sourceRevision &&
+                            state.fileSource != WorkFileSource.JAPANESE_ASMR &&
+                            currentOriginalRootId() == null
+                        ) {
+                            state.fileSource = WorkFileSource.PLAY
+                            state.showPlay = true
+                            onPublishPlay()
+                        } else if (state.fileSource == WorkFileSource.PLAY && state.showPlay && !isUsingLibrary()) {
+                            onPublishPlay()
+                        }
+                    }
+                },
+                onFailure = { failure ->
+                    if (failure is Exception) onPlayTreeError(failure)
+                },
+            )
+        }
+        siblingAsmrJob?.await()
+        null
+    }
+
+    val redirectTarget = dlsiteTask.await()
+    if (redirectTarget != null) {
+        asmrTask.cancel()
+        return@coroutineScope
+    }
+    asmrTask.await()
+    if (revision != state.loadRevision) return@coroutineScope
+    val finalFacts = resolveDisplayFacts()
+    if (finalFacts == null) {
+        state.facts = null
+        state.error = notFoundMessage()
+        return@coroutineScope
+    }
+    publishMetadata()
+    val localRoot = currentOriginalRootId()
+    if (initialSourceRevision != state.sourceRevision || state.fileSource == WorkFileSource.JAPANESE_ASMR) {
+        if (state.fileSource == WorkFileSource.ASMR && !isUsingLibrary()) onPublishNodes()
+    } else if (localRoot != null) {
+        state.fileSource = WorkFileSource.PLAY
+        onShowOriginalLibrary(localRoot)
+    } else if (state.purchased && state.playRoot.isNotEmpty()) {
+        state.fileSource = WorkFileSource.PLAY
+        state.showPlay = true
+        onPublishPlay()
+    } else if (state.fileSource == WorkFileSource.PLAY) {
+        onFallbackFileSource()
+    } else if (loadedWork == null && currentJaPosts().isNotEmpty()) {
+        onSelectJapaneseAsmr()
+    } else if (loadedWork != null && hasSavedAsmr()) {
+        state.showPlay = false
+        currentLocalRootId()?.let(::showSavedAsmrLibrary)
+    } else if (loadedWork != null) {
+        state.showPlay = false
+        onPublishNodes()
+    } else {
+        onClearLibrary()
+    }
+    onRefreshDownloads(finalFacts.sourceId)
+}
+
+private fun JaPostRef.facts(actors: List<String> = emptyList()) =
+    WorkFacts(title, "", actors, emptyList(), "", rj)

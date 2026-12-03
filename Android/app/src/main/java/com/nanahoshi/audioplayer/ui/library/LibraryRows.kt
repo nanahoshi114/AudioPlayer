@@ -493,6 +493,7 @@ internal fun TrackRow(
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onBindSubtitle: (() -> Unit)? = null,
+    onSplitChapters: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     val downloaded by produceState(initialValue = false, key1 = track.id, key2 = track.localUri, key3 = track.source) {
@@ -538,6 +539,9 @@ internal fun TrackRow(
                     DropdownMenuItem(text = { Text(stringResource(R.string.library_add_queue)) }, onClick = { menu = false; onAppend() })
                     if (onBindSubtitle != null) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.library_track_bind_subtitle)) }, onClick = { menu = false; onBindSubtitle() })
+                    }
+                    if (onSplitChapters != null) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.library_split_chapters)) }, onClick = { menu = false; onSplitChapters() })
                     }
                     if (!downloaded && onDownload != null) {
                         DropdownMenuItem(text = { Text(stringResource(R.string.library_download_track)) }, onClick = { menu = false; onDownload() })

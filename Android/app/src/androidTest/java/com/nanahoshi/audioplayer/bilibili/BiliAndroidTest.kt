@@ -65,7 +65,7 @@ class BiliAndroidTest {
             assertEquals("jNQXAC9IVRw",migrated.tracks().getById(5)!!.youtubeVideoId)
             fun structure(db: AppDatabase): List<String> {
                 val result=mutableListOf<String>();val sql=db.openHelper.writableDatabase
-                assertEquals(24,sql.version)
+                assertEquals(25,sql.version)
                 for (table in listOf("folders","tracks","downloads","queue_items","playlists","playlist_items","whisper_jobs","translation_jobs")) {
                     sql.query("PRAGMA table_info($table)").use { rows ->
                         while(rows.moveToNext()) result += table+"|"+(1 until rows.columnCount).joinToString("|") { rows.getString(it).orEmpty() }

@@ -10,6 +10,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.LocalRemovalPlan
 import com.nanahoshi.audioplayer.data.TrackSource
@@ -17,6 +19,8 @@ import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.isSubtitleFile
+import com.nanahoshi.audioplayer.ui.components.ChapterSplitConfirmDialog
+import com.nanahoshi.audioplayer.ui.components.ChapterSplitProgressDialog
 import com.nanahoshi.audioplayer.ui.components.DeleteAudioDialog
 import com.nanahoshi.audioplayer.ui.components.FileToTrackSubtitleSheet
 import com.nanahoshi.audioplayer.ui.components.SelectionAction
@@ -49,6 +53,8 @@ internal fun LazyListScope.libraryEntries(
     onFileBindSubtitle: (LibraryFileEntity) -> Unit,
     onFileDeleteDownloaded: (LibraryFileEntity) -> Unit,
     canRemoveEntry: (Long?) -> Boolean = { true },
+    splittableTrackIds: Set<Long> = emptySet(),
+    onTrackSplitChapters: ((TrackEntity) -> Unit)? = null,
 ) {
     items(
         entries,
@@ -62,6 +68,7 @@ internal fun LazyListScope.libraryEntries(
         when (entry) {
             is LibraryEntry.Audio -> {
                 val track = entry.track
+                val isJaSplit = track.remoteUrl?.startsWith("japaneseasmr://split?") == true
                 val downloadable = track.source in downloadableTrackSources
                 TrackRow(
                     modifier = libraryMotionModifier(),
@@ -73,10 +80,15 @@ internal fun LazyListScope.libraryEntries(
                     onLongClick = { onTrackLongClick(track) },
                     onAppend = { onTrackAppend(track) },
                     onPlayNext = { onTrackPlayNext(track) },
-                    onDownload = if (downloadable) ({ onTrackDownload(track) }) else null,
+                    onDownload = if (downloadable && !isJaSplit) ({ onTrackDownload(track) }) else null,
                     onDeleteDownloaded = if (downloadable) ({ onTrackDeleteDownloaded(track) }) else null,
                     onDelete = onTrackDelete?.takeIf { canRemoveEntry(track.folderId) }?.let { delete -> { delete(track) } },
                     onBindSubtitle = { onTrackBindSubtitle(track) },
+                    onSplitChapters = if (onTrackSplitChapters != null && track.id in splittableTrackIds) {
+                        { onTrackSplitChapters(track) }
+                    } else {
+                        null
+                    },
                 )
             }
             is LibraryEntry.File -> {
@@ -210,6 +222,22 @@ internal fun LibrarySharedDialogs(
             onBindTrack = { track -> viewModel.bindSubtitleFileToTrack(file, track) },
             onDismiss = onDismissBindingFile,
             onError = { viewModel.showMessage(R.string.library_operation_failed) },
+        )
+    }
+
+    val splitPreview by viewModel.splitPreview.collectAsStateWithLifecycle()
+    val splitTaskState by viewModel.splitTaskState.collectAsStateWithLifecycle()
+    splitPreview?.let { preview ->
+        ChapterSplitConfirmDialog(
+            preview = preview,
+            onConfirm = viewModel::confirmSplit,
+            onDismiss = viewModel::dismissSplitPreview,
+        )
+    }
+    splitTaskState?.let { task ->
+        ChapterSplitProgressDialog(
+            state = task,
+            onCancel = viewModel::cancelSplit,
         )
     }
 }

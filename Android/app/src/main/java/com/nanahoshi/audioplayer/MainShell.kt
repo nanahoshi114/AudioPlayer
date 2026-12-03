@@ -105,7 +105,7 @@ internal fun PlayerApp(
     openTaskPage: MutableStateFlow<String?>,
 ) {
     val navController = rememberNavController()
-    val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
+    val backStack by navController.backStackEntries().collectAsStateWithLifecycle()
     val currentEntry = backStack.lastOrNull()
     val route = currentEntry?.destination?.route
     LaunchedEffect(route, navController, openTaskPage) {

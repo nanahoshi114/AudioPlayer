@@ -56,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Forward10
@@ -135,6 +136,8 @@ import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.ChapterSplitConfirmDialog
+import com.nanahoshi.audioplayer.ui.components.ChapterSplitProgressDialog
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DeleteSubtitleLanguageDialog
@@ -234,14 +237,13 @@ fun NowPlayingScreen(
                 ?: SubtitlePickerResolution.Unlisted
         }
     }
-    var chapters by remember(current?.queueItemId) {
-        mutableStateOf(emptyList<com.nanahoshi.audioplayer.japaneseasmr.JaChapter>())
-    }
-    var chaptersOpen by remember(current?.queueItemId) { mutableStateOf(false) }
+    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val canSplitCurrent by viewModel.canSplitCurrent.collectAsStateWithLifecycle()
+    val splitPreview by viewModel.splitPreview.collectAsStateWithLifecycle()
+    val splitTaskState by viewModel.splitTaskState.collectAsStateWithLifecycle()
+    var chaptersOpen by remember(state.queueItemId) { mutableStateOf(false) }
     val chapter = chapters.lastOrNull { it.startMs <= state.positionMs }
-    LaunchedEffect(current?.queueItemId, current?.workno, current?.fileKey) {
-        chapters = viewModel.chapters(current)
-    }
+    val totalDurationMs = state.durationMs.takeIf { it > 0L } ?: current?.durationMs?.takeIf { it > 0L }
     if (chaptersOpen && chapters.isNotEmpty()) {
         ModalBottomSheet(
             onDismissRequest = { chaptersOpen = false },
@@ -255,11 +257,53 @@ fun NowPlayingScreen(
                 titleStyle = MaterialTheme.typography.titleLarge,
                 showDivider = false,
             )
+            if (canSplitCurrent) {
+                FilledTonalButton(
+                    onClick = {
+                        chaptersOpen = false
+                        viewModel.requestSplitCurrent()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        Icons.Default.ContentCut,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        stringResource(R.string.player_split_chapters),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp).navigationBarsPadding()) {
-                items(chapters, key = { it.startMs }) { entry ->
+                itemsIndexed(chapters, key = { _, entry -> entry.startMs }) { index, entry ->
+                    val startText = formatDuration(entry.startMs)
+                    val chapterDurationMs = if (index < chapters.lastIndex) {
+                        (chapters[index + 1].startMs - entry.startMs).takeIf { it > 0L }
+                    } else {
+                        totalDurationMs?.let { (it - entry.startMs).takeIf { span -> span > 0L } }
+                    }
                     ListItem(
                         headlineContent = { Text(entry.title) },
-                        supportingContent = { Text(formatDuration(entry.startMs)) },
+                        supportingContent = {
+                            Text(
+                                if (chapterDurationMs != null) {
+                                    stringResource(
+                                        R.string.player_chapter_time_with_duration,
+                                        startText,
+                                        formatDuration(chapterDurationMs),
+                                    )
+                                } else {
+                                    startText
+                                },
+                            )
+                        },
                         colors = ListItemDefaults.colors(
                             containerColor = if (entry == chapter) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                         ),
@@ -736,6 +780,19 @@ fun NowPlayingScreen(
                 pickerTitle = ""
                 pickerResolution = null
             },
+        )
+    }
+    splitPreview?.let { preview ->
+        ChapterSplitConfirmDialog(
+            preview = preview,
+            onConfirm = viewModel::confirmSplit,
+            onDismiss = viewModel::dismissSplitPreview,
+        )
+    }
+    splitTaskState?.let { task ->
+        ChapterSplitProgressDialog(
+            state = task,
+            onCancel = viewModel::cancelSplit,
         )
     }
 }

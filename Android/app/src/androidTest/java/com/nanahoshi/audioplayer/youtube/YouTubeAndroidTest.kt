@@ -61,7 +61,7 @@ class YouTubeAndroidTest {
             assertEquals(1, migrated.queue().snapshot().size)
             assertEquals(1234L, migrated.queue().playbackState()!!.positionMs)
             assertEquals("fixture", migrated.whisper().done().single().fingerprint)
-            assertEquals(24, migrated.openHelper.writableDatabase.version)
+            assertEquals(25, migrated.openHelper.writableDatabase.version)
             fun structure(db: AppDatabase): List<String> {
                 val result = mutableListOf<String>()
                 val database = db.openHelper.writableDatabase

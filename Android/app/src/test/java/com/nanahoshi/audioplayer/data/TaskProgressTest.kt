@@ -61,6 +61,48 @@ class TaskProgressTest {
         assertEquals(saved, saves)
     }
 
+    @Test fun clearingRemoteItemsKeepsUploadStatsAndPhaseClockWithoutCheckpointing() {
+        val clock = Clock()
+        var saves = 0
+        val key = TaskKey(TaskKind.WHISPER, 1)
+        val tracker = TaskProgressTracker(clock::read) { _, _, _, _ -> saves++ }
+        val report = tracker.begin(key, ProgressPart.TRANSCRIPTION)
+        report.phase(ProgressPhase.UPLOADING).bytes(100, 100, 100)
+        clock.now = 1500
+        report.phase(ProgressPhase.REMOTE_RUNNING)
+        report.clearUnits()
+        assertEquals(ProgressUnit.BYTES, tracker.current(key)?.summary?.unit)
+        assertNull(tracker.current(key)?.fraction())
+
+        report.units(0, null)
+        assertNull(tracker.current(key)?.fraction())
+        report.units(24, 24)
+        assertEquals(1f, tracker.current(key)?.fraction())
+        clock.now = 2100
+        val saved = saves
+        val detail = TextRef.Res(R.string.progress_detail_remote_transcribing)
+        report.clearUnits(detail)
+        tracker.sample()
+        val snapshot = tracker.snapshots.value.getValue(key)
+        assertEquals(saved, saves)
+        assertEquals(600L, snapshot.phaseElapsedMs)
+        assertEquals(detail, snapshot.detail)
+        assertNull(snapshot.fraction())
+        assertNull(snapshot.summary.done)
+        assertNull(snapshot.summary.total)
+        assertNull(snapshot.summary.unit)
+        assertEquals(100L, snapshot.summary.transferredBytes)
+        assertEquals(1500L, snapshot.summary.transferMs)
+
+        val next = tracker.begin(key, ProgressPart.TRANSCRIPTION)
+        next.units(1, 2, detail = detail)
+        report.clearUnits()
+        assertEquals(detail, next.snapshot()?.detail)
+        next.finish(ProgressResult.COMPLETED)
+        next.clearUnits()
+        assertEquals(1L, next.snapshot()?.summary?.done)
+    }
+
     @Test fun resumeOffsetIsExcludedAndRewrittenBytesCountWithNoNegativeRate() {
         val clock = Clock()
         val tracker = TaskProgressTracker(clock::read)

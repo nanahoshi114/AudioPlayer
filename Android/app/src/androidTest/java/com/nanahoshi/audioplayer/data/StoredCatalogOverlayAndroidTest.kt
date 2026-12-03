@@ -31,13 +31,22 @@ import com.nanahoshi.audioplayer.playback.SubtitleOrigin
 import com.nanahoshi.audioplayer.playback.SubtitleSource
 import com.nanahoshi.audioplayer.playback.encodeGeneratedCues
 import com.nanahoshi.audioplayer.playback.hasTranslation
+import com.nanahoshi.audioplayer.playback.legacyJaWorkOverlay
 import com.nanahoshi.audioplayer.playback.overlayFileName
 import com.nanahoshi.audioplayer.playback.parseGeneratedSubtitles
 import com.nanahoshi.audioplayer.playback.subtitleSourceFingerprint
+import com.nanahoshi.audioplayer.playback.SubtitleTranslationTarget
+import com.nanahoshi.audioplayer.withIsolatedApp
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -50,6 +59,74 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class StoredCatalogOverlayAndroidTest {
+    @Test fun legacyJapaneseWorkRetryPublishesByUrlAndDeletingItClearsLegacySiblings() = runBlocking {
+        withIsolatedApp { context ->
+            val db = context.inMemoryDatabase()
+            try {
+                val credentials = CredentialStore(context)
+                credentials.saveTranslate(TranslatePlatform.QWEN, "fixture-token", "")
+                val subtitles = SubtitleSource(context, db, BilibiliClient(credentials), AsmrClient())
+                val starts = Channel<Long>(Channel.UNLIMITED)
+                val requests = SubtitleTaskRequests { starts.trySend(it).isSuccess }
+                val recovery = kotlinx.coroutines.Job().apply { complete() }
+                val http = OkHttpClient.Builder().addInterceptor { chain ->
+                    val body = """{"choices":[{"message":{"content":"1|修订译文"}}]}"""
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK").body(body.toResponseBody()).build()
+                }.build()
+                val translate = TranslateCenter(context, db, credentials, subtitles, requests, recovery, http = http)
+                try {
+                    val url = jaWorkFileIdentity("RJ01234567", "audio.mp3")
+                    val trackId = db.tracks().insert(TrackEntity(source = TrackSource.JAPANESE_ASMR, title = "audio",
+                        artist = null, durationMs = 1_000, coverUri = null, localUri = null,
+                        bvid = null, cid = null, page = null, addedAt = 0, remoteUrl = url))
+                    val row = queueRow(trackId).copy(source = TrackSource.JAPANESE_ASMR, remoteUrl = url)
+                    val srt = File(context.filesDir, "audio.srt")
+                    srt.writeText("1\n00:00:00,000 --> 00:00:01,000\nこんにちは\n")
+                    db.trackSubtitles().upsert(TrackSubtitleBindingEntity(
+                        trackId = trackId, kind = TrackSubtitleKind.APP_FILE, uri = srt.path, updatedAt = 0,
+                    ))
+                    val source = subtitles.loadNonGenerated(row).sourceCues
+                    assertEquals(1, source.size)
+                    val fingerprint = subtitleSourceFingerprint(source, includeTranslation = true)
+                    val oldCues = source.map { it.copy(translation = "旧译文") }
+                    val legacyPayload = encodeGeneratedCues(oldCues, null, sourceFingerprint = fingerprint)
+                    val legacy = checkNotNull(subtitles.legacyJaWorkOverlay(row, fingerprint)).apply {
+                        parentFile!!.mkdirs()
+                        writeText(legacyPayload)
+                    }
+                    val target = subtitles.expectedOverlayFile(row, source)
+                    val id = db.translations().insert(TranslationJobEntity(
+                        title = "audio", trackId = trackId, remoteUrl = url, queueItemId = null,
+                        status = DownloadStatus.FAILED, error = "fixture", kind = SubtitleTask.POLISH.name,
+                        sourceFingerprint = subtitleSourceFingerprint(oldCues, includeTranslation = true),
+                        targetKind = SubtitleTranslationTarget.OVERLAY, outputFilename = legacy.name,
+                    ))
+
+                    withTimeout(5_000) {
+                        val retried = async { translate.retry(id, SubtitleTask.POLISH) }
+                        checkNotNull(requests.take(starts.receive())).launchIn(this).start()
+                        assertTrue(retried.await())
+                    }
+                    assertEquals(DownloadStatus.DONE, db.translations().get(id)?.status)
+                    assertEquals(target.name, db.translations().get(id)?.outputFilename)
+                    assertEquals(listOf("修订译文"), subtitles.loadNonGenerated(row).cues.map { it.translation })
+                    assertFalse(legacy.exists())
+
+                    legacy.writeText(legacyPayload)
+                    assertEquals(SubtitleLanguageDeleteResult.DELETED, subtitles.deleteTranslationOverlayChecked(target))
+                    assertFalse(legacy.exists())
+                    assertFalse(target.exists())
+                    assertFalse(subtitles.loadNonGenerated(row).cues.hasTranslation())
+                } finally {
+                    translate.close()
+                }
+            } finally {
+                db.close()
+            }
+        }
+    }
+
     @Test fun overlayIsListedAndDeletableWithoutTouchingWhisper() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(app.cacheDir, "stored-overlay-${UUID.randomUUID()}").apply { mkdirs() }

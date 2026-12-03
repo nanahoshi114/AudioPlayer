@@ -65,7 +65,7 @@ class DlsiteOriginalMigrationAndroidTest {
             assertNull(whisper.awaitFileKey)
             fun structure(db: AppDatabase): List<String> {
                 val sql = db.openHelper.writableDatabase
-                assertEquals(24, sql.version)
+                assertEquals(25, sql.version)
                 return buildList {
                     for (table in listOf("folders", "downloads", "library_files", "whisper_jobs", "dlsite_original_works", "dlsite_original_entries")) {
                         for (pragma in listOf("table_info", "index_list")) {

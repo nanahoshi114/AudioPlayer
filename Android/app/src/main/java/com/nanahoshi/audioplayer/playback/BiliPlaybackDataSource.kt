@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(UnstableApi::class)
+
 package com.nanahoshi.audioplayer.playback
 
 import com.nanahoshi.audioplayer.text.TextRef
@@ -23,6 +25,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
@@ -36,13 +39,17 @@ import com.nanahoshi.audioplayer.bilibili.BiliAudio
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliException
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.jaSplitFile
 import com.nanahoshi.audioplayer.data.rawFileKey
 import com.nanahoshi.audioplayer.data.withResponse
 import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.SignedPlayFile
+import com.nanahoshi.audioplayer.dlsite.dlsiteMediaClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -70,6 +77,8 @@ class BiliPlaybackDataSource(
     private val japaneseAsmr: JapaneseAsmrClient = JapaneseAsmrClient(),
 ) : DataSource {
     private var current: DataSource = fallback
+    private val dlsiteMediaHttp by lazy { dlsiteMediaClient(httpClient) }
+    private val dlsiteTrialHttp by lazy { httpClient.newBuilder().cookieJar(CookieJar.NO_COOKIES).build() }
 
     override fun addTransferListener(transferListener: TransferListener) {
         fallback.addTransferListener(transferListener)
@@ -130,6 +139,12 @@ class BiliPlaybackDataSource(
     }
 
     private fun openJapaneseAsmr(spec: DataSpec): Long {
+        if (spec.uri.host == "split") {
+            val file = runBlocking { db.jaSplitFile(filesDir, spec.uri.toString()) }
+                ?: throw JapaneseAsmrException(JaFailure.SPLIT_FILE_MISSING)
+            current = fallback
+            return fallback.open(spec.withUri(Uri.fromFile(file)))
+        }
         if (spec.uri.host == "file") {
             val rj = spec.uri.getQueryParameter("rj") ?: throw JapaneseAsmrException(JaFailure.WORK_FILE_MISSING)
             val relative = spec.uri.getQueryParameter("path") ?: throw JapaneseAsmrException(JaFailure.WORK_FILE_MISSING)
@@ -314,7 +329,8 @@ class BiliPlaybackDataSource(
         val source = uri.getQueryParameter("source").orEmpty()
         val workno = uri.getQueryParameter("workno").orEmpty()
         val fileKey = uri.getQueryParameter("file").orEmpty()
-        if (source == TrackSource.DLSITE.name && fileKey.isNotBlank()) {
+        if (source == TrackSource.DLSITE.name) {
+            if (fileKey.isBlank()) return openAuthed(dataSpec, url, referer, workno, fileKey)
             val stored = runBlocking(Dispatchers.IO) {
                 val canonical = DlsiteClient.canonicalWorkno(workno)
                 db.dlsiteOriginals().entryForPlay(canonical, rawFileKey(fileKey) ?: fileKey)?.localPath
@@ -326,11 +342,9 @@ class BiliPlaybackDataSource(
             openStored(dataSpec, stored)?.let { return it }
             return openAuthed(dataSpec, url, referer.ifBlank { DlsiteClient.PLAY_REFERER }, workno, fileKey)
         }
-        val userAgent = if (source == TrackSource.DLSITE.name) DlsiteClient.USER_AGENT else AsmrClient.USER_AGENT
         return try {
-            openHttp(dataSpec, url, referer, cookie = null, userAgent = userAgent)
+            openHttp(dataSpec, url, referer, userAgent = AsmrClient.USER_AGENT)
         } catch (error: HttpDataSource.InvalidResponseCodeException) {
-            if (source == TrackSource.DLSITE.name) throw error
             if (error.responseCode != 403 && error.responseCode != 404) throw error
             val workId = workno.toLongOrNull() ?: throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio), error)
             val fresh = runBlocking(Dispatchers.IO) {
@@ -340,7 +354,7 @@ class BiliPlaybackDataSource(
                     null
                 }
             } ?: throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio), error)
-            openHttp(dataSpec, fresh, referer, cookie = null, userAgent = AsmrClient.USER_AGENT)
+            openHttp(dataSpec, fresh, referer, userAgent = AsmrClient.USER_AGENT)
         }
     }
 
@@ -351,29 +365,16 @@ class BiliPlaybackDataSource(
         workno: String?,
         fileKey: String?,
     ): Long {
-        val signed = if (!workno.isNullOrBlank() && !fileKey.isNullOrBlank()) {
-            try {
-                dlsite.signedPlayFileBlocking(workno, fileKey)
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
+        if (fileKey.isNullOrBlank()) {
+            return openHttp(dataSpec, url, referer, DlsiteClient.USER_AGENT, dlsiteTrialHttp)
         }
-        val cookie = signed?.cookie ?: dlsite.playCookie()
-        return try {
-            openHttp(dataSpec, signed?.url ?: url, referer, cookie, DlsiteClient.USER_AGENT)
-        } catch (error: HttpDataSource.InvalidResponseCodeException) {
-            if (error.responseCode == 401) throw UserFacingIOException(TextRef.Res(R.string.dlsite_error_login_expired), error)
-            if ((error.responseCode != 403 && error.responseCode != 404) || workno.isNullOrBlank() || fileKey.isNullOrBlank()) {
-                throw error
-            }
-            val fresh = try {
-                dlsite.signedPlayFileBlocking(workno, fileKey)
-            } catch (failure: Exception) {
-                throw UserFacingIOException(failure.userTextOr(R.string.player_error_refresh_audio), failure)
-            }
-            openHttp(dataSpec, fresh.url, referer, fresh.cookie, DlsiteClient.USER_AGENT)
+        if (workno.isNullOrBlank()) throw UserFacingIOException(TextRef.Res(R.string.dlsite_error_no_play_url))
+        return openSignedDlsite(sign = { dlsite.signedPlayFileBlocking(workno, fileKey, it) }) { signed ->
+            val http = BrowserHttpDataSource(
+                dlsiteMediaHttp, referer = referer, userAgent = DlsiteClient.USER_AGENT, signedDlsite = signed,
+            )
+            current = http
+            http.open(dataSpec)
         }
     }
 
@@ -381,11 +382,11 @@ class BiliPlaybackDataSource(
         dataSpec: DataSpec,
         url: String,
         referer: String,
-        cookie: String?,
         userAgent: String,
+        client: OkHttpClient = httpClient,
     ): Long {
         val spec = dataSpec.buildUpon().setUri(url.toUri()).build()
-        val http = BrowserHttpDataSource(httpClient, referer = referer, userAgent = userAgent, cookie = cookie)
+        val http = BrowserHttpDataSource(client, referer = referer, userAgent = userAgent)
         current = http
         return http.open(spec)
     }
@@ -475,6 +476,38 @@ private fun xml(value: String): String = value
     .replace(">", "&gt;")
     .replace("\"", "&quot;")
 
+private class DlsiteMediaStatus(val code: Int) : IOException()
+
+internal fun openSignedDlsite(
+    sign: (failedSign: SignedPlayFile?) -> SignedPlayFile,
+    openMedia: (SignedPlayFile) -> Long,
+): Long {
+    var failedSign: SignedPlayFile? = null
+    for (attempt in 0..1) {
+        val signed = try {
+            sign(failedSign)
+        } catch (failure: Exception) {
+            throw UserFacingIOException(failure.userTextOr(R.string.player_error_refresh_audio))
+        }
+        try {
+            return openMedia(signed)
+        } catch (failure: DlsiteMediaStatus) {
+            if (failure.code == 401) {
+                throw UserFacingIOException(TextRef.Res(R.string.dlsite_error_login_expired))
+            }
+            if (attempt != 0 || failure.code !in setOf(403, 404)) {
+                throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio))
+            }
+            failedSign = signed
+        } catch (failure: DataSourceException) {
+            throw failure
+        } catch (failure: IOException) {
+            throw UserFacingIOException(failure.userTextOr(R.string.player_error_refresh_audio))
+        }
+    }
+    throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio))
+}
+
 /** 下载时固定带上网页来源和浏览器标识，并把被改写的逗号还原，否则 B 站会拒绝。 */
 private class BrowserHttpDataSource(
     private val client: OkHttpClient,
@@ -483,6 +516,7 @@ private class BrowserHttpDataSource(
     private val cookie: String? = null,
     private val preserveUrl: Boolean = false,
     private val playlist: ((ByteArray) -> Unit)? = null,
+    private val signedDlsite: SignedPlayFile? = null,
 ) : BaseDataSource(true) {
     private var response: okhttp3.Response? = null
     private var stream: InputStream? = null
@@ -491,7 +525,7 @@ private class BrowserHttpDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
-        val url = dataSpec.uri.toString().let {
+        val url = signedDlsite?.url ?: dataSpec.uri.toString().let {
             if (preserveUrl) it else it.replace("%2C", ",").replace("%2c", ",")
         }
         val builder = Request.Builder()
@@ -499,6 +533,7 @@ private class BrowserHttpDataSource(
             .header("Referer", referer)
             .header("User-Agent", userAgent)
         if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+        if (signedDlsite != null) builder.tag(SignedPlayFile::class.java, signedDlsite)
         val position = dataSpec.position
         if (position != 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
             val end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
@@ -517,7 +552,7 @@ private class BrowserHttpDataSource(
                 response = null
                 stream = ByteArray(0).inputStream()
                 bytesRemaining = 0L
-                openedUri = Uri.parse(url)
+                openedUri = if (signedDlsite != null) dataSpec.uri else Uri.parse(url)
                 transferStarted(dataSpec)
                 return 0L
             }
@@ -528,6 +563,11 @@ private class BrowserHttpDataSource(
             }
         }
         if (call.code != 200 && call.code != 206) {
+            if (signedDlsite != null) {
+                call.close()
+                response = null
+                throw DlsiteMediaStatus(call.code)
+            }
             val body = call.peekBody(4096).bytes()
             if (preserveUrl && call.isChallenge(body.toString(Charsets.UTF_8))) {
                 call.close()
@@ -576,7 +616,7 @@ private class BrowserHttpDataSource(
                 if (length >= 0) (length - position).coerceAtLeast(0) else C.LENGTH_UNSET.toLong()
             }
         }
-        openedUri = Uri.parse(url)
+        openedUri = if (signedDlsite != null) dataSpec.uri else Uri.parse(url)
         transferStarted(dataSpec)
         return bytesRemaining
     }
@@ -589,7 +629,12 @@ private class BrowserHttpDataSource(
         } else {
             minOf(length.toLong(), bytesRemaining).toInt()
         }
-        val read = stream?.read(buffer, offset, max) ?: C.RESULT_END_OF_INPUT
+        val read = try {
+            stream?.read(buffer, offset, max) ?: C.RESULT_END_OF_INPUT
+        } catch (failure: IOException) {
+            if (signedDlsite != null) throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio))
+            throw failure
+        }
         if (read == -1) return C.RESULT_END_OF_INPUT
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
         bytesTransferred(read)
@@ -601,6 +646,9 @@ private class BrowserHttpDataSource(
     override fun close() {
         try {
             stream?.close()
+        } catch (failure: IOException) {
+            if (signedDlsite != null) throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio))
+            throw failure
         } finally {
             stream = null
             response?.close()

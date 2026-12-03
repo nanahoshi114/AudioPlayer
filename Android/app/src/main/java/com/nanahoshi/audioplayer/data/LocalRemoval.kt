@@ -108,9 +108,16 @@ internal suspend fun deleteLocalTargets(
                             continue
                         }
                         val ja = db.jaDownloads().entryForTrack(track.id)
+                        val split = db.jaChapterSplits().entryForTrack(track.id)
+                        var splitLinks: JaSplitPathLinks? = null
                         when (type) {
                             LocalRemoval.DOWNLOAD -> {
                                 val file = audioPaths[path] ?: continue
+                                if ((split != null || track.remoteUrl.isJaSplitIdentity() ||
+                                        file.startsWith(jaSplitRoot(filesDir).canonicalFile)) &&
+                                    jaPublishedSplitFile(filesDir, split?.localPath) != file
+                                ) continue
+                                if (split != null) splitLinks = db.jaSplitPathLinks(filesDir, file)
                                 if (file.path !in removedPaths) {
                                     if (!file.isFile || !file.delete()) continue
                                     removedPaths += file.path
@@ -128,7 +135,10 @@ internal suspend fun deleteLocalTargets(
                             }
                         }
                         db.tracks().clearLocalUri(track.id)
-                        if (ja == null) db.downloads().deleteFinishedForTrack(track.id)
+                        if (split != null) {
+                            splitLinks?.let { db.clearJaSplitPaths(it) }
+                            db.jaChapterSplits().clearTrackPath(track.id)
+                        } else if (ja == null) db.downloads().deleteFinishedForTrack(track.id)
                     }
 
                     val removedAudioTrackIds = removedAudio.map { it.first.id }.toSet()
@@ -140,6 +150,7 @@ internal suspend fun deleteLocalTargets(
                     }
                     for ((track, path) in removedAudio) {
                         val canonical = audioPaths.getValue(path).path
+                        if (db.jaChapterSplits().entryForTrack(track.id) != null) continue
                         if (db.jaDownloads().entryForTrack(track.id) != null) {
                             db.jaDownloads().clearPath(path)
                             if (canonical != path) db.jaDownloads().clearPath(canonical)
@@ -179,6 +190,19 @@ internal suspend fun deleteLocalTargets(
         }
         if (customLock == null) remove() else customLock.withLock { remove() }
     }
+}
+
+internal data class JaSplitPathLinks(val manifestPaths: List<String>, val trackIds: List<Long>)
+
+/** Resolve aliases before the deletion invalidates filesystem links. */
+internal suspend fun AppDatabase.jaSplitPathLinks(filesDir: File, file: File) = JaSplitPathLinks(
+    jaChapterSplits().paths().filter { jaPublishedSplitFile(filesDir, it) == file },
+    jaChapterSplits().trackPaths().filter { canonicalLocalAudioPath(it.localUri) == file.path }.map { it.id },
+)
+
+internal suspend fun AppDatabase.clearJaSplitPaths(links: JaSplitPathLinks) {
+    for (path in links.manifestPaths) jaChapterSplits().clearPath(path)
+    for (id in links.trackIds) tracks().clearLocalUri(id)
 }
 
 internal enum class LibraryFileDeleteOutcome { REMOVED, CHANGED }

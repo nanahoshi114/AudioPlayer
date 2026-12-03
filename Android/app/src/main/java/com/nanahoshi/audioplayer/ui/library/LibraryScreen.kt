@@ -128,6 +128,7 @@ fun LibraryScreen(
         // 选中了作品时，播放和加入列表的键都收起来，作品要进作品页再操作。
         val selectsWork = folders.any { it.id in selectedFolders && (!it.asmrSourceId.isNullOrBlank() || it.biliBvid != null) }
         TopBarOverride(topBarOwnerKey) {
+            val createPlaylistFirst = stringResource(R.string.library_create_playlist_first)
             SelectionTopBar(
                 count = selectedCount,
                 onClose = viewModel::clearSelection,
@@ -141,7 +142,7 @@ fun LibraryScreen(
                     onAppend = viewModel::appendSelection,
                     onDownload = viewModel::downloadSelection,
                     onPickPlaylist = { pickingPlaylist = true },
-                    onNoPlaylists = { viewModel.note(context.getString(R.string.library_create_playlist_first)) },
+                    onNoPlaylists = { viewModel.note(createPlaylistFirst) },
                     onDeleteDownloaded = { plan -> viewModel.deleteDownloadedSelection(removalSelection, plan) },
                     onRemoveFromLibrary = { confirmDelete = true },
                 ),

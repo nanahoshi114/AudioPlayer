@@ -32,7 +32,7 @@ internal class LibraryRemovalOps(private val repo: LibraryRepository) {
         source: TrackSource?,
     ): Flow<LocalRemovalPlan> = db.invalidationTracker.createFlow(
         "tracks", "folders", "library_files", "track_subtitles",
-        "dlsite_original_works", "dlsite_original_entries", "japaneseasmr_download_entries",
+        "dlsite_original_works", "dlsite_original_entries", "japaneseasmr_download_entries", "japaneseasmr_chapter_splits",
     ).map {
         buildLocalRemovalPlan(trackIds, folderIds, fileIds, source)
     }.distinctUntilChanged()
@@ -128,6 +128,8 @@ internal class LibraryRemovalOps(private val repo: LibraryRepository) {
                     }
                 }
                 removedFolders.chunked(900).forEach { db.downloads().invalidateJaWorkVerification(it) }
+                removedFolders.chunked(900).forEach { db.jaChapterSplits().detachFolders(it) }
+                removedTracks.chunked(900).forEach { db.jaChapterSplits().detachTracks(it) }
                 folderIds.forEach { db.folders().delete(it) }
                 trackIds.forEach { db.tracks().delete(it) }
                 fileIds.forEach { db.files().delete(it) }

@@ -257,14 +257,14 @@ class MineViewModel(app: Application) : AndroidViewModel(app) {
         webLoginError = null
     }
 
-    fun completeWebLogin(cookie: String) {
+    fun completeWebLogin(cookiesByUrl: Map<String, String>) {
         if (webLoginLoading) return
         webLoginJob?.cancel()
         webLoginJob = viewModelScope.launch {
             webLoginLoading = true
             webLoginError = null
             try {
-                graph.dlsite.loginWithCookie(cookie, loadPurchases = false)
+                graph.dlsite.loginWithWebCookies(cookiesByUrl, loadPurchases = false)
                 loggedIn = true
                 error = null
                 webLoginVisible = false

@@ -1,5 +1,8 @@
 package com.nanahoshi.audioplayer.data
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
@@ -9,6 +12,7 @@ import com.nanahoshi.audioplayer.playback.encodeGeneratedCues
 import com.nanahoshi.audioplayer.playback.parseGeneratedSubtitles
 import com.nanahoshi.audioplayer.playback.writeTextAtomically
 import com.nanahoshi.audioplayer.text.PersistedErrors
+import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.resolveUserError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -30,8 +34,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         val (job, attempt) = center.subtitles.generatedWriteLock.withLock {
             val current = db.whisper().get(id) ?: return
             val eligible = if (work.translate) current.translateStatus == com.nanahoshi.audioplayer.data.db.TranslateMark.QUEUED else {
-                (current.status == DownloadStatus.QUEUED || current.status == DownloadStatus.RUNNING) &&
-                    current.fingerprint.isNotBlank() && current.localPath != null
+                canRunWhisperJob(current)
             }
             if (!eligible || registry.containsKey(id)) return
             center.pendingHandoff.remove(id)
@@ -110,10 +113,10 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
             return
         }
         val modelId = center.jobCredentialModel(job)
-        val resumingUpload = modelId == WHISPER_MODEL_QWEN && job.remoteJobId != null
+        val resumingUpload = isResumableRemoteWhisper(job)
         if (resumingUpload) ticket.progress?.resumedRemote()
-        val file = job.localPath?.let(::File)
-        if (file == null || (!file.isFile && !resumingUpload)) {
+        val file = job.localPath?.let(::File)?.takeIf { it.isFile }
+        if (file == null && !resumingUpload) {
             db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_audio_missing_download))
             return
         }
@@ -127,16 +130,37 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
                 }
                 runQwen3(job, file, whisperTranscriptionBase(base), ticket)
             }
-            SENSE_VOICE_MODEL -> runOffline(job, file, center.offlineModels.getValue(OfflineWhisperModel.SenseVoice))
-            PARAKEET_MODEL -> runOffline(job, file, center.offlineModels.getValue(OfflineWhisperModel.Parakeet))
+            SENSE_VOICE_MODEL -> runOffline(job, requireNotNull(file), center.offlineModels.getValue(OfflineWhisperModel.SenseVoice))
+            PARAKEET_MODEL -> runOffline(job, requireNotNull(file), center.offlineModels.getValue(OfflineWhisperModel.Parakeet))
             else -> db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_model_removed))
         }
     }
 
-    private suspend fun runQwen3(job: WhisperJobEntity, file: File, base: String, ticket: InflightCalls.Ticket) {
+    private suspend fun runQwen3(job: WhisperJobEntity, file: File?, base: String, ticket: InflightCalls.Ticket) {
         try {
-            if (db.whisper().markRunningIfActive(job.id, 0f) == 0) return
-            val cues = center.client.transcribeQwen3(file, base, audioDurationMs(job, file), ticket, center.jobCredentialModel(job))
+            if (Build.VERSION.SDK_INT >= 37 && isLocalNetworkAddress(base) &&
+                center.appContext.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+            ) throw WhisperException(TextRef.Res(R.string.whisper_error_local_network))
+            val savedRemote = if (!job.remoteJobId.isNullOrBlank()) {
+                val decoded = decodeQwen3RemoteJob(job.remoteJobId)
+                if (decoded == null) {
+                    db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_error_failed))
+                    return
+                }
+                if (db.whisper().markRunningIfActive(job.id, 0f) == 0) return
+                decoded
+            } else {
+                if (db.whisper().startQueued(job.id) == 0) return
+                null
+            }
+            val cues = center.client.transcribeQwen3(
+                file, base, audioDurationMs(job, file), ticket, center.jobCredentialModel(job),
+                remoteJob = savedRemote,
+                submittedAt = job.remoteSubmittedAt,
+                onSubmitted = { remote, at ->
+                    withContext(NonCancellable) { db.whisper().setRemoteId(job.id, encodeQwen3RemoteJob(remote), at) }
+                },
+            )
             if (!stillActive(job.id)) return
             publishCues(job, cues, base)
         } catch (cancelled: CancellationException) {
@@ -169,16 +193,16 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         }
     }
 
-    private suspend fun audioDurationMs(job: WhisperJobEntity, file: File): Long {
+    private suspend fun audioDurationMs(job: WhisperJobEntity, file: File?): Long {
         val stored = job.trackId?.takeIf { it > 0L }?.let { db.tracks().getById(it)?.durationMs }?.takeIf { it > 0L }
-        return stored ?: fileDurationMs(file)
+        return stored ?: file?.let(::fileDurationMs) ?: 0L
     }
 
     private fun fileDurationMs(file: File): Long = LocalAudio.readDurationMs(file.absolutePath) ?: 0L
 
     private suspend fun runQwen(
         job: WhisperJobEntity,
-        file: File,
+        file: File?,
         base: String?,
         ticket: InflightCalls.Ticket,
     ) {
@@ -193,7 +217,8 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
                 return
             }
             if (db.whisper().markRunningIfActive(job.id, 0f) == 0) return
-            val cues = center.qwenFile.transcribe(file, base, ticket, token, job.remoteJobId, job.remoteSubmittedAt) { id, at ->
+            val remoteId = job.remoteJobId?.takeIf { it.isNotBlank() }
+            val cues = center.qwenFile.transcribe(file, base, ticket, token, remoteId, job.remoteSubmittedAt) { id, at ->
                 withContext(NonCancellable) { db.whisper().setRemoteId(job.id, id, at) }
             }
             if (!stillActive(job.id)) return

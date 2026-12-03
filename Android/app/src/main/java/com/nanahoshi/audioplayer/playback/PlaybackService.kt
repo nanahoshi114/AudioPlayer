@@ -9,6 +9,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -16,6 +17,9 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.nanahoshi.audioplayer.AudioPlayerApplication
+import com.nanahoshi.audioplayer.data.db.DownloadEntity
+import com.nanahoshi.audioplayer.data.db.DownloadStatus
+import com.nanahoshi.audioplayer.data.db.JaSplitPlaybackPath
 import com.nanahoshi.audioplayer.data.db.PlaybackStateEntity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import kotlinx.coroutines.CancellationException
@@ -26,9 +30,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.japaneseasmr.JA_WORK_DOWNLOAD
 import com.nanahoshi.audioplayer.japaneseasmr.JaFailure
 import com.nanahoshi.audioplayer.japaneseasmr.JapaneseAsmrException
 import com.nanahoshi.audioplayer.japaneseasmr.JaMediaKind
@@ -37,6 +44,9 @@ import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URI
+import java.net.URISyntaxException
 
 internal const val SEEK_STEP_MS = 10_000L
 
@@ -54,12 +64,120 @@ internal fun restoredQueueSelection(rows: List<QueuedTrack>, state: PlaybackStat
     )
 }
 
+internal data class QueueRefreshKey(
+    val trackId: Long?,
+    val source: TrackSource,
+    val localUri: String?,
+    val bvid: String?,
+    val cid: Long?,
+    val remoteUrl: String?,
+    val workno: String?,
+    val fileKey: String?,
+    val mediaKind: String?,
+    val mediaPathHash: String?,
+)
+
+private fun QueuedTrack.hasRefreshableMedia() =
+    source == TrackSource.JAPANESE_ASMR || source == TrackSource.BILIBILI
+
+internal fun queueRefreshSnapshot(rows: List<QueuedTrack>): Map<Long, QueueRefreshKey> =
+    rows.asSequence().filter { it.hasRefreshableMedia() }.associate { row ->
+        row.queueItemId to QueueRefreshKey(
+            row.trackId, row.source, row.localUri, row.bvid, row.cid, row.remoteUrl,
+            row.workno, row.fileKey, row.mediaKind, row.mediaPathHash,
+        )
+    }
+
+internal data class DoneDownloadRefreshKey(
+    val id: Long,
+    val source: String?,
+    val kind: String?,
+    val workKey: String?,
+    val fileKey: String?,
+    val localPath: String?,
+)
+
+internal fun doneDownloadRefreshSnapshot(rows: List<DownloadEntity>): Set<DoneDownloadRefreshKey> =
+    rows.asSequence().filter {
+        it.status == DownloadStatus.DONE &&
+            (it.source == TrackSource.JAPANESE_ASMR.name || it.source == TrackSource.BILIBILI.name ||
+                it.kind == JA_WORK_DOWNLOAD)
+    }.map { DoneDownloadRefreshKey(it.id, it.source, it.kind, it.workKey, it.fileKey, it.localPath) }.toSet()
+
+internal fun queueRefreshes(
+    queue: Flow<List<QueuedTrack>>,
+    downloads: Flow<List<DownloadEntity>>,
+    splits: Flow<List<JaSplitPlaybackPath>>,
+): Flow<List<QueuedTrack>> = combine(
+    queue.distinctUntilChanged { old, new -> queueRefreshSnapshot(old) == queueRefreshSnapshot(new) },
+    downloads.map(::doneDownloadRefreshSnapshot).distinctUntilChanged(),
+    splits.distinctUntilChanged(),
+) { rows, _, _ -> rows }
+
+internal class PlaybackRecovery {
+    private var retriedMediaId: String? = null
+
+    fun reset() {
+        retriedMediaId = null
+    }
+
+    fun onPlaybackStateChanged(state: Int) {
+        if (state == Player.STATE_READY) reset()
+    }
+
+    fun tryRetry(mediaId: String): Boolean {
+        if (retriedMediaId == mediaId) return false
+        retriedMediaId = mediaId
+        return true
+    }
+}
+
+internal fun shouldApplyQueueMediaReplacement(
+    oldUri: String?,
+    oldMime: String?,
+    isJaLocalCopy: Boolean,
+    isBiliLocalCopy: Boolean,
+    candidateUri: String?,
+    candidateMime: String?,
+    persistedLocalUri: String?,
+): Boolean {
+    if (oldUri == candidateUri && oldMime == candidateMime) return false
+    if (!isJaLocalCopy && !isBiliLocalCopy) return true
+
+    val candidate = candidateUri?.parseQueueUri()
+    val recoverable = when (candidate?.scheme) {
+        "japaneseasmr" -> isJaLocalCopy && (candidate.host == "audio" || candidate.host == "split")
+        "bilibili" -> isBiliLocalCopy && candidate.host == "audio"
+        else -> false
+    }
+    return !recoverable || !sameLocalReference(oldUri, persistedLocalUri)
+}
+
+private fun sameLocalReference(a: String?, b: String?): Boolean {
+    if (a == null || b == null) return false
+    if (a == b) return true
+    val path = a.queueLocalFilePath() ?: return false
+    return path == b.queueLocalFilePath()
+}
+
+private fun String.queueLocalFilePath(): String? = when {
+    startsWith("/") -> this
+    startsWith("file:") -> parseQueueUri()?.path
+    else -> null
+}
+
+private fun String.parseQueueUri(): URI? = try {
+    URI(this)
+} catch (_: URISyntaxException) {
+    null
+}
+
 class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private var subtitles: PlaybackSubtitles? = null
-    private var retriedMediaId: String? = null
+    private val recovery = PlaybackRecovery()
     private var selectedMediaId: String? = null
     private var lastSaved: PlaybackStateEntity? = null
     private var restorePending = true
@@ -67,6 +185,7 @@ class PlaybackService : MediaSessionService() {
     // 单线程串行写：去重后不再周期性重写，乱序的并发写会把旧进度永久留在库里。
     private val saveDispatcher = Dispatchers.IO.limitedParallelism(1)
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         val graph = (application as AudioPlayerApplication).graph
@@ -91,13 +210,14 @@ class PlaybackService : MediaSessionService() {
                 val mediaId = mediaItem?.mediaId
                 if (selectedMediaId != mediaId) {
                     selectedMediaId = mediaId
-                    retriedMediaId = null
+                    recovery.reset()
                     graph.player.clearJaPlaybackFailure()
                 }
                 saveProgress(exoPlayer)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                recovery.onPlaybackStateChanged(playbackState)
                 if (playbackState != Player.STATE_READY) return
                 graph.player.clearJaPlaybackFailure()
                 if (exoPlayer.duration <= 0) return
@@ -126,10 +246,9 @@ class PlaybackService : MediaSessionService() {
                 if ((isJaLocal || isBiliLocal) &&
                     generateSequence<Throwable>(error) { it.cause }.any { it is JaLocalCopyLost }
                 ) {
-                    if (retriedMediaId == item.mediaId) {
+                    if (!recovery.tryRetry(item.mediaId)) {
                         if (isJaLocal) reportJaFailure(JaFailure.MEDIA) else graph.messages.value = playbackErrorMessage(error)
                     } else {
-                        retriedMediaId = item.mediaId
                         scope.launch {
                             if (!graph.player.recoverLocalCopy(exoPlayer, item) &&
                                 exoPlayer.currentMediaItem?.let { it.mediaId == item.mediaId && it.localConfiguration?.uri == uri } == true
@@ -161,9 +280,8 @@ class PlaybackService : MediaSessionService() {
                     return
                 }
                 if ((scheme == "bilibili" || scheme == "asmr" || scheme == "dlsite" || scheme == "remote" || scheme == "japaneseasmr") &&
-                    retriedMediaId != item.mediaId
+                    recovery.tryRetry(item.mediaId)
                 ) {
-                    retriedMediaId = item.mediaId
                     if (scheme == "japaneseasmr") uri?.getQueryParameter("post")?.let(graph.japaneseAsmr::invalidate)
                     val index = exoPlayer.currentMediaItemIndex
                     val position = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -245,23 +363,42 @@ class PlaybackService : MediaSessionService() {
             }
         }
         scope.launch {
-            combine(graph.db.queue().observe(), graph.downloads.observe()) { rows, _ ->
+            queueRefreshes(
+                graph.db.queue().observe(), graph.downloads.observe(), graph.db.jaChapterSplits().observePlaybackPaths(),
+            ).map { rows ->
                 withContext(Dispatchers.IO) {
-                    rows.filter { it.source == TrackSource.JAPANESE_ASMR || it.source == TrackSource.BILIBILI }
-                        .associate { it.queueItemId to it.toMediaItem(this@PlaybackService) }
+                    rows.asSequence().filter { it.hasRefreshableMedia() }
+                        .associate { it.queueItemId to it.resolveMediaItem(this@PlaybackService) }
                 }
-            }.distinctUntilChanged().collect { replacements ->
+            }.collect { replacements ->
                 graph.player.withQueueLock {
                     for (index in 0 until exoPlayer.mediaItemCount) {
                         val old = exoPlayer.getMediaItemAt(index)
-                        val item = replacements[old.mediaId.toLongOrNull()] ?: continue
-                        if (old.localConfiguration?.uri == item.localConfiguration?.uri &&
-                            old.localConfiguration?.mimeType == item.localConfiguration?.mimeType
+                        val resolved = replacements[old.mediaId.toLongOrNull()] ?: continue
+                        val candidate = resolved.item
+                        val oldUri = old.localConfiguration?.uri
+                        val candidateUri = candidate.localConfiguration?.uri
+                        if (!shouldApplyQueueMediaReplacement(
+                                oldUri = oldUri?.toString(),
+                                oldMime = old.localConfiguration?.mimeType,
+                                isJaLocalCopy = old.mediaMetadata.extras?.getBoolean(EXTRA_JA_LOCAL_COPY) == true,
+                                isBiliLocalCopy = old.mediaMetadata.extras?.getBoolean(EXTRA_BILI_LOCAL_COPY) == true,
+                                candidateUri = candidateUri?.toString(),
+                                candidateMime = candidate.localConfiguration?.mimeType,
+                                persistedLocalUri = resolved.persistedLocal?.toString(),
+                            )
                         ) continue
+                        if (oldUri?.scheme != "file" && candidateUri?.scheme == "file") {
+                            val path = candidateUri.path ?: continue
+                            val stillReadable = withContext(Dispatchers.IO) {
+                                File(path).let { it.isFile && it.length() > 0 }
+                            }
+                            if (!stillReadable) continue
+                        }
                         val current = index == exoPlayer.currentMediaItemIndex
                         val position = exoPlayer.currentPosition
                         val requestedPlay = exoPlayer.playWhenReady
-                        exoPlayer.replaceMediaItem(index, item)
+                        exoPlayer.replaceMediaItem(index, candidate)
                         if (current) {
                             exoPlayer.seekTo(index, position)
                             if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
@@ -315,7 +452,7 @@ class PlaybackService : MediaSessionService() {
     private fun Throwable.isJapaneseTerminalError() = generateSequence(this) { it.cause }.any {
         it is JaMediaKindChanged || it is JapaneseAsmrException && it.failure in setOf(
             JaFailure.VERIFY, JaFailure.MEDIA_VERIFY, JaFailure.MISSING, JaFailure.GONE,
-            JaFailure.MEDIA_GONE, JaFailure.WORK_FILE_MISSING, JaFailure.REOPEN, JaFailure.UNSAFE,
+            JaFailure.MEDIA_GONE, JaFailure.WORK_FILE_MISSING, JaFailure.SPLIT_FILE_MISSING, JaFailure.REOPEN, JaFailure.UNSAFE,
         )
     }
 

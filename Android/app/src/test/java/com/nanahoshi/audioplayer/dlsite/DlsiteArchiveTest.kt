@@ -49,6 +49,63 @@ class DlsiteArchiveTest {
         assertEquals(1, downloads.count { it == "bytes=0-" })
     }
 
+    @Test fun distinguishesCloudflareForbiddenResponses() = runBlocking {
+        for ((body, headers, expected) in listOf(
+            Triple("blocked", arrayOf("Cf-Mitigated" to "challenge"), R.string.dlsite_archive_error_verify),
+            Triple("<html><title>Just a moment...</title></html>", emptyArray(), R.string.dlsite_archive_error_verify),
+            Triple("ordinary forbidden response", emptyArray(), R.string.dlsite_archive_error_forbidden),
+            Triple(" ".repeat(8192) + "challenge-platform", emptyArray(), R.string.dlsite_archive_error_forbidden),
+        )) {
+            val client = fakeClient { chain -> response(chain, 403, body, *headers) }
+            val failure = runCatching { client.download("RJ123", temp.newFolder()) }.exceptionOrNull() as DlsiteArchiveException
+            assertEquals(TextRef.Res(expected), failure.userText)
+        }
+    }
+
+    @Test fun usesScopedSessionAcrossArchiveHopsAndIgnoresSnapshotOrder() = runBlocking {
+        val cookies = linkedMapOf(
+            "https://play.dlsite.com/" to "session=play",
+            "https://www.dlsite.com/maniax/" to "session=store",
+        )
+        var stored = DlsiteCookieStore.fromWebCookies(cookies).serialize()
+        val seen = mutableListOf<Triple<String, String?, String?>>()
+        val bytes = zip("01.wav" to "original")
+        val root = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            seen += Triple(request.url.host, request.header("Cookie"), request.header("Range"))
+            assertEquals(DlsiteArchiveClient.ARCHIVE_USER_AGENT, request.header("User-Agent"))
+            when (request.url.host) {
+                "play.dlsite.com" -> {
+                    stored = DlsiteCookieStore.fromWebCookies(cookies.toList().reversed().toMap()).serialize()
+                    response(chain, 302, "", "Location" to "https://www.dlsite.com/maniax/download/")
+                }
+                "www.dlsite.com" -> response(chain, 302, "",
+                    "Set-Cookie" to "volume=one; Domain=dlsite.com; Path=/file/; Secure",
+                    "Location" to "https://download.dlsite.com/file/RJ123.zip")
+                else -> binary(chain, bytes, 200, "Content-Disposition" to "attachment; filename=RJ123.zip")
+            }
+        }.build()
+        val files = DlsiteArchiveClient({ stored }, root).download("RJ123", temp.newFolder())
+        assertArrayEquals(bytes, files.single().readBytes())
+        assertEquals(
+            listOf("session=play", "session=store", "volume=one", "volume=one"),
+            seen.map { it.second },
+        )
+        assertEquals(listOf(null, null, null, "bytes=0-"), seen.map { it.third })
+    }
+
+    @Test fun stopsWhenTheArchiveSessionChanges() = runBlocking {
+        var stored = "fixture=local-only"
+        val root = OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals(stored, chain.request().header("Cookie"))
+            stored = "fixture=new-user"
+            response(chain, 302, "", "Location" to "https://www.dlsite.com/maniax/download/")
+        }.build()
+        val client = DlsiteArchiveClient({ stored }, root)
+        val failure = runCatching { client.download("RJ123", temp.newFolder()) }.exceptionOrNull() as DlsiteArchiveException
+        assertEquals(TextRef.Res(R.string.dlsite_archive_error_account_changed), failure.userText)
+    }
+
     @Test fun resumesPartialButRestartsWhenServerIgnoresRange() = runBlocking {
         val bytes = zip("01.wav" to "original")
         for (ignoreRange in listOf(false, true)) {

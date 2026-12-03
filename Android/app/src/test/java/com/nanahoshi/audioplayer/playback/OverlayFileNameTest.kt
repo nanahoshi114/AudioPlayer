@@ -7,9 +7,14 @@ import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class OverlayFileNameTest {
+    @get:Rule val temp = TemporaryFolder()
+
     private fun whisperJob(id: Long, trackId: Long?, url: String?, path: String?) = WhisperJobEntity(
         id = id, title = "song", fingerprint = "fp$id", trackId = trackId, localPath = path,
         remoteJobId = null, status = DownloadStatus.DONE, progress = 1f, error = null, awaitRemoteUrl = url,
@@ -71,5 +76,24 @@ class OverlayFileNameTest {
     @Test
     fun noIdentityReturnsNull() {
         assertNull(overlayFileName(null, null, null, null))
+    }
+
+    @Test
+    fun legacyWorkSiblingsRequireTheFullFingerprintAndExactWorkIdentity() {
+        val url = "japaneseasmr://file?rj=RJ01234567&path=audio.wav"
+        val source = listOf(SubtitleCue(0, 1_000, "Source"))
+        val translated = source.map { it.copy(translation = "Translation") }
+        val fingerprint = subtitleSourceFingerprint(source, includeTranslation = true)
+        val legacy = checkNotNull(legacyJaWorkOverlay(temp.root, 5L, url))
+        val legacyVersion = versionedOverlayFile(legacy, fingerprint)
+        val target = versionedOverlayFile(File(temp.root, checkNotNull(overlayFileName(null, url, null, null))), fingerprint)
+        legacy.writeText(encodeGeneratedCues(translated, null, sourceFingerprint = fingerprint))
+        val otherFingerprint = fingerprint.take(8) + "-different"
+        legacyVersion.writeText(encodeGeneratedCues(translated, null, sourceFingerprint = otherFingerprint))
+
+        assertEquals(listOf(legacy), matchingLegacyJaWorkOverlays(target, fingerprint, 5L, url))
+        legacyVersion.writeText(encodeGeneratedCues(translated, null, sourceFingerprint = fingerprint))
+        assertEquals(listOf(legacy, legacyVersion), matchingLegacyJaWorkOverlays(target, fingerprint, 5L, url))
+        assertTrue(matchingLegacyJaWorkOverlays(target, fingerprint, 5L, url.replace("audio.wav", "other.wav")).isEmpty())
     }
 }

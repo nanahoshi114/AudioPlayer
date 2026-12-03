@@ -87,4 +87,48 @@ class AppNavigationTest {
         assertFalse(isSameLibraryWork(null, null, 42L))
         assertEquals("library/work/42", Routes.libraryWork(42L))
     }
+
+    @Test
+    fun onlineWorkReplacementGuardsAgainstStaleEntryAndKeepsBackStackFlat() {
+        data class FakeEntry(val entryId: String, val destinationId: Int, val workId: String)
+
+        val onlineWorkDestinationId = 700
+        var nextEntryNum = 1
+        val stack = mutableListOf(
+            FakeEntry("list-1", 100, "list"),
+            FakeEntry("work-${nextEntryNum++}", onlineWorkDestinationId, "RJ01626280"),
+        )
+
+        // 过期 entryId 或空白目标编号不会重复触发跳转
+        assertNull(resolveOnlineWorkSwitch("work-1", "stale-entry", onlineWorkDestinationId, "RJ01701070"))
+        assertNull(resolveOnlineWorkSwitch("work-1", "work-1", onlineWorkDestinationId, "   "))
+
+        fun switchTo(targetId: String) {
+            val current = stack.last()
+            val spec = resolveOnlineWorkSwitch(current.entryId, current.entryId, current.destinationId, targetId)!!
+            assertTrue(spec.inclusive)
+            assertTrue(spec.launchSingleTop)
+            assertEquals(onlineWorkDestinationId, spec.popUpToDestinationId)
+            val idx = stack.indexOfLast { it.destinationId == spec.popUpToDestinationId }
+            stack.subList(idx, stack.size).clear()
+            stack.add(FakeEntry("work-${nextEntryNum++}", onlineWorkDestinationId, spec.targetId))
+        }
+
+        // list -> A -> B -> A -> Back
+        val entryA1 = stack.last().entryId
+        switchTo("RJ01701070")
+        assertEquals(listOf("list", "RJ01701070"), stack.map { it.workId })
+        val entryB = stack.last().entryId
+        assertFalse(entryB == entryA1)
+
+        switchTo("RJ01626280")
+        assertEquals(listOf("list", "RJ01626280"), stack.map { it.workId })
+        val entryA2 = stack.last().entryId
+        assertFalse(entryA2 == entryA1)
+        assertFalse(entryA2 == entryB)
+
+        // 一次 Back 直接回到列表
+        stack.removeAt(stack.lastIndex)
+        assertEquals(listOf("list"), stack.map { it.workId })
+    }
 }

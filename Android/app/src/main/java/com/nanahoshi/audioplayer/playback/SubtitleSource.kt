@@ -274,13 +274,13 @@ class SubtitleSource(
         }
     }
 
-    suspend fun deleteTranslationOverlayByName(filename: String): SubtitleLanguageDeleteResult {
+    suspend fun deleteTranslationOverlayByName(filename: String, row: QueuedTrack? = null): SubtitleLanguageDeleteResult {
         val dir = File(context.filesDir, "subtitles")
         val file = File(dir, filename)
         if (file.name != filename || !filename.startsWith("extra-") || !filename.endsWith(".json")) {
             return SubtitleLanguageDeleteResult.NOT_APPLICABLE
         }
-        return deleteTranslationOverlayChecked(file)
+        return deleteTranslationOverlayInternal(file, blockWhileActive = true, row = row)
     }
 
     suspend fun deleteTranslationOverlayChecked(file: File): SubtitleLanguageDeleteResult =
@@ -357,8 +357,7 @@ class SubtitleSource(
                 (document.cues != expected.sourceCues || document.displayCues != expected.unshiftedCues || document.origin != expected.origin)
             ) return@withLock false
             if (polishing && expected != null) {
-                val fromLegacy = expected.overlayOutputName == overlayFile(row).name ||
-                    expected.overlayOutputName == overlayFile(row, useBiliIdentity = false).name
+                val fromLegacy = overlayBases(row).any { it.name == expected.overlayOutputName }
                 val (current, _) = withOverlay(row, expected.sourceCues, fromLegacy)
                 if (sourceFingerprint(current) != sourceFingerprint(expected.unshiftedCues)) return@withLock false
             }
@@ -383,10 +382,13 @@ class SubtitleSource(
             if (translationJobId == null) {
                 withContext(NonCancellable) {
                     target.writeTextAtomically(payload)
+                    if (document == null && expected != null &&
+                        !removeLegacyJaWorkOverlaySiblings(target, row, sourceFingerprint(expected.sourceCues))
+                    ) return@withContext false
                     whisperJobId?.let { db.whisper().markTranslated(it, System.currentTimeMillis()) }
                     invalidate()
+                    true
                 }
-                true
             } else publishTranslation(target, payload, whisperJobId, translationJobId)
         }
     }
@@ -460,9 +462,6 @@ class SubtitleSource(
         return File(File(context.filesDir, "subtitles"), "$safe.json")
     }
 
-    internal fun expectedOverlayFile(row: QueuedTrack, source: List<SubtitleCue>): File {
-        val base = overlayFile(row)
-        val fingerprint = sourceFingerprint(source)
-        return File(base.parentFile, "${base.nameWithoutExtension}-${fingerprint.take(8)}.json")
-    }
+    internal fun expectedOverlayFile(row: QueuedTrack, source: List<SubtitleCue>): File =
+        versionedOverlayFile(overlayFile(row), sourceFingerprint(source))
 }

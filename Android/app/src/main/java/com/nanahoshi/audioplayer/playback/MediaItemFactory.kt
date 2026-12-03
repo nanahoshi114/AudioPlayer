@@ -11,6 +11,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import com.nanahoshi.audioplayer.data.LocalAudio
+import com.nanahoshi.audioplayer.data.JA_FILE_PREFIX
+import com.nanahoshi.audioplayer.data.isJaSplitIdentity
+import com.nanahoshi.audioplayer.data.isJaStoredFileIdentity
+import com.nanahoshi.audioplayer.data.jaPublishedSplitFile
+import com.nanahoshi.audioplayer.data.jaSplitEntry
 import com.nanahoshi.audioplayer.data.jaWorkFileIdentity
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
@@ -22,57 +27,89 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** 阶段一：唯一的 binder 探测（content: 可读性），须在 queueMutex 外执行；/ 与 file: 为磁盘 stat。 */
-suspend fun TrackEntity.biliLocalCache(context: Context): Uri? = withContext(Dispatchers.IO) {
-    if (source != TrackSource.BILIBILI && source != TrackSource.JAPANESE_ASMR) return@withContext null
-    val local = localUri ?: return@withContext null
-    when {
-        local.startsWith("/") -> File(local).takeIf { it.isFile && it.length() > 0 }?.let(Uri::fromFile)
-        // 失效的 content: 关联不能直接交给播放器，否则失去在线回退；校验与 hasLocalPart 一致。
-        local.startsWith("content:") -> local.toUri().takeIf { uri -> LocalAudio.contentUriReadable(context, uri) }
-        local.startsWith("file:") -> local.toUri().takeIf { uri ->
-            File(uri.path.orEmpty()).let { it.isFile && it.length() > 0 }
-        }
+suspend fun TrackEntity.biliLocalCache(context: Context): Uri? = persistedLocalCopy()?.readableLocalCopy(context)
+
+private fun TrackEntity.persistedLocalCopy(): Uri? {
+    if (source != TrackSource.BILIBILI && source != TrackSource.JAPANESE_ASMR) return null
+    val local = localUri ?: return null
+    return when {
+        local.startsWith("/") -> Uri.fromFile(File(local))
+        local.startsWith("content:") || local.startsWith("file:") -> local.toUri()
         else -> null
     }
 }
 
-internal data class PlaybackTarget(val local: Uri?, val jaUri: Uri? = null, val jaKind: String? = null)
+private suspend fun Uri.readableLocalCopy(context: Context): Uri? = withContext(Dispatchers.IO) {
+    this@readableLocalCopy.takeIf { uri ->
+        when (uri.scheme) {
+            "content" -> LocalAudio.contentUriReadable(context, uri)
+            "file" -> File(uri.path.orEmpty()).let { it.isFile && it.length() > 0 }
+            else -> false
+        }
+    }
+}
+
+internal data class PlaybackTarget(
+    val local: Uri?,
+    val jaUri: Uri? = null,
+    val jaKind: String? = null,
+    val persistedLocal: Uri? = local,
+)
 
 internal suspend fun TrackEntity.playbackTarget(context: Context): PlaybackTarget {
-    val local = biliLocalCache(context)
-    if (source != TrackSource.JAPANESE_ASMR || local != null) return PlaybackTarget(local)
+    val split = remoteUrl?.takeIf { it.isJaSplitIdentity() }
+    if (source == TrackSource.JAPANESE_ASMR && split != null) return splitPlaybackTarget(context, split)
+    val persisted = persistedLocalCopy()
+    val local = persisted?.readableLocalCopy(context)
+    if (source != TrackSource.JAPANESE_ASMR || local != null) return PlaybackTarget(local, persistedLocal = persisted)
     val graph = (context.applicationContext as android.app.Application).graph()
     val media = graph.db.japaneseAsmr().mediaForTrack(id)
     if (media != null) {
-        return PlaybackTarget(null, jaPlaybackUri(media.postId, media.mediaKey, media.pathHash, media.kind), media.kind)
+        return PlaybackTarget(null, jaPlaybackUri(media.postId, media.mediaKey, media.pathHash, media.kind), media.kind, persisted)
     }
     val identity = remoteUrl?.takeIf { it.startsWith("japaneseasmr://file?") }
         ?: graph.db.jaDownloads().entryForTrack(id)?.let { jaWorkFileIdentity(it.rj, it.relativePath) }
-    return PlaybackTarget(null, identity?.toUri())
+    return PlaybackTarget(null, identity?.toUri(), persistedLocal = persisted)
 }
 
 internal suspend fun QueuedTrack.playbackTarget(context: Context): PlaybackTarget {
-    if (trackId != null && (remoteUrl.isNullOrBlank() || remoteUrl.startsWith("japaneseasmr://file?"))) {
+    val split = remoteUrl?.takeIf { it.isJaSplitIdentity() }
+    if (source == TrackSource.JAPANESE_ASMR && split != null) return splitPlaybackTarget(context, split)
+    if (trackId != null && (remoteUrl.isNullOrBlank() || remoteUrl.startsWith(JA_FILE_PREFIX))) {
         return toTrack().copy(remoteUrl = remoteUrl).playbackTarget(context)
     }
     if (source != TrackSource.JAPANESE_ASMR) return PlaybackTarget(null)
     val graph = (context.applicationContext as android.app.Application).graph()
-    if (remoteUrl?.startsWith("japaneseasmr://file?") == true) {
+    if (remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
         val rj = workno ?: return PlaybackTarget(null)
         val relativePath = fileKey ?: return PlaybackTarget(null)
         val path = graph.db.jaDownloads().entry(rj, relativePath)?.localPath
-        return PlaybackTarget(path?.let(::File)?.takeIf { it.isFile }?.let(Uri::fromFile))
+        val file = path?.let(::File)
+        val persisted = file?.let(Uri::fromFile)
+        val local = file?.takeIf { it.isFile }?.let(Uri::fromFile)
+        return PlaybackTarget(local, persistedLocal = persisted)
     }
     val post = workno ?: return PlaybackTarget(null)
     val key = fileKey ?: return PlaybackTarget(null)
-    val path = graph.downloads.savedRemotePath(source, post, key)
-    return PlaybackTarget(path?.let { Uri.fromFile(File(it)) })
+    val copy = graph.downloads.japaneseRemoteCopy(post, key)
+    return PlaybackTarget(
+        local = copy.readablePath?.let { Uri.fromFile(File(it)) },
+        persistedLocal = copy.persistedPath?.let { Uri.fromFile(File(it)) },
+    )
+}
+
+private suspend fun splitPlaybackTarget(context: Context, identity: String): PlaybackTarget = withContext(Dispatchers.IO) {
+    val graph = (context.applicationContext as android.app.Application).graph()
+    val published = jaPublishedSplitFile(context.filesDir, graph.db.jaSplitEntry(identity)?.localPath)
+    val persisted = published?.let(Uri::fromFile)
+    val local = published?.takeIf { it.isFile && it.length() > 0 }?.let(Uri::fromFile)
+    PlaybackTarget(local, identity.toUri(), persistedLocal = persisted)
 }
 
 internal fun TrackEntity.toPlayableItem(queueItemId: Long, target: PlaybackTarget): MediaItem {
     val item = toPlayableItem(queueItemId, target.local)
     return if (source == TrackSource.JAPANESE_ASMR && target.local == null) {
-        item.buildUpon().setUri(target.jaUri ?: Uri.EMPTY)
+        item.buildUpon().setUri(target.jaUri ?: remoteUrl?.takeIf { it.isJaSplitIdentity() }?.toUri() ?: Uri.EMPTY)
             .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { target.jaKind == JaMediaKind.HLS.name }).build()
     } else if (source == TrackSource.JAPANESE_ASMR) item.withJaLocalCopy() else item
 }
@@ -83,7 +120,7 @@ fun TrackEntity.toPlayableItem(queueItemId: Long, cached: Uri?): MediaItem {
         // 始终保留视频身份，数据源打开时决定读本地还是在线；删缓存后队列也能恢复在线。
         TrackSource.YOUTUBE -> Uri.Builder().scheme("youtube").authority("audio").appendQueryParameter("videoId", youtubeVideoId).build()
         TrackSource.LOCAL -> localUri?.toUri() ?: Uri.EMPTY
-        TrackSource.JAPANESE_ASMR -> cached ?: Uri.EMPTY
+        TrackSource.JAPANESE_ASMR -> cached ?: remoteUrl?.takeIf { it.isJaSplitIdentity() }?.toUri() ?: Uri.EMPTY
         TrackSource.BILIBILI -> cached ?: "bilibili://audio?bvid=$bvid&cid=$cid".toUri()
         TrackSource.ASMR -> "asmr://audio?trackId=$id".toUri()
         TrackSource.DLSITE -> "dlsite://audio?trackId=$id".toUri()
@@ -122,8 +159,8 @@ private fun MediaItem.withExtraFlag(key: String): MediaItem {
 }
 
 internal fun QueuedTrack.toMediaItem(target: PlaybackTarget): MediaItem {
-    if (trackId != null && (remoteUrl.isNullOrBlank() || remoteUrl.startsWith("japaneseasmr://file?"))) {
-        return toTrack().toPlayableItem(queueItemId, target)
+    if (trackId != null && (remoteUrl.isNullOrBlank() || remoteUrl.isJaStoredFileIdentity())) {
+        return toTrack().copy(remoteUrl = remoteUrl).toPlayableItem(queueItemId, target)
     }
     if (source == TrackSource.JAPANESE_ASMR && target.local != null) {
         return mediaItem(queueItemId, target.local, title, artist, coverUri).withJaLocalCopy()
@@ -151,15 +188,23 @@ fun QueuedTrack.toMediaItem(cached: Uri?): MediaItem = toMediaItem(PlaybackTarge
 
 suspend fun QueuedTrack.toMediaItem(context: Context): MediaItem = toMediaItem(playbackTarget(context))
 
+internal data class ResolvedQueueMedia(val item: MediaItem, val persistedLocal: Uri?)
+
+internal suspend fun QueuedTrack.resolveMediaItem(context: Context): ResolvedQueueMedia {
+    val target = playbackTarget(context)
+    return ResolvedQueueMedia(toMediaItem(target), target.persistedLocal)
+}
+
 fun RemotePlayable.toMediaItem(queueItemId: Long): MediaItem {
     if (remoteUrl.startsWith("/") && File(remoteUrl).isFile) {
         return localFileItem(queueItemId, title, artist, coverUri, remoteUrl)
     }
     if (source == TrackSource.JAPANESE_ASMR) {
-        val uri = if (remoteUrl.startsWith("japaneseasmr://file?")) remoteUrl.toUri()
+        val stored = remoteUrl.isJaStoredFileIdentity()
+        val uri = if (stored) remoteUrl.toUri()
             else jaPlaybackUri(workno.orEmpty(), fileKey.orEmpty(), mediaPathHash, mediaKind)
         return mediaItem(queueItemId, uri, title, artist, coverUri).buildUpon()
-            .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { mediaKind == JaMediaKind.HLS.name }).build()
+            .setMimeType(MimeTypes.APPLICATION_M3U8.takeIf { !stored && mediaKind == JaMediaKind.HLS.name }).build()
     }
     if (source == TrackSource.BILIBILI) {
         val uri = Uri.Builder().scheme("bilibili").authority("audio")

@@ -92,6 +92,7 @@ fun LibraryWorkScreen(
     val cachePrompt by viewModel.cachePrompt.collectAsStateWithLifecycle()
     val pendingAudioDelete by viewModel.pendingAudioDelete.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
+    val splittableTrackIds by viewModel.splittableTrackIds.collectAsStateWithLifecycle()
     val selectedTracks by viewModel.selectedTrackIds.collectAsStateWithLifecycle()
     val selectedFolders by viewModel.selectedFolderIds.collectAsStateWithLifecycle()
     val selectedFiles by viewModel.selectedFileIds.collectAsStateWithLifecycle()
@@ -150,6 +151,7 @@ fun LibraryWorkScreen(
             loading = listing == null || (busy && folders.isEmpty() && entries.isEmpty()),
             selectionBar = if (selecting) {
                 {
+                    val createPlaylistFirst = stringResource(R.string.library_create_playlist_first)
                     SelectionTopBar(
                         count = selectedTracks.size + selectedFolders.size + selectedFiles.size,
                         onClose = viewModel::clearSelection,
@@ -162,7 +164,7 @@ fun LibraryWorkScreen(
                             onAppend = viewModel::appendSelection,
                             onDownload = viewModel::downloadSelection,
                             onPickPlaylist = { pickingPlaylist = true },
-                            onNoPlaylists = { viewModel.note(context.getString(R.string.library_create_playlist_first)) },
+                            onNoPlaylists = { viewModel.note(createPlaylistFirst) },
                             onDeleteDownloaded = { plan -> viewModel.deleteDownloadedSelection(removalSelection, plan) },
                         ),
                     )
@@ -336,6 +338,8 @@ fun LibraryWorkScreen(
                 onFileDelete = null,
                 onFileBindSubtitle = { file -> bindingSubtitleFile = file },
                 onFileDeleteDownloaded = viewModel::deleteDownloadedFile,
+                splittableTrackIds = splittableTrackIds,
+                onTrackSplitChapters = viewModel::requestSplit,
             )
         }
     }

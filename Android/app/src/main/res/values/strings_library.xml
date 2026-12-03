@@ -214,6 +214,7 @@
     <string name="library_deleted_files">已删除 %1$d 个附属文件</string>
     <string name="library_bind_subtitle_to_audio">关联到音频…</string>
     <string name="library_track_bind_subtitle">关联字幕…</string>
+    <string name="library_split_chapters">按章节切分</string>
     <string name="library_batch_bind_subtitles">批量关联字幕…</string>
     <string name="delete_dialog_title_subtitles_only">删除字幕文件？</string>
     <string name="delete_dialog_subtitles_files_confirm">删除选中的 %1$d 个字幕文件？已关联的远端字幕条目仍会保留，可之后重新下载。</string>

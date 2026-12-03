@@ -39,6 +39,9 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
             ?.takeIf { it.status == DownloadStatus.DONE }?.localPath
 
     internal suspend fun savedWorkAudioPath(row: QueuedTrack): String? {
+        if (row.remoteUrl.isJaSplitIdentity()) {
+            return db.jaSplitFile(center.appContext.filesDir, row.remoteUrl)?.path
+        }
         val work = row.workno ?: return null
         return when (row.source) {
             TrackSource.JAPANESE_ASMR -> {
@@ -54,7 +57,13 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
     }
 
     internal suspend fun existingFile(row: QueuedTrack): File? = withContext(Dispatchers.IO) {
+        if (row.remoteUrl.isJaSplitIdentity()) {
+            return@withContext db.jaSplitFile(center.appContext.filesDir, row.remoteUrl)
+        }
         val track = downloads.libraryTrack(row)
+        if (track?.remoteUrl.isJaSplitIdentity()) {
+            return@withContext db.jaSplitFile(center.appContext.filesDir, track?.remoteUrl)
+        }
         center.stagingOps.materialize(track?.localUri)?.let { return@withContext it }
         center.stagingOps.materialize(row.localUri)?.let { return@withContext it }
         // 从下载管理播放的 B 站下载音轨没有 trackId，本地路径放在 remoteUrl。

@@ -11,6 +11,8 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.nanahoshi.audioplayer.data.LibraryRepository
+import com.nanahoshi.audioplayer.data.isJaSplitIdentity
+import com.nanahoshi.audioplayer.data.isJaStoredFileIdentity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.dlsite.RemotePlayable
@@ -58,7 +60,7 @@ internal data class StoredAudioRequest(
 
 internal data class JaPlaybackFailure(val queueId: Long, val reason: JaFailure, val postId: String?, val mediaKey: String?) {
     val messageRes: Int get() = when (reason) {
-        JaFailure.MEDIA_VERIFY, JaFailure.WORK_FILE_MISSING, JaFailure.UNSAFE -> reason.messageRes
+        JaFailure.MEDIA_VERIFY, JaFailure.WORK_FILE_MISSING, JaFailure.SPLIT_FILE_MISSING, JaFailure.UNSAFE -> reason.messageRes
         else -> R.string.player_ja_playback_failed
     }
 }
@@ -95,15 +97,18 @@ class PlayerClient(
 
     internal suspend fun recoverLocalCopy(player: Player, failed: MediaItem): Boolean {
         var recovered = false
-        withRevalidatedQueue { items, _ ->
+        withRevalidatedQueue { items, rows ->
             val current = player.currentMediaItem
             if (current?.mediaId != failed.mediaId || current.localConfiguration?.uri != failed.localConfiguration?.uri) {
                 return@withRevalidatedQueue
             }
             val replacement = items.firstOrNull { it.mediaId == failed.mediaId } ?: return@withRevalidatedQueue
             val uri = replacement.localConfiguration?.uri
+            val split = rows.firstOrNull { it.queueItemId.toString() == failed.mediaId }
+                ?.remoteUrl.isJaSplitIdentity()
             val isJa = failed.mediaMetadata.extras?.getBoolean(EXTRA_JA_LOCAL_COPY) == true &&
-                uri?.scheme == "japaneseasmr" && uri.host == "audio"
+                (uri?.scheme == "japaneseasmr" && (uri.host == "audio" || uri.host == "split") ||
+                    split && uri?.scheme == "file" && uri != failed.localConfiguration?.uri)
             val isBili = failed.mediaMetadata.extras?.getBoolean(EXTRA_BILI_LOCAL_COPY) == true &&
                 uri?.scheme == "bilibili" && uri.host == "audio"
             if (!isJa && !isBili) return@withRevalidatedQueue
@@ -302,12 +307,13 @@ class PlayerClient(
             val track = library.storedAudioTrack(request.trackId, request.path)
             if (track != null) return@withContext track to null
             if (request.source == com.nanahoshi.audioplayer.data.TrackSource.JAPANESE_ASMR) {
-                if (request.remoteUrl?.startsWith("japaneseasmr://file?") == true) {
+                val storedIdentity = request.remoteUrl?.takeIf { it.isJaStoredFileIdentity() }
+                if (storedIdentity != null) {
                     return@withContext null to RemotePlayable(
                         title = request.title,
                         artist = request.artist,
                         coverUri = null,
-                        remoteUrl = request.remoteUrl,
+                        remoteUrl = storedIdentity,
                         source = com.nanahoshi.audioplayer.data.TrackSource.JAPANESE_ASMR,
                         referer = "",
                         workno = request.workCode ?: request.workKey,

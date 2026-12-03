@@ -6,7 +6,6 @@ import com.nanahoshi.audioplayer.youtube.YouTubeClient
 
 import android.app.Application
 import androidx.annotation.StringRes
-import androidx.room.withTransaction
 import coil.EventListener
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -17,6 +16,7 @@ import coil.request.SuccessResult
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.DlsitePurchaseCache
 import com.nanahoshi.audioplayer.dlsite.RemotePreview
 import com.nanahoshi.audioplayer.data.AppearancePreferences
 import com.nanahoshi.audioplayer.data.CacheStore
@@ -25,11 +25,12 @@ import com.nanahoshi.audioplayer.data.DEFAULT_CACHE_LIMIT_BYTES
 import com.nanahoshi.audioplayer.data.DownloadCenter
 import com.nanahoshi.audioplayer.data.LibraryPreferences
 import com.nanahoshi.audioplayer.data.TranslateCenter
+import com.nanahoshi.audioplayer.data.WorkContextResolver
 import com.nanahoshi.audioplayer.data.WhisperCenter
 import com.nanahoshi.audioplayer.data.LibraryRepository
+import com.nanahoshi.audioplayer.data.JaChapterSplitCenter
 import com.nanahoshi.audioplayer.data.OfflineWhisperModel
 import com.nanahoshi.audioplayer.data.OfflineWhisperModelManager
-import com.nanahoshi.audioplayer.data.SUBTITLE_INTERRUPTED
 import com.nanahoshi.audioplayer.data.StoredCatalog
 import com.nanahoshi.audioplayer.data.SubtitleBindingStore
 import com.nanahoshi.audioplayer.data.SubtitleTaskRequests
@@ -107,11 +108,17 @@ class AppGraph(app: Application) {
     val asmr = AsmrClient(httpRoot)
     internal val jaRefreshRequests = com.nanahoshi.audioplayer.japaneseasmr.JaRefreshRequests()
     val japaneseAsmr = com.nanahoshi.audioplayer.japaneseasmr.JapaneseAsmrClient()
-    val dlsite = DlsiteClient(credentials, httpRoot)
+    val dlsite = DlsiteClient(credentials, httpRoot, purchaseCache = DlsitePurchaseCache(app), diagnostics = { event ->
+        android.util.Log.w(
+            "DlsiteClient",
+            "operation=${event.operation} host=${event.hostBucket} http=${event.statusCode} challenge=${event.challengeKind} error=${event.errorType} elapsedMs=${event.elapsedMs}",
+        )
+    })
     val librarySort = LibraryPreferences(app)
     val appearance = AppearancePreferences(app)
     val cache = CacheStore(app) { app.imageLoader }
-    val library = LibraryRepository(app, db, bilibili, asmr, dlsite, japaneseAsmr)
+    val jaChapterSplits = JaChapterSplitCenter(app, db)
+    val library = LibraryRepository(app, db, bilibili, asmr, dlsite, japaneseAsmr, jaChapterSplits)
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             db.japaneseAsmr().covers().forEach(japaneseAsmr::registerImage)
@@ -155,23 +162,17 @@ class AppGraph(app: Application) {
             android.util.Log.w("SubtitleRecovery", "recover publications failed", error)
         }
         try {
-            val automatic = db.whisper().pendingWork().filter { it.translateStatus == com.nanahoshi.audioplayer.data.db.TranslateMark.RUNNING }
-            val independent = db.translations().active()
-            db.withTransaction {
-                db.whisper().failInterruptedTranslations(SUBTITLE_INTERRUPTED)
-                db.translations().failInterrupted(SUBTITLE_INTERRUPTED)
-            }
-            automatic.forEach { taskProgress.interrupted(com.nanahoshi.audioplayer.data.TaskKey(com.nanahoshi.audioplayer.data.TaskKind.WHISPER, it.id), com.nanahoshi.audioplayer.data.ProgressPart.TRANSLATION) }
-            independent.filter { db.translations().get(it.id)?.status == DownloadStatus.FAILED }.forEach {
-                taskProgress.interrupted(com.nanahoshi.audioplayer.data.TaskKey(com.nanahoshi.audioplayer.data.TaskKind.TRANSLATION, it.id), com.nanahoshi.audioplayer.data.ProgressPart.TRANSLATION)
-            }
+            com.nanahoshi.audioplayer.data.failInterruptedSubtitleWork(db, taskProgress)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             android.util.Log.w("SubtitleRecovery", "fail interrupted failed", error)
         }
     }
-    val translator = TranslateCenter(app, db, credentials, subtitles, subtitleTaskRequests, subtitleRecovery, progress = taskProgress, http = httpRoot) { messages.value = it }
+    val translator = TranslateCenter(
+        app, db, credentials, subtitles, subtitleTaskRequests, subtitleRecovery, progress = taskProgress, http = httpRoot,
+        workContextResolver = WorkContextResolver(db, dlsite, japaneseAsmr, asmr::cachedSourceId),
+    ) { messages.value = it }
     internal val offlineWhisperModels = OfflineWhisperModel.entries.associateWith {
         OfflineWhisperModelManager(app.filesDir, it, httpRoot)
     }
@@ -191,6 +192,7 @@ class AppGraph(app: Application) {
             subtitleDisplay.crossSourceFallback,
             db.invalidationTracker.createFlow(
                 "track_subtitles", "library_files", "dlsite_original_entries", "japaneseasmr_download_entries",
+                "japaneseasmr_chapter_splits",
             ),
         ) { _, _, _, _, _ -> Unit },
         subtitles::load,

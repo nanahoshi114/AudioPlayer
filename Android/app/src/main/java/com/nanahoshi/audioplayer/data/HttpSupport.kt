@@ -18,6 +18,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -98,10 +99,16 @@ object HttpRedirect {
  * 无论正常返回还是异常都关闭响应。
  */
 internal suspend fun <T> Call.withResponse(block: suspend (Response) -> T): T = coroutineScope {
+    val finished = AtomicBoolean(false)
     val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
-        try { awaitCancellation() } finally { this@withResponse.cancel() }
+        try { awaitCancellation() } finally { if (!finished.get()) this@withResponse.cancel() }
     }
-    try { awaitHeaders().use { block(it) } } finally { watcher.cancel() }
+    try {
+        awaitHeaders().use { block(it) }
+    } finally {
+        finished.set(true)
+        watcher.cancel()
+    }
 }
 
 private suspend fun Call.awaitHeaders(): Response = suspendCancellableCoroutine { continuation ->

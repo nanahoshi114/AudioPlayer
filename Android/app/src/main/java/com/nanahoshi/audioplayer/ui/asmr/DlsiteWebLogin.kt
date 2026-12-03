@@ -10,6 +10,7 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
@@ -36,11 +37,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.DLSITE_PLAY_SIGN_URL
 import com.nanahoshi.audioplayer.dlsite.mergeDlsiteCookies
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 
@@ -51,6 +53,7 @@ private val COOKIE_URLS = listOf(
     "https://www.dlsite.com/",
     "https://www.dlsite.com/maniax/",
     "https://play.dlsite.com/",
+    DLSITE_PLAY_SIGN_URL,
 )
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -58,17 +61,17 @@ private val COOKIE_URLS = listOf(
 internal fun DlsiteWebLoginDialog(
     loading: Boolean,
     error: String?,
-    onComplete: (String) -> Unit,
+    onComplete: (Map<String, String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var pageLoading by remember { mutableStateOf(true) }
     var localError by remember { mutableStateOf<String?>(null) }
-    val webView = remember(context) {
+    val webView = remember(context, resources) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            settings.userAgentString = DlsiteClient.USER_AGENT
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.setSupportMultipleWindows(false)
@@ -92,8 +95,23 @@ internal fun DlsiteWebLoginDialog(
                 ) {
                     if (request?.isForMainFrame == true) {
                         pageLoading = false
-                        localError = context.getString(R.string.dlsite_web_load_failed)
+                        localError = resources.getString(R.string.dlsite_web_load_failed)
                     }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?,
+                ) {
+                    if (request?.isForMainFrame != true || errorResponse == null) return
+                    val statusCode = errorResponse.statusCode
+                    val host = request.url?.host
+                    if (shouldIgnoreDlsiteWebHttpError(statusCode, host, errorResponse.responseHeaders)) {
+                        return
+                    }
+                    pageLoading = false
+                    localError = resources.getString(R.string.dlsite_web_http_error, statusCode)
                 }
             }
             webChromeClient = WebChromeClient()
@@ -128,11 +146,11 @@ internal fun DlsiteWebLoginDialog(
                             enabled = !loading,
                             onClick = {
                                 localError = null
-                                val cookie = readDlsiteWebCookies()
-                                if (cookie.isBlank()) {
-                                    localError = context.getString(R.string.dlsite_web_not_read)
+                                val cookiesByUrl = readDlsiteWebCookies()
+                                if (!cookiesByUrl.values.any { mergeDlsiteCookies(it).isNotBlank() }) {
+                                    localError = resources.getString(R.string.dlsite_web_not_read)
                                 } else {
-                                    onComplete(cookie)
+                                    onComplete(cookiesByUrl)
                                 }
                             },
                         ) { Text(stringResource(if (loading) R.string.dlsite_web_verifying else R.string.dlsite_web_done)) }
@@ -165,13 +183,32 @@ internal fun DlsiteWebLoginDialog(
     }
 }
 
-private fun readDlsiteWebCookies(): String {
+private fun readDlsiteWebCookies(): Map<String, String> {
     val manager = CookieManager.getInstance()
-    return mergeDlsiteCookies(*COOKIE_URLS.map { manager.getCookie(it) }.toTypedArray())
+    return buildMap {
+        COOKIE_URLS.forEach { url ->
+            val raw = manager.getCookie(url)?.trim()
+            if (!raw.isNullOrBlank()) put(url, raw)
+        }
+    }
 }
 
 internal fun clearDlsiteWebCookies() {
     val manager = CookieManager.getInstance()
     manager.removeAllCookies(null)
     manager.flush()
+}
+
+internal fun shouldIgnoreDlsiteWebHttpError(
+    statusCode: Int,
+    host: String?,
+    responseHeaders: Map<String, String>?,
+): Boolean {
+    if (statusCode < 400) return true
+    if (statusCode != 403) return false
+    val cfMitigated = responseHeaders?.entries
+        ?.firstOrNull { it.key.equals("Cf-Mitigated", ignoreCase = true) }
+        ?.value
+    return cfMitigated.equals("challenge", ignoreCase = true) ||
+        host.equals("login.dlsite.com", ignoreCase = true)
 }

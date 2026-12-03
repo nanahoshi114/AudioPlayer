@@ -37,7 +37,7 @@ internal class QwenFileTranscriber(
         .build()
 
     suspend fun transcribe(
-        file: File,
+        file: File?,
         base: String,
         ticket: InflightCalls.Ticket,
         token: String,
@@ -47,6 +47,7 @@ internal class QwenFileTranscriber(
     ): List<WhisperCue> {
         val origin = qwenHttpOrigin(base)?.toHttpUrlOrNull() ?: throw WhisperException(TextRef.Res(R.string.whisper_error_invalid_base))
         val taskId = remoteId ?: run {
+            if (file == null) throw WhisperException(TextRef.Res(R.string.whisper_audio_missing_download))
             if (file.length() > QWEN_TEMP_BYTES) throw WhisperException(TextRef.Res(R.string.whisper_error_too_large))
             ticket.progress?.phase(ProgressPhase.UPLOAD_POLICY)
             val key = upload(policy(origin, ticket, token), file, ticket)

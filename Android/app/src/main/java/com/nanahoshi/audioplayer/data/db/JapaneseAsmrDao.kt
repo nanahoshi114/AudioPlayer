@@ -19,6 +19,9 @@ data class JapaneseAsmrPostEntity(
     val publishedAt: String?,
     val url: String,
     val refreshedAt: Long?,
+    val chapterState: String? = null,
+    val chapters: String? = null,
+    val chapterMediaKey: String? = null,
 ) {
     fun ref() = JaPostRef(postId, rj, title, publishedAt, url, coverUri)
 }
@@ -63,6 +66,9 @@ interface JapaneseAsmrDao {
 
     @Upsert
     suspend fun upsertPost(post: JapaneseAsmrPostEntity)
+
+    @Query("UPDATE japaneseasmr_posts SET chapterState = :state, chapters = :chapters, chapterMediaKey = :mediaKey WHERE postId = :postId")
+    suspend fun updateChapterSnapshot(postId: String, state: String?, chapters: String?, mediaKey: String?)
 
     @Query("DELETE FROM japaneseasmr_media WHERE postId = :postId AND mediaKey = :key")
     suspend fun deleteMedia(postId: String, key: String)

@@ -63,8 +63,17 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         dlsiteMode: DlsiteDownloadMode,
         forceRegenerate: Boolean = false,
         requestedAt: Long = System.currentTimeMillis(),
-    ): WhisperStart = center.submitStart(audio = true) { submission ->
-        val track = downloads.libraryTrack(row) ?: downloads.prepareJapaneseTrack(row)
+    ): WhisperStart = center.submitStart(audio = !row.remoteUrl.isJaSplitIdentity()) { submission ->
+        val libraryTrack = downloads.libraryTrack(row)
+        val split = row.remoteUrl?.takeIf { it.isJaSplitIdentity() }
+            ?: libraryTrack?.remoteUrl?.takeIf { it.isJaSplitIdentity() }
+        if (split != null) {
+            val savedRow = row.copy(trackId = libraryTrack?.id, remoteUrl = split)
+            val file = center.matcher.existingFile(savedRow)
+                ?: return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.ja_error_split_file_missing))
+            return@submitStart startWithFile(savedRow, file, translate, model, submission, forceRegenerate, requestedAt)
+        }
+        val track = libraryTrack ?: downloads.prepareJapaneseTrack(row)
             ?: return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.download_error_library_required))
         val savedRow = row.copy(trackId = track.id)
         val archive = track.source == TrackSource.DLSITE &&
@@ -369,14 +378,13 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         val done = prior.filter { it.status == DownloadStatus.DONE }
         val covered = done.any { covers(it, trackId, remoteUrl, file.absolutePath) }
         if (covered) return
-        val sample = done.last()
         db.whisper().insert(
             WhisperJobEntity(
                 title = title,
                 fingerprint = fingerprint,
                 trackId = trackId,
                 localPath = file.absolutePath,
-                remoteJobId = sample.remoteJobId,
+                remoteJobId = null,
                 status = DownloadStatus.DONE,
                 progress = 1f,
                 error = null,

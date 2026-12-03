@@ -15,6 +15,7 @@ import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.AudioPcmReader
 import com.nanahoshi.audioplayer.data.CredentialStore
+import com.nanahoshi.audioplayer.data.DownloadCenter
 import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.db.JapaneseAsmrMediaEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
@@ -36,9 +37,12 @@ import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
 import com.nanahoshi.audioplayer.playback.SubtitleSource
 import com.nanahoshi.audioplayer.popJaDownloadVerification
+import com.nanahoshi.audioplayer.withIsolatedApp
+import com.nanahoshi.audioplayer.youtube.YouTubeClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -53,6 +57,92 @@ import java.util.UUID
 class JapaneseAsmrAndroidTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext
+
+    @Test fun wholeWorkPreparationPersistsMediaLessLegacyChapters() = runBlocking {
+        withIsolatedApp { context ->
+            val db = context.inMemoryDatabase()
+            try {
+                val modern = article("11", "t:main")
+                val legacy = modern.post.copy(postId = "12", url = JapaneseAsmrClient.postUrl("12"))
+                val html = """
+                    <h1 class="page-title">Legacy ${legacy.rj}</h1>
+                    <ul id="basic-playlist"><li><a data-url="https://audio.example/legacy.mp3">1</a></li></ul>
+                    <table id="basic-chapter-playlist">
+                      <tr><td class="chapter_list chapter_title"><a data-value="0">Intro</a></td></tr>
+                      <tr><td class="chapter_list chapter_title"><a data-value="120">Main</a></td></tr>
+                    </table>
+                """.trimIndent()
+                val http = OkHttpClient.Builder().addInterceptor { chain ->
+                    assertEquals(legacy.url, chain.request().url.toString())
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK").body(html.toResponseBody()).build()
+                }.build()
+                val client = JapaneseAsmrClient(pageClient = http, mediaClient = http)
+                val credentials = CredentialStore(context)
+                val asmr = AsmrClient()
+                val bili = BilibiliClient(credentials)
+                val dlsite = DlsiteClient(credentials)
+                val library = LibraryRepository(context, db, bili, asmr, dlsite, client)
+                val root = library.importJapaneseAsmrPost(modern).rootId
+                library.rememberJapanesePosts(root, listOf(legacy))
+                val downloads = DownloadCenter(context, db, asmr, dlsite, bili,
+                    YouTubeClient({ null }, { _, _, _ -> error("Unexpected YouTube request") }),
+                    library, SubtitleSource(context, db, bili, asmr), startService = { _, _ -> false })
+                try {
+                    assertEquals(legacy, downloads.jaWorkEntries(listOf(legacy)).single().post)
+                    val saved = checkNotNull(db.japaneseAsmr().post(legacy.postId))
+                    assertEquals(JaChapterState.READY, saved.chapterState)
+                    assertEquals(listOf(JaChapter(0, "Intro"), JaChapter(120_000, "Main")),
+                        Json.decodeFromString<List<JaChapter>>(checkNotNull(saved.chapters)))
+                    assertNull(saved.chapterMediaKey)
+                    assertTrue(db.japaneseAsmr().mediaForPost(legacy.postId).isEmpty())
+                    assertNull(client.cachedArticle(legacy.postId))
+                } finally {
+                    downloads.close()
+                }
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    @Test fun ambiguousRefreshPreservesBothChapterSnapshotsAndTheTrackId() = runBlocking {
+        withIsolatedApp { context ->
+            val db = context.inMemoryDatabase()
+            try {
+                val credentials = CredentialStore(context)
+                val library = LibraryRepository(context, db, BilibiliClient(credentials), AsmrClient(), DlsiteClient(credentials))
+                val postId = "13"
+                val player = """
+                    <h1 class="page-title">RJ01258546</h1>
+                    <div class="cleanPlayer"><audio src="https://audio.example/work.mp3"></audio></div>
+                """.trimIndent()
+                val table = """
+                    <table id="plyr-chapter-playlist">
+                      <tr><td class="chapter_list chapter_title"><a data-value="0">Intro</a></td></tr>
+                    </table>
+                """.trimIndent()
+                val first = parseJaArticle(player + table, postId)
+                val mediaKey = first.media.single().key
+                val root = library.importJapaneseAsmrPost(first).rootId
+                val original = checkNotNull(db.japaneseAsmr().media(postId, mediaKey))
+                assertNotNull(original.chapters)
+
+                library.refreshJapaneseAsmrPost(postId, root, true, parseJaArticle(player + table + table, postId)) { 0L }
+
+                val refreshed = checkNotNull(db.japaneseAsmr().media(postId, mediaKey))
+                assertEquals(original.trackId, refreshed.trackId)
+                assertEquals(original.chapters, refreshed.chapters)
+                assertEquals(original.chapters, db.japaneseAsmr().post(postId)?.chapters)
+
+                library.refreshJapaneseAsmrPost(postId, root, true, parseJaArticle(player, postId)) { 0L }
+                assertNull(db.japaneseAsmr().media(postId, mediaKey)?.chapters)
+                assertEquals(JaChapterState.EMPTY, db.japaneseAsmr().post(postId)?.chapterState)
+            } finally {
+                db.close()
+            }
+        }
+    }
 
     @Test fun lateVerificationReturnKeepsTheWorkPageAndAnyNewVerification() = runBlocking {
         withContext(Dispatchers.Main) {
@@ -117,7 +207,7 @@ class JapaneseAsmrAndroidTest {
             assertEquals(id, upgraded.whisper().done().single().trackId)
             fun schema(db: AppDatabase): List<String> = buildList {
                 val sql = db.openHelper.writableDatabase
-                assertEquals(24, sql.version)
+                assertEquals(25, sql.version)
                 for (table in listOf("downloads", "queue_items", "japaneseasmr_posts", "japaneseasmr_media",
                     "japaneseasmr_download_works", "japaneseasmr_download_entries", "japaneseasmr_download_packages")) {
                     for (pragma in listOf("table_info", "index_list")) {

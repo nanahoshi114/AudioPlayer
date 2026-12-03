@@ -89,10 +89,13 @@ internal class DownloadJaWorkRunner(private val center: DownloadCenter) {
     internal suspend fun jaWorkEntries(posts: List<JaPostRef>): List<JaWorkEntry> = withContext(Dispatchers.IO) {
         posts.flatMap { post ->
             val article = try {
-                library.japaneseAsmr.article(post.postId, post.rj)
+                library.japaneseAsmr.article(post.postId, post.rj, allowLegacy = true)
             } catch (failure: JapaneseAsmrException) {
                 if (failure.failure !in setOf(JaFailure.VERIFY, JaFailure.LEGACY)) throw failure
                 null
+            }
+            if (article != null) {
+                library.persistJapaneseChapterSnapshot(post.postId, post.rj, article.workChapters)
             }
             jaDownloadEntry(post, article)
         }.distinctBy { it.address }
@@ -213,6 +216,7 @@ internal class DownloadJaWorkRunner(private val center: DownloadCenter) {
                 val article = library.japaneseAsmr.rememberVerifiedArticle(visible.url, visible.html,
                     request.entry.post.rj, requireMedia = false)
                 if (article.post.postId != articlePage) return ended
+                library.persistJapaneseChapterSnapshot(article.post.postId, request.entry.post.rj, article.workChapters)
                 val selected = chooseEntry(job, jaDownloadEntry(request.entry.post, article))
                 return if (center.jaVerifications.replace(token, request, request.copy(entry = selected))) {
                     DownloadCenter.WorkVerificationResult.OpenEntry(selected.address)
@@ -273,7 +277,7 @@ internal class DownloadJaWorkRunner(private val center: DownloadCenter) {
     private suspend fun entryForJob(job: DownloadEntity): JaWorkEntry {
         val post = jaPostForJob(job)
         val article = try {
-            library.japaneseAsmr.article(post.postId, post.rj)
+            library.japaneseAsmr.article(post.postId, post.rj, allowLegacy = true)
         } catch (failure: JapaneseAsmrException) {
             if (failure.failure !in setOf(JaFailure.VERIFY, JaFailure.LEGACY)) throw failure
             val fallback = jaDownloadEntry(post, null)
@@ -282,6 +286,7 @@ internal class DownloadJaWorkRunner(private val center: DownloadCenter) {
             ) throw JaDownloadVerification(post.url)
             return chooseEntry(job, fallback)
         }
+        library.persistJapaneseChapterSnapshot(post.postId, post.rj, article.workChapters)
         return chooseEntry(job, jaDownloadEntry(post, article))
     }
 

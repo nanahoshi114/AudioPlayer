@@ -122,6 +122,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,6 +171,7 @@ import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ImmersiveTopBar
 import com.nanahoshi.audioplayer.ui.components.ImmersiveWorkScaffold
 import com.nanahoshi.audioplayer.ui.components.InfoNoticeDialog
+import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.LoadMoreOnScrollEnd
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.SecretTextField
@@ -179,6 +182,7 @@ import com.nanahoshi.audioplayer.ui.components.WorkCard
 import com.nanahoshi.audioplayer.ui.components.SkeletonWorkList
 import com.nanahoshi.audioplayer.ui.components.toWorkFacts
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
+import com.nanahoshi.audioplayer.ui.theme.LocalSourceColors
 import com.nanahoshi.audioplayer.ui.theme.Motion
 import com.nanahoshi.audioplayer.ui.theme.enterSpec
 import com.nanahoshi.audioplayer.ui.theme.exitSpec
@@ -215,10 +219,11 @@ private fun asmrWorkUrl(sourceId: String): String? {
     return "https://asmr.one/work/$id"
 }
 
-private fun dlsiteWorkUrl(sourceId: String, site: String): String? {
+private fun dlsiteWorkUrl(sourceId: String, site: String, isAnnounce: Boolean = false): String? {
     val id = worknoOf(sourceId) ?: return null
     val name = site.filter { it.isLetter() }.ifBlank { "maniax" }
-    return "https://www.dlsite.com/$name/work/=/product_id/$id.html?locale=zh_CN"
+    val route = if (isAnnounce) "announce" else "work"
+    return "https://www.dlsite.com/$name/$route/=/product_id/$id.html?locale=zh_CN"
 }
 
 private fun worknoOf(sourceId: String): String? = try {
@@ -252,6 +257,7 @@ fun OnlineWorkScreen(
     onConsumeJaResult: () -> Unit = {},
     jaPost: String? = null,
     onSearchWorkPiece: (SearchPiece) -> Unit = {},
+    onSwitchWork: (String) -> Unit = {},
     viewModel: OnlineWorkViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -259,6 +265,12 @@ fun OnlineWorkScreen(
     var browserMenu by remember { mutableStateOf(false) }
     LaunchedEffect(sourceId, jaPost) {
         viewModel.load(sourceId, context.onMeteredNetwork(), jaPost = jaPost)
+    }
+    LaunchedEffect(sourceId, viewModel.autoRedirectWorkno) {
+        val target = viewModel.autoRedirectWorkno ?: return@LaunchedEffect
+        if (DlsiteClient.canonicalWorkno(target) != DlsiteClient.canonicalWorkno(sourceId)) {
+            onSwitchWork(target)
+        }
     }
     LaunchedEffect(verifiedJaResult) {
         verifiedJaResult?.collect { result ->
@@ -275,7 +287,8 @@ fun OnlineWorkScreen(
         onVerifyJapaneseAsmr(page, viewModel.jaSelected?.rj ?: sourceId, viewModel.verifyingJaRefresh)
     }
     val targetFolderId = viewModel.libraryFolderId
-    val canSave = facts != null && (viewModel.work != null || viewModel.purchased || viewModel.jaPosts.isNotEmpty())
+    val canSave = facts != null && !viewModel.isTranslationParent &&
+        (viewModel.work != null || viewModel.purchased || viewModel.jaPosts.isNotEmpty())
     if (browserChoice && facts != null) {
         AlertDialog(
             onDismissRequest = { browserChoice = false },
@@ -292,7 +305,7 @@ fun OnlineWorkScreen(
                     TextButton(
                         onClick = {
                             browserChoice = false
-                            context.openWorkSite(dlsiteWorkUrl(facts.sourceId, viewModel.dlsiteSite))
+                            context.openWorkSite(dlsiteWorkUrl(facts.sourceId, viewModel.dlsiteSite, viewModel.isAnnounce))
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("DLsite") }
@@ -320,7 +333,7 @@ fun OnlineWorkScreen(
                 }
             }
             when {
-                viewModel.busy -> LoadingState(modifier = Modifier.fillMaxSize())
+                viewModel.busy || viewModel.autoRedirectWorkno != null -> LoadingState(modifier = Modifier.fillMaxSize())
                 jaVerificationPage != null -> Box(
                     Modifier.fillMaxSize(), contentAlignment = Alignment.Center,
                 ) {
@@ -388,6 +401,8 @@ fun OnlineWorkScreen(
                 facts = facts,
                 coverUrl = viewModel.coverUrl,
                 purchased = viewModel.purchased,
+                isAnnounce = viewModel.isAnnounce,
+                fileSummary = viewModel.fileSummary,
                 topBarInset = topBarInset,
                 onSearchCircle = { searchPieceForCircle(it)?.let(onSearchWorkPiece) },
                 onSearchVa = { searchPieceForVa(it)?.let(onSearchWorkPiece) },
@@ -397,6 +412,15 @@ fun OnlineWorkScreen(
             if (!viewModel.busy) {
                 viewModel.error?.let { ErrorState(it, onRetry = retry) }
             }
+            LanguageEditionsBlock(
+                languageOptions = viewModel.languageOptions,
+                translatorOptions = viewModel.translatorOptions,
+                onSwitchWork = onSwitchWork,
+            )
+            WorkIntroBlock(
+                shortIntro = facts.shortIntro,
+                fullIntro = facts.fullIntro,
+            )
             GalleryBlock(viewModel.gallery, viewModel.allowGallery, viewModel::revealGallery) { index ->
                 if (viewModel.openGallery(index)) onOpenRemotePreview()
             }
@@ -413,7 +437,7 @@ fun OnlineWorkScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
-            if (viewModel.jaChecked && viewModel.jaPosts.isEmpty()) {
+            if (!viewModel.isTranslationParent && viewModel.jaChecked && viewModel.jaPosts.isEmpty()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -522,6 +546,21 @@ fun OnlineWorkScreen(
                         } else {
                             null
                         },
+                    )
+                }
+            }
+        } else if (viewModel.isTranslationParent && viewModel.fileSource == WorkFileSource.ASMR && !viewModel.showPlay && !viewModel.usingLibrary) {
+            item(key = "translation-parent") {
+                Box(Modifier.fillMaxWidth().padding(24.dp)) {
+                    EmptyState(
+                        title = stringResource(
+                            if (viewModel.translatorOptions.isNotEmpty()) R.string.online_select_translator_title
+                            else R.string.online_no_on_sale_translator_title,
+                        ),
+                        message = stringResource(
+                            if (viewModel.translatorOptions.isNotEmpty()) R.string.online_select_translator_message
+                            else R.string.online_no_on_sale_translator_message,
+                        ),
                     )
                 }
             }
@@ -697,6 +736,178 @@ private fun OnlineRemoteFileRow(name: String, onClick: () -> Unit) {
         leadingContent = { Icon(icon, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onClick),
     )
+}
+
+internal fun shouldShowLanguageEditions(
+    languageOptions: List<WorkLanguageOption>,
+    translatorOptions: List<WorkTranslatorOption>,
+): Boolean = languageOptions.any { !it.isCurrent } || translatorOptions.isNotEmpty()
+
+@Composable
+private fun LanguageEditionsBlock(
+    languageOptions: List<WorkLanguageOption>,
+    translatorOptions: List<WorkTranslatorOption>,
+    onSwitchWork: (String) -> Unit,
+) {
+    if (!shouldShowLanguageEditions(languageOptions, translatorOptions)) return
+    val sourceColors = LocalSourceColors.current
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(stringResource(R.string.online_language_editions))
+        if (languageOptions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(languageOptions, key = { DlsiteClient.canonicalWorkno(it.workno) }) { option ->
+                    val baseLabel = option.label.ifBlank { option.lang.ifBlank { option.workno } }
+                    val a11yLabel = if (option.isCurrent) {
+                        stringResource(R.string.a11y_current_edition, baseLabel)
+                    } else {
+                        stringResource(R.string.a11y_switch_language_edition, baseLabel)
+                    }
+                    FilterChip(
+                        selected = option.isCurrent,
+                        onClick = { if (!option.isCurrent) onSwitchWork(option.workno) },
+                        modifier = Modifier.semantics { contentDescription = a11yLabel },
+                        label = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = baseLabel,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (option.purchased) {
+                                    LabelBadge(
+                                        text = stringResource(R.string.work_purchased),
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                                if (option.inAsmrDb) {
+                                    LabelBadge(
+                                        text = stringResource(R.string.online_edition_in_asmr),
+                                        color = sourceColors.asmr,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (translatorOptions.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.online_translator_editions),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+            )
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(translatorOptions, key = { DlsiteClient.canonicalWorkno(it.workno) }) { translator ->
+                    val a11yLabel = if (translator.isCurrent) {
+                        stringResource(R.string.a11y_current_edition, translator.makerName)
+                    } else {
+                        stringResource(R.string.a11y_switch_translator_edition, translator.makerName)
+                    }
+                    FilterChip(
+                        selected = translator.isCurrent,
+                        onClick = { if (!translator.isCurrent) onSwitchWork(translator.workno) },
+                        modifier = Modifier.semantics { contentDescription = a11yLabel },
+                        label = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = translator.makerName,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (translator.purchased) {
+                                    LabelBadge(
+                                        text = stringResource(R.string.work_purchased),
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                                if (translator.inAsmrDb) {
+                                    LabelBadge(
+                                        text = stringResource(R.string.online_edition_in_asmr),
+                                        color = sourceColors.asmr,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkIntroBlock(shortIntro: String, fullIntro: String) {
+    val short = shortIntro.trim()
+    val full = fullIntro.trim()
+    if (short.isEmpty() && full.isEmpty()) return
+    var expanded by rememberSaveable(short, full) { mutableStateOf(false) }
+    val reduceMotion = LocalReduceMotion.current
+    Column(Modifier.fillMaxWidth()) {
+        SectionHeader(stringResource(R.string.online_intro_title))
+        if (short.isNotEmpty()) {
+            Text(
+                text = short,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        if (full.isNotEmpty()) {
+            TextButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .heightIn(min = 48.dp),
+            ) {
+                Text(
+                    stringResource(
+                        if (expanded) R.string.online_intro_collapse else R.string.online_intro_expand,
+                    ),
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = if (reduceMotion) EnterTransition.None else expandVertically(enterSpec()) + fadeIn(enterSpec()),
+                exit = if (reduceMotion) ExitTransition.None else shrinkVertically(exitSpec()) + fadeOut(exitSpec()),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = full,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

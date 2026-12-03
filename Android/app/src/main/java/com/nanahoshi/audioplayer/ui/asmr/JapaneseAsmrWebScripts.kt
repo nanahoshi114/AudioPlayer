@@ -45,8 +45,9 @@ val READ_PUBLIC_PLAYER = """
             }
         }
         root.appendChild(cleanPlayer);
-        const chapters = document.querySelector('#plyr-chapter-playlist');
-        if (chapters) root.appendChild(chapters.cloneNode(true));
+        for (const el of document.querySelectorAll('#plyr-chapter-playlist, #basic-chapter-playlist')) {
+            if (el.querySelector('tr') !== null) root.appendChild(el.cloneNode(true));
+        }
         for (const link of document.querySelectorAll('a[href]')) {
             if (link.pathname === '/dlc.php' || /Download/i.test(link.textContent)) {
                 const node = copy(entry, link, 'a', ['href'], true);

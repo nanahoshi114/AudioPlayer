@@ -76,7 +76,11 @@ class FilePreviewViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext = app.applicationContext
     private val graph = app.graph()
     private val imageCacheDir = File(appContext.cacheDir, "external-open/img-${UUID.randomUUID()}")
-    private val imageDownloader by lazy { ExternalFileDownloader(sign = graph.dlsite::signedPlayFile) }
+    private val imageDownloader by lazy {
+        ExternalFileDownloader(sign = { workno, fileKey, failedSign ->
+            graph.dlsite.signedPlayFile(workno, fileKey, failedSign)
+        })
+    }
 
     internal suspend fun fetchAuthedImage(request: RemotePreview): File = withContext(Dispatchers.IO) {
         require(request.authed)
@@ -529,6 +533,8 @@ private fun ExternalOpenContent(request: RemotePreview, localUri: String?, viewM
             Text(stringResource(R.string.library_file_preparing, com.nanahoshi.audioplayer.data.formatCacheBytes(bytes)))
             androidx.compose.material3.TextButton(onClick = { job?.cancel() }) { Text(stringResource(R.string.common_cancel)) }
         } else {
+            val openWithOtherLabel = stringResource(R.string.library_file_open_with_other)
+            val noAppMessage = stringResource(R.string.library_file_no_app)
             androidx.compose.material3.FilledTonalButton(onClick = {
                 loading = true
                 error = null
@@ -542,18 +548,18 @@ private fun ExternalOpenContent(request: RemotePreview, localUri: String?, viewM
                                 clipData = android.content.ClipData.newRawUri("file", file.uri)
                                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(android.content.Intent.createChooser(intent, context.getString(R.string.library_file_open_with_other))
+                            context.startActivity(android.content.Intent.createChooser(intent, openWithOtherLabel)
                                 .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: android.content.ActivityNotFoundException) {
-                        error = context.getString(R.string.library_file_no_app)
+                        error = noAppMessage
                     } catch (failure: Exception) {
                         error = context.resolveUserError(failure, R.string.library_file_open_other_failed)
                     } finally { loading = false }
                 }
-            }, modifier = Modifier.padding(top = 12.dp)) { Text(stringResource(R.string.library_file_open_with_other)) }
+            }, modifier = Modifier.padding(top = 12.dp)) { Text(openWithOtherLabel) }
         }
         error?.let { Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
     }

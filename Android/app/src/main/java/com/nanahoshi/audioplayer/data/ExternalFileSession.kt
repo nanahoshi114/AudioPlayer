@@ -19,6 +19,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -45,7 +46,9 @@ class ExternalFileSession internal constructor(
     private val downloader: ExternalFileDownloader,
 ) {
     constructor(context: Context, cache: CacheStore, dlsite: DlsiteClient) : this(
-        context, cache, ExternalFileDownloader(sign = dlsite::signedPlayFile),
+        context, cache, ExternalFileDownloader(sign = { workno, fileKey, failedSign ->
+            dlsite.signedPlayFile(workno, fileKey, failedSign)
+        }),
     )
     private val directory = File(context.cacheDir, "external-open/${UUID.randomUUID()}")
     private var ready: ExternalFile? = null
@@ -96,11 +99,15 @@ class ExternalFileSession internal constructor(
 internal class ExternalFileDownloader(
     client: OkHttpClient = HttpRoots.shared,
     private val usableSpace: (File) -> Long = { it.parentFile!!.usableSpace },
-    private val sign: suspend (String, String) -> SignedPlayFile,
+    private val sign: suspend (String, String, SignedPlayFile?) -> SignedPlayFile,
 ) {
+    constructor(client: OkHttpClient, sign: suspend (String, String) -> SignedPlayFile) :
+        this(client = client, sign = { workno, fileKey, _ -> sign(workno, fileKey) })
+
     private val client = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
     suspend fun download(preview: RemotePreview, partial: File, progress: (Long, Long?) -> Unit) =
@@ -145,19 +152,19 @@ internal class ExternalFileDownloader(
         }
 
     private suspend fun <T : Any> transfer(preview: RemotePreview, consume: suspend (Response) -> T): T {
+        var failedSign: SignedPlayFile? = null
         for (attempt in 0 until if (preview.authed) 2 else 1) {
             currentCoroutineContext().ensureActive()
             val signed = if (preview.authed) {
                 val work = preview.workno ?: throw ExternalFileException(TextRef.Res(R.string.external_file_reopen_work))
                 val key = preview.fileKey ?: throw ExternalFileException(TextRef.Res(R.string.external_file_reopen_work))
-                sign(work, key)
+                sign(work, key, failedSign)
             } else null
             var url = (signed?.url ?: preview.url.toHttps()).toHttpUrlOrNull()
                 ?: throw ExternalFileException(TextRef.Res(R.string.external_file_read_failed))
             if (signed != null && (url.port != 443 || !isTrustedDlsitePlayHost(url.host))) {
                 throw ExternalFileException(TextRef.Res(R.string.dlsite_error_no_play_url))
             }
-            val credentialHost = if (signed != null) url.host else null
             var retryAuthorization = false
             for (hop in 0..8) {
                 currentCoroutineContext().ensureActive()
@@ -169,9 +176,7 @@ internal class ExternalFileDownloader(
                     .header("Accept-Encoding", "identity")
                     .header("User-Agent", if (preview.authed) DlsiteClient.USER_AGENT else AsmrClient.USER_AGENT)
                 if (!preview.authed && preview.referer == AsmrClient.REFERER) builder.header("Origin", AsmrClient.ORIGIN)
-                if (signed != null && url.host == credentialHost && url.port == 443 && isTrustedDlsitePlayHost(url.host)) {
-                    builder.header("Cookie", signed.cookie)
-                }
+                signed?.cookieAt(url)?.takeIf(String::isNotEmpty)?.let { builder.header("Cookie", it) }
                 val result = client.newCall(builder.build()).withResponse { response ->
                     when {
                         response.code in 300..399 -> {
@@ -179,7 +184,7 @@ internal class ExternalFileDownloader(
                             ?: throw ExternalFileException(TextRef.Res(R.string.external_file_redirect_invalid))
                         null
                     }
-                        preview.authed && attempt == 0 && response.code in setOf(401, 403) -> {
+                        preview.authed && attempt == 0 && response.code in setOf(401, 403, 404) -> {
                             retryAuthorization = true
                             null
                         }
@@ -196,6 +201,7 @@ internal class ExternalFileDownloader(
                 if (retryAuthorization) break
             }
             if (!retryAuthorization) break
+            failedSign = signed
         }
         throw ExternalFileException(TextRef.Res(R.string.external_file_read_failed))
     }

@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.ui.asmr
 
+import com.nanahoshi.audioplayer.dlsite.DlsiteSearchSite
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,5 +46,36 @@ class OnlineSearchNavigationTest {
         assertFalse(shouldSkipDlsiteSearch("", tags + SearchPiece(PieceKind.TAG, "ASMR", "497")))
         assertFalse(shouldSkipDlsiteSearch("", tags + SearchPiece(PieceKind.CIRCLE, "Circle Name")))
         assertFalse(shouldSkipDlsiteSearch("", tags + SearchPiece(PieceKind.VA, "Voice Actor")))
+    }
+
+    @Test
+    fun asmrSearchIsSkippedForGirlsSiteExcludeAiAndUnmappedLanguages() {
+        assertFalse(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, null, excludeAi = false))
+        assertFalse(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, OnlineLanguageFilter.JPN, excludeAi = false))
+        assertFalse(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, OnlineLanguageFilter.CHI_HANS, excludeAi = false))
+        assertFalse(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, OnlineLanguageFilter.CHI_HANT, excludeAi = false))
+        assertFalse(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, OnlineLanguageFilter.ENG, excludeAi = false))
+
+        assertTrue(shouldSkipAsmrSearch(DlsiteSearchSite.GIRLS, null, excludeAi = false))
+        assertTrue(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, null, excludeAi = true))
+        assertTrue(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, OnlineLanguageFilter.KO_KR, excludeAi = false))
+        assertTrue(shouldSkipAsmrSearch(DlsiteSearchSite.MANIAX, OnlineLanguageFilter.NO_LANGUAGE, excludeAi = false))
+    }
+
+    @Test
+    fun unmappedTagsFoldIntoDlsiteKeywordWhenAsmrIsSkippedToAvoidDeadlock() {
+        val unmapped = listOf(
+            SearchPiece(PieceKind.TAG, "custom tag"),
+            SearchPiece(PieceKind.TAG, "another"),
+        )
+        assertEquals(DlsiteSearchPlan(skip = true, keyword = ""), resolveDlsiteSearchPlan("", unmapped, skipAsmr = false))
+        assertEquals(
+            DlsiteSearchPlan(skip = false, keyword = "custom tag another"),
+            resolveDlsiteSearchPlan("  ", unmapped, skipAsmr = true),
+        )
+        assertEquals(
+            DlsiteSearchPlan(skip = false, keyword = ""),
+            resolveDlsiteSearchPlan("", emptyList(), skipAsmr = true),
+        )
     }
 }

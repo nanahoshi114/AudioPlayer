@@ -9,6 +9,8 @@ import okio.Buffer
 import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 internal class ProgressRequestTag(val reporter: TaskReporter, val download: Boolean)
@@ -58,3 +60,19 @@ internal class ProgressRequestBody(
 }
 internal fun RequestBody.withUploadProgress(reporter: TaskReporter?, after: ProgressPhase = ProgressPhase.WAITING_RESPONSE): RequestBody =
     if (reporter == null) this else ProgressRequestBody(this, reporter, after)
+
+/** 一次性请求体：禁止 OkHttp 在连接异常或 307/308/408/503/421 跟随中重放上传。 */
+internal class OneShotRequestBody(private val delegate: RequestBody) : RequestBody() {
+    private val written = AtomicBoolean(false)
+    override fun contentType(): MediaType? = delegate.contentType()
+    override fun contentLength(): Long = delegate.contentLength()
+    override fun isOneShot(): Boolean = true
+    override fun isDuplex(): Boolean = delegate.isDuplex()
+    override fun writeTo(sink: BufferedSink) {
+        if (!written.compareAndSet(false, true)) throw IOException("One-shot request body already written")
+        delegate.writeTo(sink)
+    }
+}
+
+internal fun RequestBody.asOneShot(): RequestBody =
+    if (isOneShot()) this else OneShotRequestBody(this)

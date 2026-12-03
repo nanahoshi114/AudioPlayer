@@ -1,6 +1,11 @@
 package com.nanahoshi.audioplayer.dlsite
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,80 +15,53 @@ class DlsiteProductCardsTest {
     private fun hit(workno: String, title: String = workno) = DlsiteHit(workno, title, "", null)
 
     @Test
-    fun batchesDistinctIdsOnceBeforeFallingBackToMissingOnes() = runBlocking {
-        val batches = mutableListOf<List<String>>()
-        val singles = mutableListOf<String>()
+    fun preservesInputOrderAndSpellingAndRejectsWrongIdentity() = runBlocking {
         val result = resolveProductCards(
-            worknos = listOf("RJ000123", " RJ000124 ", "RJ000125", "RJ000123", ""),
-            fetchBatch = { ids ->
-                batches += ids
-                listOf(hit("RJ000123", "一"), hit("RJ000124", "二"))
-            },
+            worknos = listOf("RJ000123", " RJ000124 ", "RJ000125", "RJ000126", "RJ000123", ""),
             fetchSingle = { id ->
-                singles += id
-                if (id == "RJ000125") hit("RJ000125", "三") else null
+                when (id) {
+                    "RJ000123" -> { delay(10); hit("RJ123", "First") }
+                    "RJ000124" -> hit("RJ00000124", "Second")
+                    "RJ000125" -> hit("RJ000124", "Wrong")
+                    else -> throw IOException("down")
+                }
             },
+            budgetMs = 5_000,
         )
-        assertEquals(listOf(listOf("RJ000123", "RJ000124", "RJ000125")), batches)
-        assertEquals(listOf("RJ000125"), singles)
-        assertEquals(listOf("RJ000123", "RJ000124", "RJ000125"), result.map { it.workno })
-        assertEquals(listOf("一", "二", "三"), result.map { it.title })
+        assertEquals(listOf("RJ000123", "RJ000124"), result.map { it.workno })
+        assertEquals(listOf("First", "Second"), result.map { it.title })
     }
 
     @Test
-    fun batchFailureFallsBackToEveryIdWithoutFailingThePage() = runBlocking {
-        val singles = mutableListOf<String>()
-        val result = resolveProductCards(
-            worknos = listOf("RJ1", "RJ2"),
-            fetchBatch = { throw IOException("network unavailable") },
-            fetchSingle = { id ->
-                singles += id
+    fun limitsLookupsToFourAtOnce() = runBlocking {
+        val fourRequests = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var started = 0
+        val result = async {
+            resolveProductCards((1..12).map { "RJ$it" }, { id ->
+                if (++started == 4) fourRequests.complete(Unit)
+                release.await()
                 hit(id)
-            },
-        )
-        assertEquals(listOf("RJ1", "RJ2"), singles)
-        assertEquals(listOf("RJ1", "RJ2"), result.map { it.workno })
+            }, budgetMs = 5_000)
+        }
+        withTimeout(2_000) { fourRequests.await() }
+        assertEquals(4, started)
+        release.complete(Unit)
+        assertEquals(12, result.await().size)
     }
 
     @Test
-    fun canonicalIdentityMatchesBatchResultsAndIgnoresUnrequestedHits() = runBlocking {
-        val singles = mutableListOf<String>()
-        val result = resolveProductCards(
-            worknos = listOf("RJ123"),
-            fetchBatch = { listOf(hit("RJ0000123", "批量"), hit("RJ999", "无关")) },
-            fetchSingle = { id ->
-                singles += id
-                null
-            },
-        )
-        assertEquals("批量", result.single().title)
-        assertTrue(singles.isEmpty())
-    }
-
-    @Test
-    fun largeSetsAreSplitIntoBoundedBatchRequests() = runBlocking {
-        val batches = mutableListOf<List<String>>()
-        val result = resolveProductCards(
-            worknos = (1..45).map { "RJ$it" },
-            fetchBatch = { ids ->
-                batches += ids
-                ids.map { hit(it) }
-            },
-            fetchSingle = { null },
-            batchSize = 20,
-        )
-        assertEquals(listOf(20, 20, 5), batches.map { it.size })
-        assertEquals(45, result.size)
-    }
-
-    @Test
-    fun singleLookupFailureIsTreatedAsMissing() = runBlocking {
-        val result = resolveProductCards(
-            worknos = listOf("RJ1"),
-            fetchBatch = { emptyList() },
-            fetchSingle = { throw IOException("down") },
-        )
-        assertTrue(result.isEmpty())
+    fun budgetCutsOffSlowLookupAndKeepsCompletedDetails() = runBlocking {
+        var cancelled = false
+        val result = resolveProductCards(listOf("RJ1", "RJ2"), { id ->
+            if (id == "RJ1") hit(id) else try {
+                awaitCancellation()
+            } finally {
+                cancelled = true
+            }
+        }, budgetMs = 200)
+        assertEquals(listOf("RJ1"), result.map { it.workno })
+        assertTrue(cancelled)
     }
 
     @Test

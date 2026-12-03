@@ -113,4 +113,12 @@
     <string name="progress_detail_decode_recognize">解码、人声检测与片段识别</string>
     <string name="progress_detail_files">文件 %1$d/%2$d</string>
     <string name="progress_detail_segments">分片 %1$d/%2$d</string>
+    <string name="progress_detail_remote_preparing_audio">正在准备音频</string>
+    <string name="progress_detail_remote_allocating">正在申请 Colab GPU 会话</string>
+    <string name="progress_detail_remote_preparing_colab">正在准备 Colab 环境</string>
+    <string name="progress_detail_remote_uploading">正在上传音频到转写节点</string>
+    <string name="progress_detail_remote_upload_parts">已上传 %1$d / %2$d 块</string>
+    <string name="progress_detail_remote_transcribing">正在转写音频</string>
+    <string name="progress_detail_remote_downloading">正在取回字幕</string>
+    <string name="progress_detail_remote_processing">正在处理</string>
 </resources>

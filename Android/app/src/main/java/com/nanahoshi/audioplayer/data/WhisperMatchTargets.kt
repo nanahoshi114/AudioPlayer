@@ -69,7 +69,8 @@ internal fun resolveReadOnlyMatchTargets(
     }
     return WhisperMatchTargets(
         trackIds = listOfNotNull(row.trackId, libraryTrack?.id).filter { it > 0L }.toSet(),
-        remoteIdentity = row.whisperRemoteIdentity(),
+        remoteIdentity = libraryTrack?.remoteUrl?.takeIf { it.isJaStoredFileIdentity() }
+            ?: row.whisperRemoteIdentity(),
         localPaths = paths,
         generatedFingerprint = loaded?.generatedFingerprint?.takeIf {
             loadedQueueItemId == row.queueItemId && it.isNotBlank()

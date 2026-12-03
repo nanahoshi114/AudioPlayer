@@ -9,6 +9,7 @@ import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TranslationJobEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.japaneseasmr.jaSplitChapterIdentity
 import com.nanahoshi.audioplayer.playback.SubtitleLanguageDelete
 import com.nanahoshi.audioplayer.playback.SubtitleLanguageDeleteResult
 import com.nanahoshi.audioplayer.playback.SubtitleSource
@@ -55,6 +56,7 @@ class StoredCatalog(
     private val biliRoot = File(filesDir, "bilibili")
     private val jaRoot = File(filesDir, "japaneseasmr")
     private val jaWorkRoot = File(filesDir, "japaneseasmr-downloads")
+    private val jaSplitRoot = jaSplitRoot(filesDir)
     private val customSubtitleRoot = File(filesDir, "custom-subtitles")
 
     suspend fun list(): List<StoredItem> = withContext(Dispatchers.IO) {
@@ -85,7 +87,7 @@ class StoredCatalog(
         for (track in db.tracks().onlineWithLocal()) {
             val stored = track.localUri ?: continue
             val file = File(stored)
-            if (!file.isFile || !inside(file, asmr, dlsite, bili)) continue
+            if (!file.isFile || !inside(file, asmr, dlsite, bili) || under(file, jaSplitRoot.canonicalFile)) continue
             val ja = if (track.source == TrackSource.JAPANESE_ASMR) db.japaneseAsmr().mediaForTrack(track.id) else null
             if (ja != null) jaAudios[file.canonicalPath] = ja.postId to ja.mediaKey
             rememberFile(
@@ -109,7 +111,7 @@ class StoredCatalog(
         for (track in db.tracks().biliWithLocal()) {
             val stored = track.localUri ?: continue
             val file = File(stored)
-            if (!file.isFile || !inside(file, asmr, dlsite, bili)) continue
+            if (!file.isFile || !inside(file, asmr, dlsite, bili) || under(file, jaSplitRoot.canonicalFile)) continue
             rememberFile(
                 file,
                 stored,
@@ -131,7 +133,7 @@ class StoredCatalog(
         for (row in db.downloads().finished()) {
             val stored = row.localPath ?: continue
             val file = File(stored)
-            if (!file.isFile || !inside(file, asmr, dlsite, bili)) continue
+            if (!file.isFile || !inside(file, asmr, dlsite, bili) || under(file, jaSplitRoot.canonicalFile)) continue
             val post = if (row.source == TrackSource.JAPANESE_ASMR.name) row.workKey?.let { db.japaneseAsmr().post(it) } else null
             val jaKey = row.fileKey.takeIf { post != null }
             if (jaKey != null && post != null) jaAudios[file.canonicalPath] = post.postId to jaKey
@@ -158,7 +160,7 @@ class StoredCatalog(
         for (entry in db.dlsiteOriginals().allEntries()) {
             if (entry.kind != "AUDIO" && (entry.kind != "TEXT" || !isSubtitleFile(entry.relativePath))) continue
             val file = File(entry.localPath)
-            if (!file.isFile || !inside(file, asmr, dlsite, bili)) continue
+            if (!file.isFile || !inside(file, asmr, dlsite, bili) || under(file, jaSplitRoot.canonicalFile)) continue
             rememberFile(file, entry.localPath, entry.trackId?.takeIf { db.tracks().getById(it) != null },
                 null, entry.workno, lookupSource(entry.workno, bySource), file.name, null,
                 audios, looseSubtitles, asmr, dlsite, bili, bySource, byWorkId)
@@ -173,6 +175,16 @@ class StoredCatalog(
             rememberFile(file, path, trackId, remote, entry.rj, lookupSource(entry.rj, bySource), file.name, null,
                 audios, looseSubtitles, asmr, dlsite, bili, bySource, byWorkId)
             if (entry.kind == "AUDIO") jaAudios[file.canonicalPath] = entry.postId to entry.relativePath
+        }
+        for (entry in db.jaChapterSplits().storedEntries()) {
+            val file = jaPublishedSplitFile(filesDir, entry.localPath)?.takeIf { it.isFile && it.length() > 0 } ?: continue
+            val identity = jaSplitChapterIdentity(entry.rj, entry.sourceKey, entry.contentVersion)
+            val track = entry.trackId?.let { db.tracks().getById(it) }
+                ?.takeIf { it.remoteUrl == identity && filesTouch(it.localUri, file) }
+            rememberFile(file, file.path, track?.id, identity, entry.rj,
+                workFolder(track?.folderId, byId) ?: lookupSource(entry.rj, bySource), file.name, track?.artist,
+                audios, looseSubtitles, asmr, dlsite, bili, bySource, byWorkId)
+            jaAudios[file.path] = entry.postId to entry.sourceKey
         }
         val jobs = db.whisper().done().map {
             ListedJob(it.id, it.fingerprint, it.trackId, it.localPath, it.awaitRemoteUrl, it.title)
@@ -220,7 +232,7 @@ class StoredCatalog(
         }
         val built = buildStoredItems(listedAudios + youtubeAudios.values, jobs, ::cueFile, looseSubtitles) { audio ->
             val folder = downloadWorkDirectory(audio.file, asmr, dlsite, bili, jaRoot, jaWorkRoot)
-            if (under(audio.file, jaWorkRoot.canonicalFile)) {
+            if (under(audio.file, jaWorkRoot.canonicalFile) || under(audio.file, jaSplitRoot.canonicalFile)) {
                 // 已发布字幕已从清单加入列表。
                 emptyList()
             } else if (folder == null) {
@@ -399,10 +411,19 @@ class StoredCatalog(
                 val paths = setOf(item.path, file.path)
                 val ja = paths.firstNotNullOfOrNull { db.jaDownloads().entryForPath(it) }
                 if (under(file, jaWorkRoot.canonicalFile) && ja == null) return@withTransaction false
+                val split = if (under(file, jaSplitRoot.canonicalFile) || item.remoteUrl.isJaSplitIdentity()) {
+                    if (jaPublishedSplitFile(filesDir, item.path) != file) return@withTransaction false
+                    val row = db.jaSplitEntry(item.remoteUrl)
+                        ?: db.jaChapterSplits().storedEntries().firstOrNull { filesTouch(it.localPath, file) }
+                    if (row == null || jaPublishedSplitFile(filesDir, row.localPath) != file) return@withTransaction false
+                    row
+                } else null
+                val splitLinks = if (split != null) db.jaSplitPathLinks(filesDir, file) else null
                 if (!allowsOriginalMutation(file)) return@withTransaction false
                 val tracks = buildList {
                     item.trackId?.let { db.tracks().getById(it) }?.let(::add)
                     ja?.trackId?.let { db.tracks().getById(it) }?.let(::add)
+                    split?.trackId?.let { db.tracks().getById(it) }?.let(::add)
                     paths.mapNotNullTo(this) { db.tracks().findByLocalUri(it) }
                 }.distinctBy { it.id }.filter {
                     it.localUri?.startsWith("/") == true && filesTouch(it.localUri, file)
@@ -411,11 +432,18 @@ class StoredCatalog(
                 // 删除失败就保留字幕与听写记录。
                 if (file.exists() && (!file.isFile || !file.delete())) return@withTransaction false
                 if (deleteSubtitles) {
-                    val trackIds = tracks.map { it.id }.ifEmpty { listOfNotNull(item.trackId?.takeIf { it > 0L }) }
+                    val trackIds = tracks.map { it.id }.ifEmpty {
+                        if (split == null) listOfNotNull(item.trackId?.takeIf { it > 0L }) else emptyList()
+                    }
                     val excluded = tracks.map { it.id }.toSet()
-                    val identityUrl = ja?.let { jaWorkFileIdentity(it.rj, it.relativePath) } ?: item.remoteUrl
+                    val identityUrl = split?.let { jaSplitChapterIdentity(it.rj, it.sourceKey, it.contentVersion) }
+                        ?: ja?.let { jaWorkFileIdentity(it.rj, it.relativePath) } ?: item.remoteUrl
                     if (trackIds.isEmpty()) subtitles.discardStoredLocked(null, item.path, identityUrl, excluded)
                     else for (id in trackIds) subtitles.discardStoredLocked(id, item.path, identityUrl, excluded)
+                }
+                if (splitLinks != null) {
+                    db.clearJaSplitPaths(splitLinks)
+                    return@withTransaction true
                 }
                 deleteBiliSubtitleBeside(filesDir, file)
                 for (track in tracks) {
@@ -560,7 +588,9 @@ class StoredCatalog(
 
     private fun inside(file: File, asmr: File, dlsite: File, bili: File): Boolean {
         val path = runCatching { file.canonicalFile }.getOrNull() ?: return false
-        return path.startsWith(asmr) || path.startsWith(dlsite) || path.startsWith(bili) || path.startsWith(jaRoot.canonicalFile) || path.startsWith(jaWorkRoot.canonicalFile)
+        return path.startsWith(asmr) || path.startsWith(dlsite) || path.startsWith(bili) ||
+            path.startsWith(jaRoot.canonicalFile) || path.startsWith(jaWorkRoot.canonicalFile) ||
+            jaPublishedSplitFile(filesDir, path.path) != null
     }
 
     private fun under(file: File, root: File): Boolean {

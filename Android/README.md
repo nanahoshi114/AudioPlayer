@@ -12,7 +12,7 @@
 | Android SDK | `compileSdk 37` / `targetSdk 37` / `minSdk 24`（Android 7.0+） |
 | 目标 ABI | 仅 `arm64-v8a`（`app/build.gradle.kts` 配置 `ndk.abiFilters += "arm64-v8a"`，内含 `sherpa-onnx` 与 `onnxruntime`） |
 | 构建工具 | Gradle `9.6.0`、AGP `9.4.1`、Kotlin `2.2.10`、Gradle Daemon JDK `25`（编译目标 Java 11） |
-| 核心依赖 | Jetpack Compose（BOM `2026.02.01`）、Room `2.8.5`（Schema v24）、Media3 `1.10.1`、OkHttp `4.12.0`、Coil `2.7.0` |
+| 核心依赖 | Jetpack Compose（BOM `2026.02.01`）、Room `2.8.5`（Schema v25）、Media3 `1.10.1`、OkHttp `4.12.0`、Coil `2.7.0` |
 | 依赖镜像 | `settings.gradle.kts` 默认优先使用阿里云 Maven 镜像 |
 
 ## Quick Start
@@ -29,11 +29,19 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 # 2. 构建 Debug APK（输出至 app/build/outputs/apk/debug/）
 ./gradlew :app:assembleDebug --no-configuration-cache
 
-# 3. 运行 JVM 单元测试（98 个测试类）
+# 3. 运行 JVM 单元测试（118 个测试类）
 ./gradlew :app:testDebugUnitTest --no-configuration-cache
 ```
 
 从仓库根目录执行可用 `Android/gradlew -p Android <task> --no-configuration-cache`。
+
+一条命令编译并安装到实机（安装后自动启动应用）：
+
+```sh
+cd Android
+./install.sh            # 仅连接一台设备时
+./install.sh <序列号>   # 多台设备时指定，也可设置环境变量 ANDROID_SERIAL
+```
 
 ### 必填配置
 
@@ -53,9 +61,9 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 | 来源 / 模块 | 能力摘要 | 登录 / 凭证要求 | 详细文档 |
 | --- | --- | --- | --- |
 | 本地音频/目录 | SAF 导入保留目录结构；支持将本地目录关联或识别为作品 | 无需登录 | — |
-| asmr.one | 作品搜索/筛选/排序、文件树、剪贴板 RJ、下载格式冲突确认 | 无需登录 | [docs/asmr-one-api.md](docs/asmr-one-api.md) |
-| DLsite | 商店搜索、商品页与试听、已购 Play 文件与完整原始包（ZIP/RAR/分卷）下载解压 | WebView 登录 / 粘贴 Cookie（试听免登） | [docs/dlsite-api.md](docs/dlsite-api.md) |
-| Japanese ASMR | 按 RJ 核对收录、篇目音轨/HLS/章节、应用内验证与整作下载（Buzzheavier/MEGA） | 无需登录（按需应用内网页验证） | [docs/japaneseasmr-api.md](docs/japaneseasmr-api.md) |
+| asmr.one | 作品搜索/语言/排序、文件树、剪贴板 RJ、下载格式冲突确认、多语言收录关联 | 无需登录 | [docs/asmr-one-api.md](docs/asmr-one-api.md) |
+| DLsite | `maniax`/`girls` 多站点与语言/AI 排除搜索、商品详情（格式容量/短长简介/预告兜底/试听）、多语言与译者子项跳转、已购增量同步与缓存、Play 短时凭证缓存及完整原始包（ZIP/RAR/分卷）下载解压 | WebView 登录 / 粘贴 Cookie（试听免登） | [docs/dlsite-api.md](docs/dlsite-api.md) |
+| Japanese ASMR | 按 RJ 核对收录、篇目音轨/HLS/章节、应用内验证、整作下载（Buzzheavier/MEGA）、单文件离线章节跳转（含旧版篇目整作下载）与无损章节切分（WAV/M4A/MP3） | 无需登录（按需应用内网页验证） | [docs/japaneseasmr-api.md](docs/japaneseasmr-api.md) |
 | B 站 | 视频/UP 主搜索、分 P 分开/统一导入、收藏夹、合集/系列在线列表、自带字幕缓存 | 扫码（自动续期）/ Cookie（字幕需登录） | [docs/bilibili-api.md](docs/bilibili-api.md) |
 | YouTube | 搜索与播放列表、独立 `audio/mp4` 音轨（WebView 签名）、分段断点下载 | 粘贴 Cookie（私人列表 LL/WL，无 PO Token） | [docs/youtube-api.md](docs/youtube-api.md) |
 | 听写与翻译 | 4 种 ASR 模型（云端/自部署/本机离线）+ 2 个翻译平台、后台队列、校对/合并/润色 | 本机模型免密钥；在线模型/翻译填 API Key | [docs/whisper-api.md](docs/whisper-api.md) |
@@ -68,7 +76,7 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 - **根级入口**（`AppGraph.kt`、`AppNavHost.kt`、`AppRoutes.kt`、`MainShell.kt`）：`Application.onCreate` 手动依赖装配、五底栏（音频库/播放列表/在线搜索/我的/设置）路由与全局弹层。
 - **`ui/`**：Jetpack Compose 页面与组件（音频库/作品页、播放列表、在线搜索、播放页、下载与任务、设置、剪贴板导入与主题）。
 - **`playback/`**：Media3 `PlaybackService`（`mediaPlayback` 前台服务）、队列、在线流解析及字幕加载与桌面字幕。
-- **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）及 Room v24 本地库（21 张表，显式迁移）。
+- **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）、Japanese ASMR 章节切分及 Room v25 本地库（显式迁移）。
 - **`asmr/`、`dlsite/`、`japaneseasmr/`、`bilibili/`、`youtube/`**：各在线来源的网络客户端、解析器、签名脚本与鉴权逻辑。
 
 ## 进阶配置、测试与限制
@@ -79,13 +87,13 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 | 类别 | 名称 | 地址 / 模型 | 必填项与约束 |
 | --- | --- | --- | --- |
 | 听写（云端） | `qwen-audio-3.1-asr` | 固定 `https://dashscope.aliyuncs.com`（`qwen-audio-3.1-asr-flash-filetrans`） | 仅填 API Key；文件上限 1 GB，轮询上限 30 分钟 |
-| 听写（自部署） | `Qwen3-ASR` | 用户填写基址（保存时不自动补 `/v1`，请求时补） | 必填地址与 API Key；局域网/本机/`.local` 在 Android 17 需授予 `ACCESS_LOCAL_NETWORK` |
+| 听写（自部署） | `Qwen3-ASR` | 用户填写基址，请求时补 `/v1` | 必填地址与 API Key。Android 17 访问局域网、本机或 `.local` 需授予 `ACCESS_LOCAL_NETWORK`。后台任务缺少授权时立即提示，可从下载页授权后重试。默认一次性上传并异步轮询（30 分钟），保存远端任务后可跨进程恢复。提交返回 `404` / `405` / `501` 时使用同步接口 |
 | 听写（本机） | `SenseVoiceSmall` | 本机离线 INT8（`int8-2024-07-17`） | 免密钥；GitHub 约 155 MiB / HF 约 229 MiB（`arm64-v8a`） |
 | 听写（本机） | `Parakeet 0.6B 日语（CTC）` | 本机离线 INT8（`35000-int8`） | 免密钥；GitHub 约 467 MiB / HF 约 625 MiB（`arm64-v8a`） |
 | 翻译 | 千问 AI 平台 | 固定 `https://maas.qianwenaiapi.com/compatible-mode/v1`（默认 `qwen3.8-flash`） | 必填 API Key；模型名与深度思考（低/中/高）按需配置 |
 | 翻译 | DeepSeek | 固定 `https://api.deepseek.com`（默认 `deepseek-flash`） | 必填 API Key；模型名与深度思考（高/最高）按需配置 |
 
-日文校对/语义合并软限制、自动润色及任务重试机制详见 [docs/whisper-api.md](docs/whisper-api.md)。
+日文校对和字幕润色自动附带可用的作品背景。软限制及任务重试机制详见 [docs/whisper-api.md](docs/whisper-api.md)。
 
 </details>
 
@@ -93,7 +101,10 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 <summary>运行期进阶设置与本地文件管理要点</summary>
 
 - **存储与并发**：「设置 → 存储」提供「下载管理」（音频 / 字幕分段）、「同时下载任务数」（1–5，默认 3）与「清理缓存」（仅清理 `cacheDir`，默认上限 200 MB，不删除 `filesDir` 中的已下载音频与字幕）。
+- **DLsite 在线作品详情**：退出登录或切换账号后，返回同一作品会重新加载已购状态、Play 文件树及译者的已购标记。重新登录验证失败或取消时，已有会话可继续播放和下载。
+- **Japanese ASMR 章节切分**：末章不足 500 毫秒时并入上一章，预览与章节列表可一起滚动。批量下载跳过已切分曲目，包括与 DLsite 完整包一起下载的情况。重切复用曲目时，回收已不再使用的旧音频副本并保留字幕关联。
 - **删除副本与字幕保留**：所有来源删除本地音频副本时均保留在线曲目；若音频带有生成字幕会询问是否一并删除（B 站视频自带字幕随音轨删除）。仅删除生成字幕不影响手动字幕绑定。
+- **队列中的本地副本**：Japanese ASMR 单曲、切分章节和 B 站音轨的本地副本在应用外被删除后，仍指向该文件的队列项会在播放器读取失败时进入恢复流程。应用内重切或删除章节副本会自动刷新队列，包含未关联库内曲目的章节。
 - **字幕优先级与悬浮窗**：加载优先级为「手动关联（含 ±0.5s 微调） > 本机/作品同源及跨来源借用（默认开启） > 远端或 B 站字幕」；桌面字幕需授予 `SYSTEM_ALERT_WINDOW`。
 - **本地目录关联**：普通目录关联为作品时，优先匹配已购 DLsite，其次匹配 asmr.one；本地目录可少于作品文件，但不可多出作品外文件。
 
@@ -103,7 +114,7 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 <summary>构建提示、模拟器测试与已知限制</summary>
 
 - **构建告警**：本机若使用 JDK 25，Kotlin 会提示回退到 JVM 24 目标，属正常提示而非错误。
-- **模拟器仪器测试**：本机可配合 headless `arm64-v8a` 模拟器运行 Room、迁移等 46 个非 UI 仪器测试类（`class` 参数一次仅支持单个测试类；Compose UI 测试因旧版 Espresso 反射调用 `InputManager.getInstance()` 限制不可用）：
+- **模拟器仪器测试**：本机可配合 headless `arm64-v8a` 模拟器运行 Room、迁移等 48 个仪器测试类（`class` 参数一次仅支持单个测试类；Compose UI 测试因旧版 Espresso 反射调用 `InputManager.getInstance()` 限制不可用）：
 
 ```sh
 cd Android

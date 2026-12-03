@@ -41,6 +41,31 @@ class JaWorkDownloadTest {
     private val post = JaPostRef("18", "RJ01752865", "fixture", null, JapaneseAsmrClient.postUrl("18"), null)
     private val entry = jaDownloadEntry(post, null).single()
 
+    @Test fun legacyChapterArticleProvidesWorkEntryWithoutPopulatingPlayerCache() = runBlocking {
+        val html = """
+            <h1 class="page-title">Legacy ${post.rj}</h1>
+            <ul id="basic-playlist"><li><a data-url="https://files.example/legacy.mp3">1</a></li></ul>
+            <table id="basic-chapter-playlist">
+              <tr><td class="chapter_list chapter_title"><a data-value="0">Intro</a></td></tr>
+              <tr><td class="chapter_list chapter_title"><a data-value="120">Main</a></td></tr>
+            </table>
+            <a href="/dlc.php?f=${post.rj}&amp;slot=2">Download</a>
+        """.trimIndent()
+        val http = OkHttpClient.Builder().addInterceptor {
+            reply(it.request(), 200, html.toResponseBody())
+        }.build()
+        val client = JapaneseAsmrClient(pageClient = http, mediaClient = http)
+        val article = client.article(post.postId, post.rj, allowLegacy = true)
+
+        assertTrue(article.media.isEmpty())
+        assertEquals(JaWorkChapterSnapshot(JaChapterState.READY,
+            listOf(JaChapter(0, "Intro"), JaChapter(120_000, "Main")), null), article.workChapters)
+        assertEquals(entry.address + "&slot=2", jaDownloadEntry(post, article).single().address)
+        assertNull(client.cachedArticle(post.postId))
+        val failure = runCatching { client.article(post.postId, post.rj) }.exceptionOrNull()
+        assertEquals(JaFailure.LEGACY, (failure as? JapaneseAsmrException)?.failure)
+    }
+
     @Test fun entryNormalizesHostQueryAndRejectsOtherWorkAndHost() {
         val article = JaArticle(post, emptyList(), emptyList(), downloadLinks = listOf(
             "https://www.japaneseasmr.com/dlc.php?slot=2&f=rj01752865#fragment",

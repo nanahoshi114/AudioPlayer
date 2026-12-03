@@ -30,7 +30,8 @@ fun progressRate(rate: Double?): String = rate?.takeIf { it.isFinite() && it >= 
 fun TaskProgressSnapshot.fraction(): Float? {
     if (!active) return null
     val phase = summary.phase ?: return null
-    if (!phase.transfer && phase !in setOf(ProgressPhase.TRANSCRIBING, ProgressPhase.EXTRACTING,
+    val remoteItems = phase == ProgressPhase.REMOTE_RUNNING && summary.unit == ProgressUnit.ITEMS
+    if (!remoteItems && !phase.transfer && phase !in setOf(ProgressPhase.TRANSCRIBING, ProgressPhase.EXTRACTING,
             ProgressPhase.IMPORTING, ProgressPhase.TRANSLATING, ProgressPhase.CORRECTING, ProgressPhase.POLISHING)) return null
     val total = summary.total?.takeIf { it > 0 } ?: return null
     return summary.done?.let { (it.toDouble() / total).coerceIn(0.0, 1.0).toFloat() }
@@ -45,6 +46,8 @@ fun TaskProgressSnapshot.commonText(context: Context): String = buildList {
         fraction()?.let { add("${(it * 100).toInt()}%") }
         add(progressRate(rate))
         if (s.cumulativeBytes != null) add(context.getString(R.string.progress_cumulative, progressBytes(s.cumulativeBytes)))
+    } else if (phase == ProgressPhase.REMOTE_RUNNING) {
+        detail?.let { add(context.resolve(it)) }
     } else if (phase == ProgressPhase.TRANSCRIBING) {
         add(context.getString(
             R.string.progress_audio_amount,

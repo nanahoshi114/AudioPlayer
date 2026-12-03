@@ -3,7 +3,7 @@ package com.nanahoshi.audioplayer.data
 import android.database.sqlite.SQLiteDatabase
 
 /**
- * 把当前 v24 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
+ * 把当前 v25 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
  *
  * Android API 24–33 的 SQLite 不支持 `ALTER TABLE ... DROP COLUMN`（需要 3.35+），
  * 因此这里用「新建旧表 → 复制共有列 → 删除新表 → 改名」的方式逆向重建，
@@ -107,6 +107,21 @@ private val MEDIA_COLUMNS = linkedMapOf(
     "pathHash" to "TEXT",
 )
 
+private val JA_POST_COLUMNS = linkedMapOf(
+    "postId" to "TEXT NOT NULL PRIMARY KEY",
+    "rootFolderId" to "INTEGER",
+    "articleFolderId" to "INTEGER",
+    "rj" to "TEXT NOT NULL",
+    "title" to "TEXT NOT NULL",
+    "coverUri" to "TEXT",
+    "publishedAt" to "TEXT",
+    "url" to "TEXT NOT NULL",
+    "refreshedAt" to "INTEGER",
+    "chapterState" to "TEXT",
+    "chapters" to "TEXT",
+    "chapterMediaKey" to "TEXT",
+)
+
 private fun Map<String, String>.columnsUntil(last: String): List<String> {
     val columns = keys.toList()
     val end = columns.indexOf(last)
@@ -130,6 +145,16 @@ private fun SQLiteDatabase.rebuild(
     execSQL("DROP TABLE $table")
     execSQL("ALTER TABLE $temporary RENAME TO $table")
     indexes.forEach { execSQL(it) }
+}
+
+internal fun SQLiteDatabase.removeV25SchemaChanges() {
+    execSQL("DROP TABLE IF EXISTS japaneseasmr_chapter_splits")
+    rebuild(
+        "japaneseasmr_posts",
+        JA_POST_COLUMNS,
+        JA_POST_COLUMNS.columnsUntil("refreshedAt"),
+        listOf("CREATE INDEX index_japaneseasmr_posts_rootFolderId ON japaneseasmr_posts (rootFolderId)"),
+    )
 }
 
 internal fun SQLiteDatabase.downgradeTo22() {

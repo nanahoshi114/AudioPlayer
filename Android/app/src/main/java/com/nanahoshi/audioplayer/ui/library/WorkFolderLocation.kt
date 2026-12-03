@@ -5,7 +5,10 @@ import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.LibrarySort
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.FolderEntity
+import com.nanahoshi.audioplayer.data.db.JaChapterSplitEntity
+import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.isSubtitleFile
+import com.nanahoshi.audioplayer.data.orderBySplitChapters
 import com.nanahoshi.audioplayer.data.resolveLibraryFileSource
 import com.nanahoshi.audioplayer.data.sortedForLibrary
 import kotlinx.coroutines.Dispatchers
@@ -58,12 +61,22 @@ internal fun AppGraph.observeWorkSubtitleTrackIds(
         "whisper_jobs",
         "dlsite_original_entries",
         "japaneseasmr_download_entries",
+        "japaneseasmr_chapter_splits",
     ),
     subtitleDisplay.crossSourceFallback,
     subtitles.revision,
 ) { _, _, _ ->
     subtitleBindings.resolveWorkSubtitleTrackIds(folderId, source)
 }.flowOn(Dispatchers.IO).distinctUntilChanged()
+
+private fun LibraryRepository.observeSplitOrderIn(
+    folderId: Long?,
+): Flow<List<JaChapterSplitEntity>> =
+    if (folderId == null) flowOf(emptyList())
+    else db.invalidationTracker.createFlow("japaneseasmr_chapter_splits")
+        .map { db.jaChapterSplits().entriesInFolder(folderId) }
+        .flowOn(Dispatchers.IO)
+        .distinctUntilChanged()
 
 internal fun LibraryRepository.observeFolderListing(
     folderId: Long?,
@@ -72,25 +85,34 @@ internal fun LibraryRepository.observeFolderListing(
     showSubtitleFiles: Boolean = false,
     subtitleTrackIds: Flow<Set<Long>?> = flowOf(null),
 ) = combine(
-    observeChildFolders(folderId, source),
-    observeTracksIn(folderId),
+    combine(
+        observeChildFolders(folderId, source),
+        observeTracksIn(folderId),
+        observeSplitOrderIn(folderId),
+    ) { folders, tracks, splitEntries -> Triple(folders, tracks, splitEntries) },
     observeFilesIn(folderId),
     observeJaFileIds(),
     subtitleTrackIds,
-) { folders, tracks, files, jaFileIds, resolvedSubtitleTrackIds ->
+) { (folders, tracks, splitEntries), files, jaFileIds, resolvedSubtitleTrackIds ->
     val shownTracks = if (source == null) tracks else tracks.filter { it.source == source }
     val shownFiles = if (source == null) files else files.filter { resolveLibraryFileSource(it, jaFileIds) == source }
     val hiddenSubtitleCount = if (showSubtitleFiles) 0 else shownFiles.count { isSubtitleFile(it.name) }
+    val mixed = mixedEntries(
+        tracks = shownTracks,
+        files = shownFiles,
+        sort = sort,
+        subtitlePool = shownFiles,
+        showSubtitleFiles = showSubtitleFiles,
+        subtitleTrackIds = resolvedSubtitleTrackIds,
+    )
     LibraryListing(
         folders = folders.sortedForLibrary(sort),
-        entries = mixedEntries(
-            tracks = shownTracks,
-            files = shownFiles,
-            sort = sort,
-            subtitlePool = shownFiles,
-            showSubtitleFiles = showSubtitleFiles,
-            subtitleTrackIds = resolvedSubtitleTrackIds,
-        ),
+        entries = orderSplitEntries(mixed, splitEntries),
         hiddenSubtitleCount = hiddenSubtitleCount,
     )
 }
+
+private fun orderSplitEntries(
+    entries: List<LibraryEntry>,
+    splitEntries: List<JaChapterSplitEntity>,
+): List<LibraryEntry> = orderBySplitChapters(entries, splitEntries) { (it as? LibraryEntry.Audio)?.track }

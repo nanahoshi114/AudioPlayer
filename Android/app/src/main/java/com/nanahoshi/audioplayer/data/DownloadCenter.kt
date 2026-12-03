@@ -121,7 +121,7 @@ class DownloadCenter internal constructor(
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     internal val archiveLock = Mutex()
-    internal val archiveClient = com.nanahoshi.audioplayer.dlsite.DlsiteArchiveClient({ dlsite.cookieHeader() }, http)
+    internal val archiveClient = com.nanahoshi.audioplayer.dlsite.DlsiteArchiveClient({ dlsite.archiveSession() }, http)
     internal val originals = DlsiteOriginalStore(appContext, db, dlsite, library)
 
     internal data class AvailableManifest(
@@ -216,6 +216,11 @@ class DownloadCenter internal constructor(
         expectedFolderId: Long? = null,
     ): Enqueued = archiveRunner.enqueueDlsiteArchive(workno, title, expectedFolderId)
 
+    internal suspend fun enqueueWithDlsiteArchives(worknos: Collection<String>, tracks: List<TrackEntity>): Int = prepare {
+        val archives = worknos.count { enqueueDlsiteArchive(it).added }
+        archives + enqueue(tracks.filter { it.source != TrackSource.DLSITE })
+    }
+
     fun cancel(id: Long) {
         scope.launch {
             val active = runners[id]
@@ -239,31 +244,39 @@ class DownloadCenter internal constructor(
     internal fun observeActive(): Flow<List<DownloadEntity>> = db.downloads().observeActive()
 
     private val startup = scope.async {
-        for (directory in listOf(root, dlsiteRoot, File(filesDir, "youtube"), File(filesDir, "bilibili"), jaRoot)) {
-            directory.walkTopDown()
-                .onEnter { it.parentFile?.parentFile != dlsiteRoot || it.name != "original" }
-                .filter { it.isFile && it.name.endsWith(".part") }
-                .forEach { it.delete() }
-        }
-        db.withTransaction {
-            for (job in db.downloads().active()) {
-                val target = targetResolver.libraryTarget(job)
-                val jaWork = job.kind == JA_WORK_DOWNLOAD
-                if (jaWork && target != null && job.status == DownloadStatus.QUEUED) {
-                    val occupying = job.workKey?.let { db.downloads().reserveWorkTask(it, job.id) }
-                    if (occupying == null || occupying.status == DownloadStatus.QUEUED && occupying.id > job.id) continue
-                }
-                val error = when {
-                    target != null -> AUDIO_DOWNLOAD_INTERRUPTED
-                    jaWork -> PersistedErrors.JA_POST_REMOVED
-                    else -> DOWNLOAD_LIBRARY_REQUIRED
-                }
-                db.downloads().stopActive(job.id, error)
-                progress.interrupted(TaskKey(TaskKind.DOWNLOAD, job.id), ProgressPart.DOWNLOAD)
+        try {
+            for (directory in listOf(root, dlsiteRoot, File(filesDir, "youtube"), File(filesDir, "bilibili"), jaRoot)) {
+                directory.walkTopDown()
+                    .onEnter { it.parentFile?.parentFile != dlsiteRoot || it.name != "original" }
+                    .filter { it.isFile && it.name.endsWith(".part") }
+                    .forEach { it.delete() }
             }
+            db.withTransaction {
+                for (job in db.downloads().active()) {
+                    val target = targetResolver.libraryTarget(job)
+                    val jaWork = job.kind == JA_WORK_DOWNLOAD
+                    if (jaWork && target != null && job.status == DownloadStatus.QUEUED) {
+                        val occupying = job.workKey?.let { db.downloads().reserveWorkTask(it, job.id) }
+                        if (occupying == null || occupying.status == DownloadStatus.QUEUED && occupying.id > job.id) continue
+                    }
+                    val error = when {
+                        target != null -> AUDIO_DOWNLOAD_INTERRUPTED
+                        jaWork -> PersistedErrors.JA_POST_REMOVED
+                        else -> DOWNLOAD_LIBRARY_REQUIRED
+                    }
+                    db.downloads().stopActive(job.id, error)
+                    progress.interrupted(TaskKey(TaskKind.DOWNLOAD, job.id), ProgressPart.DOWNLOAD)
+                }
+            }
+            archiveRunner.cleanUnpublishedOriginals()
+            library.jaWorkFiles.cleanup()
+            library.jaChapterSplits.cleanup()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            (library.jaChapterSplits as? JaChapterSplitCenter)?.markStartupSkipped(error)
+            throw error
         }
-        archiveRunner.cleanUnpublishedOriginals()
-        library.jaWorkFiles.cleanup()
         val liveHls = db.downloads().observe().first().filter {
             it.source == TrackSource.JAPANESE_ASMR.name && it.kind != JA_WORK_DOWNLOAD && it.status != DownloadStatus.DONE
         }
@@ -429,14 +442,16 @@ class DownloadCenter internal constructor(
         bindings: SubtitleBindingStore? = null,
     ): DeleteResult = deleteLocalTargets(db, filesDir, subtitles, bindings ?: subtitleBindings, plan, deleteSubtitles)
 
-    suspend fun enqueue(tracks: List<TrackEntity>): Int = prepare {
-        tracks.count { enqueueTrack(it.id).added }
+    suspend fun enqueue(tracks: List<TrackEntity>, skipSplits: Boolean = true): Int = prepare {
+        val eligible = if (skipSplits) tracks.filter { !isSplitTrack(it) } else tracks
+        eligible.count { enqueueTrack(it.id).added }
     }
 
     internal data class Enqueued(val id: Long?, val added: Boolean)
 
     internal suspend fun enqueueTrack(trackId: Long): Enqueued = prepare {
         val track = db.tracks().getById(trackId) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
+        rejectSplitDownload(track)
         if (track.source == TrackSource.LOCAL || LocalAudio.hasStoredCopy(appContext, track.localUri)) return@prepare Enqueued(null, false)
         if (track.source == TrackSource.DLSITE && track.fileHash.isNullOrBlank()) {
             val workno = requestWorkno(track) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
@@ -446,6 +461,7 @@ class DownloadCenter internal constructor(
         }
         db.withTransaction {
             val current = db.tracks().getById(trackId) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
+            rejectSplitDownload(current)
             db.downloads().activeForTrack(trackId)?.let { return@withTransaction Enqueued(it.id, false) }
             val ja = if (current.source == TrackSource.JAPANESE_ASMR) {
                 db.japaneseAsmr().mediaForTrack(current.id) ?: error(
@@ -481,6 +497,15 @@ class DownloadCenter internal constructor(
 
     internal suspend fun libraryTrack(row: com.nanahoshi.audioplayer.data.db.QueuedTrack): TrackEntity? =
         targetResolver.libraryTrack(row)
+
+    private suspend fun isSplitTrack(track: TrackEntity): Boolean =
+        track.remoteUrl.isJaSplitIdentity() || db.jaChapterSplits().entryForTrack(track.id) != null
+
+    private suspend fun rejectSplitDownload(track: TrackEntity) {
+        if (isSplitTrack(track)) {
+            throw UserFacingException(TextRef.Res(R.string.ja_split_download_unavailable))
+        }
+    }
 
     internal suspend fun japaneseRoot(row: com.nanahoshi.audioplayer.data.db.QueuedTrack): Long? =
         targetResolver.japaneseRoot(row)
@@ -563,6 +588,9 @@ class DownloadCenter internal constructor(
 
     suspend fun savedRemotePath(source: TrackSource, workKey: String, fileKey: String?): String? =
         targetResolver.savedRemotePath(source, workKey, fileKey)
+
+    internal suspend fun japaneseRemoteCopy(workKey: String, fileKey: String) =
+        targetResolver.japaneseRemoteCopy(workKey, fileKey)
 
     suspend fun downloadedKeys(source: TrackSource, workKey: String): Set<String> =
         targetResolver.downloadedKeys(source, workKey)

@@ -1,7 +1,13 @@
 package com.nanahoshi.audioplayer
 
+import android.annotation.SuppressLint
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
+import kotlinx.coroutines.flow.StateFlow
+
+// 共享页挂在根图同级节点，Navigation 2.10 无公开非异常式全栈查询 API，统一在此单点读取回退栈。
+@SuppressLint("RestrictedApi")
+internal fun NavController.backStackEntries(): StateFlow<List<NavBackStackEntry>> = currentBackStack
 
 internal fun NavController.popJaDownloadVerification(entry: NavBackStackEntry): Boolean =
     currentBackStackEntry?.id == entry.id && popBackStack()
@@ -94,7 +100,7 @@ internal fun isSameLibraryWork(route: String?, previousFolderId: Long?, targetFo
     route == Routes.LibraryWork && previousFolderId == targetFolderId
 
 internal fun NavController.navigateTab(targetGraph: String, targetRootRoute: String) {
-    val activeGraph = activeTabGraph(currentBackStack.value.map { it.destination.route })
+    val activeGraph = activeTabGraph(backStackEntries().value.map { it.destination.route })
     when (tabNavigationAction(activeGraph, currentDestination?.route, targetGraph, targetRootRoute)) {
         TabNavigationAction.Stay -> Unit
         TabNavigationAction.PopToRoot -> popBackStack(targetRootRoute, inclusive = false)

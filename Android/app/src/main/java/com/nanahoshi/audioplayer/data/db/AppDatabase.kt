@@ -56,14 +56,16 @@ class DownloadStatusConverter {
         JaDownloadWorkEntity::class,
         JaDownloadEntryEntity::class,
         JaDownloadPackageEntity::class,
+        JaChapterSplitEntity::class,
     ],
-    version = 24,
+    version = 25,
     exportSchema = false,
 )
 @TypeConverters(TrackSourceConverter::class, FileKindConverter::class, DownloadStatusConverter::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun japaneseAsmr(): JapaneseAsmrDao
     abstract fun jaDownloads(): JaDownloadDao
+    abstract fun jaChapterSplits(): JaChapterSplitDao
     abstract fun dlsiteOriginals(): DlsiteOriginalDao
     abstract fun folders(): FolderDao
     abstract fun tracks(): TrackDao
@@ -84,6 +86,9 @@ abstract class AppDatabase : RoomDatabase() {
         /** 迁移对象集中在 [DB_MIGRATIONS]；保留该名称以满足直接引用单个迁移的测试。 */
         internal val MIGRATION_23_24: Migration
             get() = com.nanahoshi.audioplayer.data.db.MIGRATION_23_24
+
+        internal val MIGRATION_24_25: Migration
+            get() = com.nanahoshi.audioplayer.data.db.MIGRATION_24_25
 
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "audio_player.db")

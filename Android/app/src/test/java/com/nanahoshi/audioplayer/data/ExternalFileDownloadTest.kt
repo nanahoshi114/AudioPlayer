@@ -8,6 +8,7 @@ import com.nanahoshi.audioplayer.dlsite.isTrustedDlsitePlayHost
 import com.nanahoshi.audioplayer.text.TextRef
 import kotlinx.coroutines.*
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
@@ -36,51 +37,62 @@ class ExternalFileDownloadTest {
         .apply { location?.let { header("Location", it) } }.build()
 
     @Test fun refreshesExpiredAuthorizationOnceAndUsesFreshIdentity() = runBlocking {
-        var signs = 0
-        var calls = 0
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            calls++
-            assertEquals("media.dlsite.com", chain.request().url.host)
-            assertEquals("fixture=$signs", chain.request().header("Cookie"))
-            response(chain, if (calls == 1) 403 else 200)
-        }.build()
-        val downloader = ExternalFileDownloader(client) { work, key ->
-            assertEquals("RJ123456", work); assertEquals("book.pdf", key)
-            signs++
-            SignedPlayFile("https://media.dlsite.com/optimized/book.pdf", "fixture=$signs")
+        for (status in listOf(401, 403, 404)) {
+            val issued = mutableListOf<SignedPlayFile>()
+            var calls = 0
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                calls++
+                assertEquals("media.dlsite.com", chain.request().url.host)
+                assertEquals("fixture=${issued.size}", chain.request().header("Cookie"))
+                response(chain, if (calls == 1) status else 200)
+            }.build()
+            val downloader = ExternalFileDownloader(client) { work, key, failedSign ->
+                assertEquals("RJ123456", work)
+                assertEquals("book.pdf", key)
+                assertSame(issued.lastOrNull(), failedSign)
+                SignedPlayFile(
+                    "https://media.dlsite.com/optimized/book.pdf", "fixture=${issued.size + 1}",
+                    sessionGeneration = 3, signId = issued.size + 1L,
+                ).also(issued::add)
+            }
+            val target = temp.newFile()
+            downloader.download(preview(true), target) { _, _ -> }
+            assertEquals(2, issued.size)
+            assertEquals(2, calls)
+            assertEquals("%PDF-fixture", target.readText())
         }
-        val target = temp.newFile()
-        downloader.download(preview(true), target) { _, _ -> }
-        assertEquals(2, signs)
-        assertEquals(2, calls)
-        assertEquals("%PDF-fixture", target.readText())
     }
 
-    @Test fun redirectNeverForwardsMediaCookiesToAnotherHost() = runBlocking {
+    @Test fun redirectChecksCookieScopeOnEveryHop() = runBlocking {
+        val url = "https://media.dlsite.com/optimized/book.pdf".toHttpUrl()
+        val seen = mutableListOf<String?>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
-            if (chain.request().url.host == "media.dlsite.com") {
-                assertEquals("fixture=value", chain.request().header("Cookie"))
-                response(chain, 302, "https://cdn.example.invalid/book.pdf")
-            } else {
-                assertNull(chain.request().header("Cookie"))
-                response(chain)
+            seen += chain.request().header("Cookie")
+            when (seen.size) {
+                1 -> response(chain, 302, "/optimized/alternative.pdf")
+                2 -> response(chain, 302, "/other/book.pdf")
+                3 -> response(chain, 302, "https://other.dlsite.com/optimized/book.pdf")
+                else -> response(chain)
             }
         }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ -> SignedPlayFile("https://media.dlsite.com/book.pdf", "fixture=value") }
+        val downloader = ExternalFileDownloader(client) { _, _, _ ->
+            SignedPlayFile(url, listOf(Cookie.parse(url, "fixture=value; Domain=dlsite.com; Path=/optimized/; Secure")!!))
+        }
         downloader.download(preview(true), temp.newFile()) { _, _ -> }
+        assertEquals(listOf("fixture=value", "fixture=value", null, null), seen)
     }
 
     @Test fun stopsBeforeRequestingAnInsecureRedirect() = runBlocking {
         var calls = 0
         val client = OkHttpClient.Builder().addInterceptor { chain -> calls++; response(chain, 302, "http://example.invalid/book.pdf") }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ -> error("anonymous request must not sign") }
+        val downloader = ExternalFileDownloader(client) { _, _, _ -> error("anonymous request must not sign") }
         assertTrue(runCatching { downloader.download(preview(), temp.newFile()) { _, _ -> } }.isFailure)
         assertEquals(1, calls)
     }
 
     @Test fun insufficientSpaceDoesNotWriteAResponseBody() = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { response(it) }.build()
-        val downloader = ExternalFileDownloader(client, usableSpace = { 0L }) { _, _ -> error("must not sign") }
+        val downloader = ExternalFileDownloader(client, usableSpace = { 0L }) { _, _, _ -> error("must not sign") }
         val target = temp.newFile()
         val failure = runCatching { downloader.download(preview(), target) { _, _ -> } }.exceptionOrNull()
         assertTrue(failure is ExternalFileException)
@@ -108,7 +120,7 @@ class ExternalFileDownloadTest {
     @Test fun missingWorkAuthorizationFailsWithSpecificMessageBeforeAnyRequest() = runBlocking {
         var calls = 0
         val client = OkHttpClient.Builder().addInterceptor { chain -> calls++; response(chain) }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ -> error("must not sign") }
+        val downloader = ExternalFileDownloader(client) { _, _, _ -> error("must not sign") }
         val failure = runCatching { downloader.download(preview(true).copy(workno = null), temp.newFile()) { _, _ -> } }.exceptionOrNull()
         assertTrue(failure is ExternalFileException)
         assertEquals(TextRef.Res(R.string.external_file_reopen_work), (failure as ExternalFileException).userText)
@@ -131,7 +143,7 @@ class ExternalFileDownloadTest {
         var calls = 0
         var signs = 0
         val client = OkHttpClient.Builder().addInterceptor { chain -> calls++; response(chain) }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ ->
+        val downloader = ExternalFileDownloader(client) { _, _, _ ->
             signs++
             SignedPlayFile("https://evil.example/optimized/book.pdf", "fixture=value")
         }
@@ -152,7 +164,7 @@ class ExternalFileDownloadTest {
             assertEquals("fixture=$signs", chain.request().header("Cookie"))
             response(chain, if (calls == 1) 401 else 200)
         }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ ->
+        val downloader = ExternalFileDownloader(client) { _, _, _ ->
             signs++
             SignedPlayFile("https://media.dlsite.com/optimized/book.pdf", "fixture=$signs")
         }
@@ -167,7 +179,7 @@ class ExternalFileDownloadTest {
         var signs = 0
         var calls = 0
         val client = OkHttpClient.Builder().addInterceptor { chain -> calls++; response(chain, 403) }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ ->
+        val downloader = ExternalFileDownloader(client) { _, _, _ ->
             signs++
             SignedPlayFile("https://media.dlsite.com/optimized/book.pdf", "fixture=$signs")
         }
@@ -191,7 +203,7 @@ class ExternalFileDownloadTest {
                 response(chain)
             }
         }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ ->
+        val downloader = ExternalFileDownloader(client) { _, _, _ ->
             SignedPlayFile("https://media.dlsite.com/optimized/book.pdf", "fixture=value")
         }
         val target = File(temp.newFolder("redirect"), "book.pdf")
@@ -206,7 +218,7 @@ class ExternalFileDownloadTest {
                 .body(ByteArray(10).toResponseBody("application/octet-stream".toMediaType()))
                 .build()
         }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ -> error("must not sign") }
+        val downloader = ExternalFileDownloader(client) { _, _, _ -> error("must not sign") }
         val dir = temp.newFolder("content-length")
         val target = File(dir, "cover.jpg")
         val failure = runCatching { downloader.downloadFile(preview(), target, maxBytes = 5L) }.exceptionOrNull()
@@ -226,7 +238,7 @@ class ExternalFileDownloadTest {
                 .body(streamed)
                 .build()
         }.build()
-        val downloader = ExternalFileDownloader(client) { _, _ -> error("must not sign") }
+        val downloader = ExternalFileDownloader(client) { _, _, _ -> error("must not sign") }
         val dir = temp.newFolder("streamed")
         val target = File(dir, "cover.jpg")
         val failure = runCatching { downloader.downloadFile(preview(), target, maxBytes = 5L) }.exceptionOrNull()

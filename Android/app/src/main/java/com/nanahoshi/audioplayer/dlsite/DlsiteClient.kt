@@ -7,48 +7,97 @@ import com.nanahoshi.audioplayer.data.jsonArray
 import com.nanahoshi.audioplayer.data.jsonBool
 import com.nanahoshi.audioplayer.data.jsonDouble
 import com.nanahoshi.audioplayer.data.jsonInt
+import com.nanahoshi.audioplayer.data.jsonLong
 import com.nanahoshi.audioplayer.data.jsonObject
 import com.nanahoshi.audioplayer.data.jsonObjects
 import com.nanahoshi.audioplayer.data.jsonString
 import com.nanahoshi.audioplayer.data.jsonStringOrEmpty
+import com.nanahoshi.audioplayer.data.jsonStrings
 import com.nanahoshi.audioplayer.data.jsonTextOrNull
 import com.nanahoshi.audioplayer.data.parseJsonArrayOrNull
 import com.nanahoshi.audioplayer.data.parseJsonObjectOrNull
 import com.nanahoshi.audioplayer.data.withResponse
+import com.nanahoshi.audioplayer.data.HttpRedirect
+import com.nanahoshi.audioplayer.data.HttpRoots
 
 import com.nanahoshi.audioplayer.asmr.WorkFacts
 import com.nanahoshi.audioplayer.data.CredentialStore
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.WorkIds
 import com.nanahoshi.audioplayer.data.db.FileKind
 import com.nanahoshi.audioplayer.data.fileExtension
 import com.nanahoshi.audioplayer.data.isAsmrAudio
 import com.nanahoshi.audioplayer.data.previewKind
 import com.nanahoshi.audioplayer.data.toHttps
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
+import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 import java.io.IOException
 import java.net.URLEncoder
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingError
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 enum class DlsiteFailureKind { AUTH, OTHER }
+
+enum class DlsiteOperation { SEARCH, PRODUCT, WORK_PAGE, TRIAL, LOGIN, AUTHORIZE, COUNT, SALES, PURCHASES, SIGN, PLAY_TREE, AJAX_INFO }
+
+enum class DlsiteSearchSite(val pathSegment: String, val referer: String) {
+    MANIAX("maniax", "https://www.dlsite.com/maniax/"),
+    GIRLS("girls", "https://www.dlsite.com/girls/"),
+}
+
+enum class DlsiteHostBucket { STORE, LOGIN, PLAY, PLAY_MEDIA, DLSITE_OTHER, CHOBIT, OTHER }
+
+enum class DlsiteChallengeKind { NONE, CLOUDFLARE }
+
+data class DlsiteDiagnosticEvent(
+    val operation: DlsiteOperation,
+    val hostBucket: DlsiteHostBucket,
+    val statusCode: Int?,
+    val challengeKind: DlsiteChallengeKind,
+    val errorType: String,
+    val elapsedMs: Long,
+)
 
 class DlsiteException(
     override val userText: TextRef,
@@ -74,6 +123,30 @@ data class DlsitePage(
     val fetched: Int = works.size,
 )
 
+data class DlsiteLanguageEdition(
+    val workno: String,
+    val lang: String,
+    val label: String,
+    val dlCount: Int? = null,
+)
+
+data class DlsiteTranslatorEdition(
+    val workno: String,
+    val makerName: String,
+    val lang: String,
+    val dlCount: Int? = null,
+)
+
+data class DlsiteTranslationInfo(
+    val isOriginal: Boolean = false,
+    val isParent: Boolean = false,
+    val isChild: Boolean = false,
+    val originalWorkno: String? = null,
+    val parentWorkno: String? = null,
+    val childWorknos: List<String> = emptyList(),
+    val lang: String? = null,
+)
+
 data class DlsiteShowcase(
     val workno: String,
     val title: String,
@@ -85,20 +158,57 @@ data class DlsiteShowcase(
     val siteId: String,
     val gallery: List<String>,
     val trials: List<RemotePlayable>,
+    val fileType: String = "",
+    val fileTypeSpecial: String = "",
+    val contentsFileSizeBytes: Long = 0L,
+    val shortIntro: String = "",
+    val fullIntro: String = "",
+    val isAnnounce: Boolean = false,
+    val languageEditions: List<DlsiteLanguageEdition> = emptyList(),
+    val translators: List<DlsiteTranslatorEdition> = emptyList(),
+    val translationInfo: DlsiteTranslationInfo? = null,
 ) {
-    fun facts() = WorkFacts(title, circle, vas, tags, release, workno)
+    fun facts() = WorkFacts(title, circle, vas, tags, release, workno, shortIntro = shortIntro, fullIntro = fullIntro)
+}
+
+data class DlsiteWorkIntro(
+    val workno: String,
+    val title: String = "",
+    val tags: List<String> = emptyList(),
+    val shortIntro: String = "",
+    val fullIntro: String = "",
+) {
+    internal fun facts() = WorkFacts(title, "", emptyList(), tags, "", workno, shortIntro = shortIntro, fullIntro = fullIntro)
 }
 
 data class SignedPlayFile(
     val url: String,
     val cookie: String,
-)
+    internal val sessionGeneration: Long = 0L,
+    internal val signId: Long = 0L,
+) {
+    private var scopes: List<Cookie>? = null
+
+    internal constructor(url: HttpUrl, cookies: List<Cookie>, sessionGeneration: Long = 0L, signId: Long = 0L) :
+        this(url.toString(), cookies.filter { it.matches(url) }.sortedByDescending { it.path.length }.toDlsiteCookieHeader(), sessionGeneration, signId) {
+        scopes = cookies.sortedByDescending { it.path.length }
+    }
+
+    internal fun cookieAt(target: HttpUrl): String? {
+        val original = url.toHttpUrlOrNull() ?: return null
+        if (!target.isTrustedDlsiteUrl() || target.host != original.host) return null
+        val now = System.currentTimeMillis()
+        return scopes?.filter { it.expiresAt > now && it.matches(target) }?.toDlsiteCookieHeader()
+            ?: cookie.takeIf { target.encodedPath == original.encodedPath }
+    }
+}
 
 internal fun isTrustedDlsitePlayHost(host: String): Boolean {
     val h = host.lowercase()
     return h == "dlsite.com" || h.endsWith(".dlsite.com")
 }
 
+@Serializable
 data class DlsitePurchase(
     val workno: String,
     val title: String,
@@ -106,28 +216,84 @@ data class DlsitePurchase(
     val vas: List<String>,
     val coverUrl: String?,
     val release: String,
+    val workType: String = "",
+    val salesDate: String = "",
+    val upgradeDate: String = "",
+    val ageCategory: String = "",
 )
 
-class DlsiteClient(
-    private val credentials: CredentialStore,
-    root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.shared,
+class DlsiteClient internal constructor(
+    private val readStoredSession: () -> String?,
+    private val saveStoredSession: (String) -> Unit,
+    private val clearStoredSession: () -> Unit,
+    root: OkHttpClient = HttpRoots.shared,
+    private val diagnostics: (DlsiteDiagnosticEvent) -> Unit = {},
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val purchaseCache: DlsitePurchaseCache? = null,
 ) {
+    constructor(
+        credentials: CredentialStore,
+        root: OkHttpClient = HttpRoots.shared,
+        diagnostics: (DlsiteDiagnosticEvent) -> Unit = {},
+    ) : this(credentials::dlsiteCookie, credentials::saveDlsiteCookie, credentials::clearDlsiteCookie, root, diagnostics)
+
+    internal constructor(
+        credentials: CredentialStore,
+        root: OkHttpClient,
+        purchaseCache: DlsitePurchaseCache,
+        diagnostics: (DlsiteDiagnosticEvent) -> Unit = {},
+    ) : this(
+        credentials::dlsiteCookie, credentials::saveDlsiteCookie, credentials::clearDlsiteCookie,
+        root, diagnostics, purchaseCache = purchaseCache,
+    )
+
     private val client = root.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .protocols(listOf(Protocol.HTTP_1_1))
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
-    @Volatile
+    private val introCache = object : LinkedHashMap<String, DlsiteWorkIntro>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DlsiteWorkIntro>?): Boolean = size > 128
+    }
+
+    private fun strictWorkno(input: String): String? =
+        WorkIds.parts(input)?.let { it.prefix + it.digits }
+
+    fun cachedIntro(input: String): DlsiteWorkIntro? {
+        val workno = strictWorkno(input) ?: return null
+        return synchronized(introCache) { introCache[canonicalWorkno(workno)] }
+    }
+
+    private fun putIntroCache(intro: DlsiteWorkIntro) {
+        synchronized(introCache) { introCache[canonicalWorkno(intro.workno)] = intro }
+    }
+
+    private val sessionGeneration = AtomicLong(0)
+    private val sessionLock = Any()
+    private var loginAttempt = 0L
+
+    val committedSessionGeneration: Long
+        get() = synchronized(sessionLock) { sessionGeneration.get() }
+
+    private val purchaseSyncMutex = Mutex()
+    private var nextSignId = 0L
+    private val signCache = mutableMapOf<Pair<Long, String>, CachedPlaySign>()
+    private val inFlightSigns = mutableMapOf<Pair<Long, String>, CompletableDeferred<DownloadToken>>()
+    private var storedSnapshot: Pair<String, DlsiteCookieStore>? = null
+    private var activeJar: DlsiteCookieJar? = null
     private var owned: Set<String>? = null
 
-    @Volatile
-    private var playAccessCookie: String? = null
+    fun hasSession(): Boolean = archiveSession() != null
 
-    fun hasSession(): Boolean =
-        credentials.dlsiteCookie()?.let { mergeDlsiteCookies(it).isNotBlank() } == true
+    internal fun archiveSession(): String? = synchronized(sessionLock) {
+        val raw = readStoredSession() ?: return@synchronized null
+        val snapshot = storedSnapshot?.takeIf { it.first == raw }?.second
+            ?: DlsiteCookieStore.deserialize(raw).also { storedSnapshot = raw to it }
+        raw.takeIf { snapshot.isNotEmpty() }
+    }
 
     suspend fun search(
         keyword: String,
@@ -136,40 +302,45 @@ class DlsiteClient(
         allAges: Boolean,
         order: String,
         page: Int,
+        site: DlsiteSearchSite = DlsiteSearchSite.MANIAX,
+        options: List<String> = emptyList(),
+        excludeOptions: List<String> = emptyList(),
     ): DlsitePage = withContext(Dispatchers.IO) {
         val parts = mutableListOf("language" to "jp")
         if (keyword.isNotBlank()) parts += "keyword" to keyword.trim()
         if (creator.isNotBlank()) parts += "keyword_creator" to creator.trim()
         if (allAges) parts += "age_category[0]" to "general"
         genreIds.forEachIndexed { index, id -> parts += "genre[$index]" to id }
+        options.forEachIndexed { index, option -> parts += "options[$index]" to option }
+        excludeOptions.forEachIndexed { index, option -> parts += "options_not[$index]" to option }
         parts += "order" to order
         parts += "work_type" to "SOU"
         parts += "per_page" to PAGE_SIZE.toString()
         parts += "page" to page.toString()
         val path = parts.joinToString("/") { (key, value) -> "$key/${encode(value)}" }
-        val body = get("https://www.dlsite.com/maniax/fsr/ajax/=/$path", STORE_REFERER, acceptJson = true)
-        val root = parseJsonObjectOrNull(body)
-            ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
+        val root = storeGet(
+            DlsiteOperation.SEARCH, "https://www.dlsite.com/${site.pathSegment}/fsr/ajax/=/$path",
+            acceptJson = true, referer = site.referer,
+        ) {
+            parseJsonObjectOrNull(it) ?: connectionError()
+        }
         val html = root.jsonStringOrEmpty("search_result")
         val total = root.jsonObject("page_info")?.jsonInt("count") ?: 0
         val parsed = parseHits(html)
-        val works = fillFromProducts(parsed.works)
+        val works = fillFromProducts(parsed.works, site)
         DlsitePage(works, total, parsed.fetched)
     }
 
-    private suspend fun fillFromProducts(hits: List<DlsiteHit>): List<DlsiteHit> {
+    private suspend fun fillFromProducts(hits: List<DlsiteHit>, site: DlsiteSearchSite): List<DlsiteHit> {
         if (hits.isEmpty()) return hits
-        val details = try {
-            productCards(hits.map { it.workno })
-        } catch (_: DlsiteException) {
-            emptyList()
-        }
+        val details = resolveProductCards(hits.map { it.workno }, { resolveCard(it, site) }, budgetMs = 8_000)
         if (details.isEmpty()) return hits
         val byId = details.associateBy { canonicalWorkno(it.workno) }
         return hits.mapNotNull { hit ->
             val detail = byId[canonicalWorkno(hit.workno)] ?: return@mapNotNull hit
             if (detail.workType.isNotBlank() && detail.workType != "SOU") return@mapNotNull null
             detail.copy(
+                workno = hit.workno,
                 title = detail.title.ifBlank { hit.title },
                 circle = detail.circle.ifBlank { hit.circle },
                 coverUrl = detail.coverUrl ?: hit.coverUrl,
@@ -180,38 +351,21 @@ class DlsiteClient(
         }
     }
 
-    /**
-     * 先用一次 `product.json` 批量请求补齐整页作品，只对批次里缺失的编号
-     * 逐个回退到候选编号与作品页，避免把可批量的查询拆成整页阻塞扇出。
-     */
-    private suspend fun productCards(worknos: List<String>): List<DlsiteHit> = withContext(Dispatchers.IO) {
-        resolveProductCards(
-            worknos = worknos,
-            fetchBatch = { ids -> loadProductCards(ids) },
-            fetchSingle = { id -> resolveCard(id) },
-            // 批量结果只有明确标注类型或字段可读时才采用；其余仍走候选编号与作品页，
-            // 与单 ID 解析的判定保持一致。
-            acceptBatchHit = { hit ->
-                (hit.workType.isNotBlank() && hit.workType != "SOU") || readable(hit)
-            },
-        )
-    }
-
-    private suspend fun resolveCard(workno: String): DlsiteHit? {
+    private suspend fun resolveCard(workno: String, site: DlsiteSearchSite): DlsiteHit? {
         var blank: DlsiteHit? = null
         for (id in worknoCandidates(workno)) {
             val hit = try {
-                loadProductCards(listOf(id)).firstOrNull()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
+                parseProductCards(loadProduct(id, site)).firstOrNull {
+                    canonicalWorkno(it.workno) == canonicalWorkno(id)
+                }
+            } catch (_: DlsiteException) {
                 null
             } ?: continue
             if (hit.workType.isNotBlank() && hit.workType != "SOU") return hit
             if (readable(hit)) return hit
             if (blank == null) blank = hit
         }
-        return pageCard(workno) ?: blank
+        return pageCard(workno, site) ?: blank
     }
 
     private fun readable(hit: DlsiteHit): Boolean {
@@ -219,9 +373,11 @@ class DlsiteClient(
         return !titleIsId || hit.circle.isNotBlank()
     }
 
-    private suspend fun pageCard(workno: String): DlsiteHit? {
+    private suspend fun pageCard(workno: String, site: DlsiteSearchSite): DlsiteHit? {
         for (id in worknoCandidates(workno)) {
-            val html = workHtml("maniax", id)
+            val page = workHtml(site.pathSegment, id, listOf(site.pathSegment, "maniax", "home").distinct())
+            if (page.failure != null) break
+            val html = page.html
             if (html.isBlank()) continue
             val title = titleOf(html)
             val circle = circleOf(html)
@@ -237,15 +393,17 @@ class DlsiteClient(
         return null
     }
 
-    private suspend fun loadProductCards(worknos: List<String>): List<DlsiteHit> {
-        val joined = worknos.joinToString(",") { encode(it) }
-        val body = get(
-            "https://www.dlsite.com/maniax/api/=/product.json?workno=$joined&locale=zh_CN",
-            STORE_REFERER,
-            acceptJson = true,
-        )
-        return parseProductCards(body)
+    private suspend fun loadProduct(workno: String, site: DlsiteSearchSite = DlsiteSearchSite.MANIAX): JsonArray {
+        val result = loadSiteProduct(workno, site)
+        return if (result.isEmpty() && site != DlsiteSearchSite.MANIAX) loadSiteProduct(workno, DlsiteSearchSite.MANIAX)
+        else result
     }
+
+    private suspend fun loadSiteProduct(workno: String, site: DlsiteSearchSite): JsonArray = storeGet(
+        DlsiteOperation.PRODUCT,
+        "https://www.dlsite.com/${site.pathSegment}/api/=/product.json?workno=${encode(workno)}&locale=zh_CN",
+        acceptJson = true, referer = site.referer,
+    ) { body -> parseJsonArrayOrNull(body) ?: connectionError() }
 
     internal suspend fun lookupProduct(input: String): DlsiteShowcase? = withContext(Dispatchers.IO) {
         try {
@@ -257,129 +415,438 @@ class DlsiteClient(
 
     suspend fun showcase(input: String): DlsiteShowcase = withContext(Dispatchers.IO) {
         val workno = worknoOf(input)
-        val product = product(workno)
+        val product = try {
+            product(workno)
+        } catch (_: DlsiteException) {
+            null
+        }
         val site = product?.siteId?.ifBlank { null } ?: "maniax"
-        val html = workHtml(site, workno)
-        val gallery = galleryOf(html).ifEmpty { product?.gallery.orEmpty() }
         val lookup = product?.workno?.ifBlank { null } ?: workno
-        val trials = (
-            chobitOf(lookup, html, product?.coverUrl ?: gallery.firstOrNull()) +
-                trialsOf(html, product?.title.orEmpty(), product?.coverUrl)
-            ).distinctBy { it.remoteUrl }
-        if (product != null) {
-            product.copy(gallery = gallery, trials = trials)
-        } else if (html.isNotBlank()) {
-            val title = titleOf(html).ifBlank { workno }
-            DlsiteShowcase(
+        coroutineScope {
+            val htmlTask = async { workHtml(site, workno) }
+            val ajaxTask = async {
+                withTimeoutOrNull(4_000L) {
+                    val primary = productInfoAjax(site, lookup)
+                    val info = primary?.translationInfo ?: product?.translationInfo
+                    val parentAjax = if (primary?.translators.isNullOrEmpty() && info?.isChild == true) {
+                        info.parentWorkno
+                            ?.takeIf { canonicalWorkno(it) != canonicalWorkno(lookup) }
+                            ?.let { parentId -> productInfoAjax(site, parentId) }
+                    } else {
+                        null
+                    }
+                    when {
+                        primary == null && parentAjax == null -> null
+                        parentAjax == null -> primary
+                        else -> ProductInfoAjax(
+                            languageEditions = primary?.languageEditions.orEmpty().ifEmpty { parentAjax.languageEditions },
+                            translators = parentAjax.translators,
+                            translationInfo = info,
+                        )
+                    }
+                }
+            }
+            val chobitTask = async { chobitEmbeds(lookup) }
+            val page = htmlTask.await()
+            val html = page.html
+            if (product == null && html.isBlank()) {
+                throw page.failure ?: DlsiteException(TextRef.Res(R.string.dlsite_error_work_missing))
+            }
+            val document = Jsoup.parse(html)
+            val nuxt = NuxtDataDecoder.from(document)
+            val gallery = galleryOf(html).ifEmpty { product?.gallery.orEmpty() }
+            val base = product ?: DlsiteShowcase(
                 workno = workno,
-                title = title,
-                circle = circleOf(html),
+                title = extractTitle(document, nuxt).ifBlank { workno },
+                circle = circleOf(html).ifBlank {
+                    nuxtText(nuxt, "maker_name", "makerName", "circle_name", "circleName", "circle", "maker")
+                },
                 vas = emptyList(),
                 tags = emptyList(),
                 release = "",
                 coverUrl = gallery.firstOrNull(),
-                siteId = site,
+                siteId = page.siteId,
+                gallery = gallery,
+                trials = emptyList(),
+            )
+            val (shortIntro, fullIntro) = extractIntro(product, document, nuxt)
+            if (shortIntro.isNotBlank() || fullIntro.isNotBlank()) {
+                putIntroCache(DlsiteWorkIntro(base.workno, base.title, base.tags, shortIntro, fullIntro))
+            }
+            val coverUrl = base.coverUrl ?: gallery.firstOrNull()
+            val trials = (chobitOf(chobitTask.await(), html, coverUrl) +
+                trialsOf(html, base.title, coverUrl, "https://www.dlsite.com/${page.siteId}/"))
+                .distinctBy { it.remoteUrl }
+                .map { it.copy(workno = base.workno, fileKey = null) }
+            val ajax = ajaxTask.await()
+            base.copy(
+                coverUrl = coverUrl,
+                siteId = page.siteId,
                 gallery = gallery,
                 trials = trials,
+                shortIntro = shortIntro,
+                fullIntro = fullIntro,
+                isAnnounce = page.isAnnounce,
+                languageEditions = ajax?.languageEditions.orEmpty().ifEmpty { parseWebLanguageEditions(document, nuxt) },
+                translators = ajax?.translators.orEmpty(),
+                translationInfo = ajax?.translationInfo ?: base.translationInfo,
             )
-        } else {
-            throw DlsiteException(TextRef.Res(R.string.dlsite_error_work_missing))
         }
     }
 
-    suspend fun loginWithCookie(raw: String, loadPurchases: Boolean = true) = withContext(Dispatchers.IO) {
-        val cookie = mergeDlsiteCookies(raw)
-        if (cookie.isBlank() || !cookie.contains("=")) throw DlsiteException(TextRef.Res(R.string.dlsite_error_cookie_required))
-        credentials.saveDlsiteCookie(withAdult(cookie))
-        try {
-            execute(request("https://play.dlsite.com/login/", PLAY_REFERER, acceptJson = false, authed = true))
-            execute(request("https://play.dlsite.com/api/authorize", PLAY_REFERER, acceptJson = true, authed = true))
-            owned = null
-            if (loadPurchases) salesIds()
-        } catch (cancelled: CancellationException) {
-            credentials.clearDlsiteCookie()
-            owned = null
-            throw cancelled
-        } catch (error: Exception) {
-            credentials.clearDlsiteCookie()
-            owned = null
-            throw error
+    suspend fun fetchIntro(input: String): DlsiteWorkIntro? {
+        val workno = strictWorkno(input) ?: return null
+        cachedIntro(workno)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val product = withTimeoutOrNull(4_000L) {
+                try {
+                    product(workno)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val site = product?.siteId?.ifBlank { null } ?: "maniax"
+            val page = withTimeoutOrNull(4_000L) {
+                try {
+                    workHtml(site, workno)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val document = page?.html?.takeIf(String::isNotBlank)?.let { Jsoup.parse(it) }
+            val nuxt = document?.let(NuxtDataDecoder::from)
+            val (shortIntro, fullIntro) = if (document != null) {
+                extractIntro(product, document, nuxt)
+            } else {
+                product?.shortIntro.orEmpty() to product?.fullIntro.orEmpty()
+            }
+            val title = product?.title.orEmpty()
+                .takeUnless { strictWorkno(it)?.let(::canonicalWorkno) == canonicalWorkno(workno) }.orEmpty()
+                .ifBlank { document?.let { extractTitle(it, nuxt) }.orEmpty() }
+            val tags = product?.tags.orEmpty()
+            if (shortIntro.isBlank() && fullIntro.isBlank() && title.isBlank() && tags.isEmpty()) {
+                return@withContext null
+            }
+            val result = DlsiteWorkIntro(
+                product?.workno?.ifBlank { null } ?: workno, title, tags, shortIntro, fullIntro,
+            )
+            if (shortIntro.isNotBlank() || fullIntro.isNotBlank()) putIntroCache(result)
+            result
         }
     }
 
-    fun logout() {
-        credentials.clearDlsiteCookie()
-        owned = null
-        playAccessCookie = null
+    private fun extractIntro(product: DlsiteShowcase?, document: Element, nuxt: NuxtDataDecoder?): Pair<String, String> {
+        val shortIntro = product?.shortIntro.orEmpty().ifBlank { parseMetaDescription(document) }
+            .ifBlank { if (product == null) nuxtText(nuxt, "intro_s", "description") else "" }
+        val fullIntro = parseFullIntro(document, nuxt).ifBlank { product?.fullIntro.orEmpty() }
+        return shortIntro to fullIntro.takeUnless { it == shortIntro }.orEmpty()
     }
 
-    suspend fun purchases(): List<DlsitePurchase> = withContext(Dispatchers.IO) {
-        if (!hasSession()) return@withContext emptyList()
-        val count = parseJsonObjectOrNull(playGet("https://play.dlsite.com/api/v3/content/count?last=0"))
-            ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-        if ((count.jsonInt("user") ?: 0) < 1) return@withContext emptyList()
-        val sales = parseJsonArrayOrNull(playGet("https://play.dlsite.com/api/v3/content/sales?last=0"))
-            ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-        val order = sales.jsonObjects().mapNotNull { it.jsonString("workno")?.takeIf(String::isNotBlank) }
-        owned = order.map(::canonicalWorkno).toSet()
-        buildList {
-            order.chunked(100).forEach { batch ->
-                val body = JsonArray(batch.map { JsonPrimitive(it) }).toString()
-                val root = parseJsonObjectOrNull(playPost("https://play.dlsite.com/api/v3/content/works", body))
-                    ?: return@forEach
-                root.jsonObjects("works").forEach { parsePurchase(it)?.let { purchase -> add(purchase) } }
+    private fun extractTitle(document: Element, nuxt: NuxtDataDecoder?): String =
+        titleOf(document).ifBlank { nuxtText(nuxt, "work_name", "workName") }
+            .ifBlank { document.selectFirst("meta[property=og:title]")?.attr("content").orEmpty().trim() }
+            .ifBlank { nuxtText(nuxt, "title") }
+
+    private data class ProductInfoAjax(
+        val languageEditions: List<DlsiteLanguageEdition>,
+        val translators: List<DlsiteTranslatorEdition>,
+        val translationInfo: DlsiteTranslationInfo?,
+    )
+
+    private suspend fun productInfoAjax(site: String, workno: String): ProductInfoAjax? {
+        val root = try {
+            storeGet(
+                DlsiteOperation.AJAX_INFO,
+                "https://www.dlsite.com/$site/product/info/ajax?product_id=${encode(workno)}&locale=zh_CN",
+                acceptJson = true, referer = "https://www.dlsite.com/$site/",
+            ) { body -> parseJsonObjectOrNull(body) ?: connectionError() }
+        } catch (_: DlsiteException) {
+            return null
+        }
+        val item = root.jsonObject(workno) ?: root.entries.firstOrNull { it.key.equals(workno, ignoreCase = true) }
+            ?.value as? JsonObject ?: return null
+        val languageEditions = item.jsonObjects("dl_count_items")
+            .sortedBy { it.jsonInt("display_order") ?: Int.MAX_VALUE }
+            .mapNotNull(::languageEdition)
+            .distinctBy { canonicalWorkno(it.workno) }
+        val translators = item.jsonObjects("translators").mapNotNull { translator ->
+            if (translator.jsonInt("on_sale") != 1 && translator.jsonBool("is_sale") != true) return@mapNotNull null
+            val id = editionWorkno(translator) ?: return@mapNotNull null
+            DlsiteTranslatorEdition(
+                workno = id,
+                makerName = localized(translator["maker_name"]),
+                lang = translator.jsonObject("translation_info")?.let(::editionLang).orEmpty(),
+                dlCount = translator.jsonInt("dl_count"),
+            )
+        }.distinctBy { canonicalWorkno(it.workno) }
+        return ProductInfoAjax(languageEditions, translators, item.jsonObject("translation_info")?.let(::translationInfo))
+    }
+
+    suspend fun loginWithCookie(raw: String, loadPurchases: Boolean = true) =
+        verifyLogin(DlsiteCookieStore.deserialize(raw), loadPurchases)
+
+    suspend fun loginWithWebCookies(
+        cookiesByUrl: Map<String, String>,
+        loadPurchases: Boolean = false,
+    ) = verifyLogin(DlsiteCookieStore.fromWebCookies(cookiesByUrl), loadPurchases)
+
+    private suspend fun verifyLogin(store: DlsiteCookieStore, loadPurchases: Boolean) {
+        if (!store.isNotEmpty()) throw DlsiteException(TextRef.Res(R.string.dlsite_error_cookie_required))
+        val (session, attempt) = synchronized(sessionLock) {
+            Session(sessionGeneration.get(), DlsiteCookieJar(store)) to ++loginAttempt
+        }
+        withContext(Dispatchers.IO) {
+            playRequest(DlsiteOperation.LOGIN, "${PLAY_REFERER}login/", session, acceptJson = false) { _, _ -> Unit }
+            playRequest(DlsiteOperation.AUTHORIZE, "${PLAY_REFERER}api/authorize", session) { _, _ -> Unit }
+            val count = purchaseCount(session)
+            val ids = when {
+                loadPurchases -> sales(session).map { canonicalWorkno(it.workno) }.toSet()
+                count.user == 0L -> emptySet()
+                else -> null
+            }
+            val context = currentCoroutineContext()
+            synchronized(sessionLock) {
+                context.ensureActive()
+                checkGeneration(session.generation)
+                if (loginAttempt != attempt) throw loginExpired()
+                val verified = session.jar.snapshot()
+                if (!verified.isNotEmpty()) throw loginExpired()
+                val serialized = verified.serialize()
+                saveStoredSession(serialized)
+                storedSnapshot = serialized to verified
+                activeJar = session.jar
+                owned = ids
+                sessionGeneration.incrementAndGet()
+                clearSessionCaches()
             }
         }
     }
 
+    fun logout() = synchronized(sessionLock) {
+        clearStoredSession()
+        storedSnapshot = null
+        activeJar = null
+        owned = null
+        sessionGeneration.incrementAndGet()
+        clearSessionCaches()
+    }
+
+    private fun clearSessionCaches() {
+        signCache.clear()
+        inFlightSigns.values.forEach { it.completeExceptionally(loginExpired()) }
+        inFlightSigns.clear()
+        purchaseCache?.clear()
+    }
+
+    private data class Session(
+        val generation: Long,
+        val jar: DlsiteCookieJar,
+        val accountHash: String = "",
+        val signingCookies: DlsiteCookieJar? = null,
+    )
+
+    private fun sessionOrNull(): Session? = synchronized(sessionLock) {
+        val jar = activeJar ?: run {
+            archiveSession() ?: return@synchronized null
+            val store = storedSnapshot?.second ?: return@synchronized null
+            DlsiteCookieJar(store).also { activeJar = it }
+        }
+        if (!jar.snapshot().isNotEmpty()) return@synchronized null
+        // Authentication responses can rotate cookies in the active jar during a sync.
+        val account = storedSnapshot?.second ?: return@synchronized null
+        Session(sessionGeneration.get(), jar, account.accountFingerprint())
+    }
+
+    private fun requireSession(): Session = sessionOrNull()
+        ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_login_required), statusCode = 401)
+
+    private fun checkGeneration(generation: Long) {
+        if (sessionGeneration.get() != generation) throw loginExpired()
+    }
+
+    private fun loginExpired() = DlsiteException(TextRef.Res(R.string.dlsite_error_login_expired), statusCode = 401)
+
+    private data class PurchaseCount(
+        val user: Long,
+        val pageLimit: Int?,
+        val concurrency: Int?,
+        val dateMs: Long?,
+    )
+
+    private data class SaleRecord(val workno: String, val salesDate: String)
+
+    private suspend fun purchaseCount(session: Session, last: Long = 0L): PurchaseCount = playRequest(
+        DlsiteOperation.COUNT, "${PLAY_REFERER}api/v3/content/count?last=$last", session,
+    ) { response, body ->
+        val root = parseJsonObjectOrNull(body) ?: connectionError(response.code)
+        val user = (root["user"] as? JsonPrimitive)?.takeUnless { it.isString }
+            ?.longOrNull?.takeIf { response.code == 200 && it >= 0 }
+            ?: connectionError(response.code)
+        PurchaseCount(
+            user, root.jsonInt("page_limit"), root.jsonInt("concurrency"),
+            response.headers.getInstant("Date")?.toEpochMilli(),
+        )
+    }
+
+    private suspend fun sales(session: Session, last: Long = 0L): List<SaleRecord> = playRequest(
+        DlsiteOperation.SALES, "${PLAY_REFERER}api/v3/content/sales?last=$last", session,
+    ) { response, body ->
+        val records = parseJsonArrayOrNull(body) ?: connectionError(response.code)
+        records.jsonObjects().mapNotNull { item ->
+            val workno = item.jsonString("workno")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            SaleRecord(workno, item.jsonStringOrEmpty("sales_date"))
+        }
+    }
+
+    internal suspend fun cachedPurchasesSnapshot(): DlsitePurchaseSnapshot? = withContext(Dispatchers.IO) {
+        synchronized(sessionLock) {
+            val session = sessionOrNull() ?: return@synchronized null
+            purchaseCache?.read(session.accountHash)
+        }
+    }
+
+    suspend fun purchases(forceFull: Boolean = false): List<DlsitePurchase> = withContext(Dispatchers.IO) {
+        val session = sessionOrNull() ?: return@withContext emptyList()
+        purchaseSyncMutex.withLock {
+            syncPurchases(session, forceFull)
+        }
+    }
+
+    private suspend fun syncPurchases(session: Session, forceFull: Boolean): List<DlsitePurchase> {
+        val previous = synchronized(sessionLock) {
+            checkGeneration(session.generation)
+            if (forceFull) null else purchaseCache?.read(session.accountHash)?.takeIf { it.lastSyncSec > 0L }
+        }
+        val last = previous?.lastSyncSec ?: 0L
+        val count = purchaseCount(session, last)
+        val nextSyncSec = ((count.dateMs ?: clockMs()) / 1000L - 60L).coerceAtLeast(0L)
+        val next = if (count.user == 0L) {
+            previous?.copy(lastSyncSec = nextSyncSec)
+                ?: DlsitePurchaseSnapshot(accountHash = session.accountHash, lastSyncSec = nextSyncSec, items = emptyList())
+        } else {
+            val records = sales(session, last)
+            if (records.isEmpty()) connectionError()
+            val updated = purchaseDetails(session, records, count.concurrency)
+            val ownedWorknos = previous?.ownedWorknos.orEmpty() + records.map { it.workno }
+            val items = previous?.items.orEmpty().associateByTo(linkedMapOf()) { canonicalWorkno(it.workno) }
+            for (purchase in updated) {
+                val key = canonicalWorkno(purchase.workno)
+                val oldWorkno = items[key]?.workno.orEmpty()
+                items[key] = if (oldWorkno.length > purchase.workno.length) purchase.copy(workno = oldWorkno) else purchase
+            }
+            // Older snapshots may contain display items without a complete ownership list.
+            val authoritativeWorknos = if (previous != null && previous.ownedWorknos.isEmpty() && previous.items.isNotEmpty()) {
+                val allSales = sales(session)
+                if (allSales.isEmpty()) connectionError()
+                allSales.map { it.workno } + records.map { it.workno }
+            } else ownedWorknos
+            DlsitePurchaseSnapshot(
+                accountHash = session.accountHash,
+                lastSyncSec = nextSyncSec,
+                items = items.values.toList(),
+                ownedWorknos = authoritativeWorknos.distinctBy(::canonicalWorkno),
+            )
+        }
+        val context = currentCoroutineContext()
+        synchronized(sessionLock) {
+            context.ensureActive()
+            checkGeneration(session.generation)
+            purchaseCache?.write(next)
+            if (next.ownedWorknos.isNotEmpty() || next.items.isEmpty()) {
+                owned = next.ownedWorknos.map(::canonicalWorkno).toSet()
+            }
+        }
+        return next.items
+    }
+
+    private suspend fun purchaseDetails(session: Session, records: List<SaleRecord>, concurrency: Int?): List<DlsitePurchase> =
+        coroutineScope {
+            val permits = Semaphore((concurrency ?: 2).coerceIn(1, 4))
+            records.distinctBy { canonicalWorkno(it.workno) }.chunked(100).map { batch ->
+                async {
+                    permits.withPermit {
+                        val byWorkno = batch.associateBy { canonicalWorkno(it.workno) }
+                        val body = JsonArray(batch.map { JsonPrimitive(it.workno) }).toString()
+                        playRequest(DlsiteOperation.PURCHASES, "${PLAY_REFERER}api/v3/content/works", session, post = body) { response, json ->
+                            val works = parseJsonObjectOrNull(json)?.jsonArray("works") ?: connectionError(response.code)
+                            works.jsonObjects().mapNotNull { item ->
+                                val key = canonicalWorkno(item.jsonStringOrEmpty("workno"))
+                                byWorkno[key]?.let { parsePurchase(item, it) }
+                            }
+                        }
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
     suspend fun isPurchased(input: String): Boolean = withContext(Dispatchers.IO) {
-        if (!hasSession()) return@withContext false
+        val session = sessionOrNull() ?: return@withContext false
         val key = canonicalWorkno(worknoOf(input))
-        key in salesIds()
+        key in salesIds(session)
     }
 
     /** 已购列表还没读过时返回 null，不发起请求。 */
-    fun cachedPurchased(input: String): Boolean? {
-        if (!hasSession()) return false
-        val known = owned ?: return null
+    fun cachedPurchased(input: String): Boolean? = synchronized(sessionLock) {
+        if (sessionOrNull() == null) return@synchronized false
+        val known = owned ?: return@synchronized null
         val key = try {
             canonicalWorkno(worknoOf(input))
         } catch (_: DlsiteException) {
-            return false
+            return@synchronized false
         }
-        return key in known
+        key in known
     }
 
     suspend fun playTree(input: String, artist: String?, coverUrl: String?): List<PlayEntry> =
         withContext(Dispatchers.IO) {
             val workno = worknoOf(input)
-            val token = sign(workno)
-            val tree = parseJsonObjectOrNull(
-                get(
-                    token.url + "ziptree.json",
-                    PLAY_REFERER,
-                    acceptJson = false,
-                    cookieOverride = token.cookie,
-                ),
-            ) ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
+            var token = sign(workno)
+            val tree = try {
+                zipTree(token)
+            } catch (error: DlsiteException) {
+                if (error.kind == DlsiteFailureKind.AUTH || error.statusCode !in setOf(403, 404)) throw error
+                token = sign(workno, token.signedFile(token.directory.mediaPath("ziptree.json")))
+                zipTree(token)
+            }
             val files = tree.jsonObject("playfile") ?: JsonObject(emptyMap())
             val nodes = tree.jsonArray("tree") ?: JsonArray(emptyList())
-            nodes.jsonObjects().mapNotNull { parsePlayNode(it, files, token.url, workno, artist, coverUrl) }
+            val entries = nodes.jsonObjects().mapNotNull { parsePlayNode(it, files, token.directory, workno, artist, coverUrl) }
+            checkGeneration(token.sessionGeneration)
+            entries
         }
 
-    fun signedPlayFileBlocking(workno: String, optimizedName: String): SignedPlayFile {
-        return kotlinx.coroutines.runBlocking { signedPlayFile(workno, optimizedName) }
-    }
+    private suspend fun zipTree(token: DownloadToken): JsonObject = playRequest(
+        DlsiteOperation.PLAY_TREE, token.directory.mediaPath("ziptree.json").toString(),
+        Session(token.sessionGeneration, DlsiteCookieJar(token.jarSnapshot, allowMediaCookies = true)),
+    ) { response, body -> parseJsonObjectOrNull(body) ?: connectionError(response.code) }
 
-    internal suspend fun signedPlayFile(workno: String, optimizedName: String): SignedPlayFile {
-        val token = sign(worknoOf(workno))
+    fun signedPlayFileBlocking(workno: String, optimizedName: String, failedSign: SignedPlayFile? = null): SignedPlayFile =
+        kotlinx.coroutines.runBlocking { signedPlayFile(workno, optimizedName, failedSign) }
+
+    internal suspend fun signedPlayFile(
+        workno: String,
+        optimizedName: String,
+        failedSign: SignedPlayFile? = null,
+    ): SignedPlayFile = withContext(Dispatchers.IO) {
         val name = optimizedName.removePrefix("dlsite:")
-        return SignedPlayFile(token.url.trimEnd('/') + "/optimized/" + name, token.cookie)
+        if (name.isBlank() || name == "." || name == "..") {
+            throw DlsiteException(TextRef.Res(R.string.dlsite_error_no_play_url))
+        }
+        val token = sign(worknoOf(workno), failedSign)
+        val url = token.directory.mediaPath("optimized", name)
+        synchronized(sessionLock) {
+            checkGeneration(token.sessionGeneration)
+            token.signedFile(url)
+        }
     }
 
-    fun playCookie(): String? = playAccessCookie ?: cookieHeader()
-
-    private val externalFiles by lazy { ExternalFileDownloader(sign = ::signedPlayFile) }
+    private val externalFiles by lazy {
+        ExternalFileDownloader(sign = { workno, fileKey, failedSign -> signedPlayFile(workno, fileKey, failedSign) })
+    }
 
     internal suspend fun readText(preview: RemotePreview, limit: Int = TEXT_LIMIT): RemoteTextPreview =
         withContext(Dispatchers.IO) { externalFiles.readText(preview, limit) }
@@ -389,28 +856,84 @@ class DlsiteClient(
         maxBytes: Int = com.nanahoshi.audioplayer.data.MAX_SUBTITLE_TEXT_BYTES,
     ): String = withContext(Dispatchers.IO) { externalFiles.readFullText(preview, maxBytes) }
 
-    fun cookieHeader(): String? {
-        val cookie = credentials.dlsiteCookie() ?: return null
-        val merged = mergeDlsiteCookies(cookie)
-        return if (merged.isBlank()) null else withAdult(merged)
+    private suspend fun salesIds(session: Session): Set<String> {
+        synchronized(sessionLock) {
+            checkGeneration(session.generation)
+            owned?.let { return it }
+        }
+        val ids = sales(session).map { canonicalWorkno(it.workno) }.toSet()
+        return synchronized(sessionLock) {
+            checkGeneration(session.generation)
+            owned ?: ids.also { owned = it }
+        }
     }
 
-    private suspend fun salesIds(): Set<String> {
-        owned?.let { return it }
-        val sales = parseJsonArrayOrNull(playGet("https://play.dlsite.com/api/v3/content/sales?last=0"))
-            ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-        val ids = sales.jsonObjects()
-            .mapNotNull { it.jsonString("workno")?.takeIf(String::isNotBlank) }
-            .mapTo(mutableSetOf(), ::canonicalWorkno)
-        owned = ids
-        return ids
+    private suspend fun sign(workno: String, failedSign: SignedPlayFile? = null): DownloadToken {
+        val session = requireSession()
+        if (failedSign != null && failedSign.sessionGeneration != session.generation) throw loginExpired()
+        val key = session.generation to canonicalWorkno(workno)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val (deferred, producer) = synchronized(sessionLock) {
+                checkGeneration(session.generation)
+                signCache[key]?.let { cached ->
+                    if (cached.signId != failedSign?.signId && cached.expiresAtMs > clockMs()) return cached.token()
+                    signCache.remove(key)
+                }
+                val pending = inFlightSigns[key]
+                if (pending != null) pending to false
+                else CompletableDeferred<DownloadToken>().also { inFlightSigns[key] = it } to true
+            }
+            if (!producer) {
+                try {
+                    return deferred.await().also { checkGeneration(session.generation) }
+                } catch (cancelled: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw cancelled
+                    continue
+                }
+            }
+
+            val context = currentCoroutineContext()
+            val result = runCatching { requestSign(workno, session) }
+            return synchronized(sessionLock) {
+                try {
+                    context.ensureActive()
+                    val signed = result.getOrThrow()
+                    checkGeneration(session.generation)
+                    val token = signed.copy(signId = ++nextSignId)
+                    token.expiresAtMs?.let { expires ->
+                        signCache[key] = CachedPlaySign(key.first, token.signId, key.second, token.directory, token.jarSnapshot, expires)
+                        if (signCache.size > SIGN_CACHE_CAPACITY) {
+                            val evicted = signCache.values.minWith(compareBy(CachedPlaySign::expiresAtMs, CachedPlaySign::signId))
+                            signCache.remove(evicted.generation to evicted.worknoKey)
+                        }
+                    }
+                    deferred.complete(token)
+                    token
+                } catch (cancelled: CancellationException) {
+                    deferred.cancel(cancelled)
+                    throw cancelled
+                } catch (error: Throwable) {
+                    deferred.completeExceptionally(error)
+                    throw error
+                } finally {
+                    if (inFlightSigns[key] === deferred) inFlightSigns.remove(key)
+                }
+            }
+        }
     }
 
-    private suspend fun sign(workno: String): DownloadToken {
+    private suspend fun requestSign(workno: String, session: Session): DownloadToken {
         var last: DlsiteException? = null
         for (id in worknoCandidates(workno)) {
             try {
-                return signOnce(id)
+                // Media requests use only cookies issued during signing, including redirect responses.
+                val signingSession = Session(
+                    session.generation,
+                    DlsiteCookieJar(session.jar.snapshot()),
+                    signingCookies = DlsiteCookieJar(DlsiteCookieStore.fromCookies(emptyList()), allowMediaCookies = true),
+                )
+                return signOnce(id, signingSession)
             } catch (error: DlsiteException) {
                 if (error.kind == DlsiteFailureKind.AUTH) throw error
                 last = error
@@ -419,55 +942,33 @@ class DlsiteClient(
         throw last ?: DlsiteException(TextRef.Res(R.string.dlsite_error_no_play_url))
     }
 
-    private suspend fun signOnce(workno: String): DownloadToken {
-        val call = request(
-            "https://play.dl.dlsite.com/api/v3/download/sign/cookie?workno=$workno",
-            PLAY_REFERER,
-            acceptJson = true,
-            authed = true,
-        )
-        return client.newCall(call).withResponse { response ->
-            val body = response.body?.string().orEmpty()
-            if (response.code == 401) throw DlsiteException(TextRef.Res(R.string.dlsite_error_login_expired), statusCode = 401)
-            if (!response.isSuccessful) throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-            val root = parseJsonObjectOrNull(body)
-                ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-            val signedUrl = root.jsonStringOrEmpty("url").toHttpUrlOrNull()
-            if (signedUrl == null || signedUrl.scheme != "https" || signedUrl.port != 443 ||
-                signedUrl.username.isNotEmpty() || signedUrl.password.isNotEmpty() || !isTrustedDlsitePlayHost(signedUrl.host)
-            ) throw DlsiteException(TextRef.Res(R.string.dlsite_error_no_play_url))
-            val url = signedUrl.toString()
-            val directory = if (url.endsWith("/")) url else "$url/"
-            val extras = buildList {
-                add(cookiesOf(root.jsonObject("cookies")))
-                response.headers("Set-Cookie").forEach { add(it.substringBefore(';')) }
-            }
-            val cookie = playAccessCookie(cookieHeader(), extras)
-            playAccessCookie = cookie
-            DownloadToken(directory, cookie)
+    private suspend fun signOnce(workno: String, session: Session): DownloadToken = playRequest(
+        DlsiteOperation.SIGN, "$DLSITE_PLAY_SIGN_URL?workno=$workno", session,
+    ) { response, body ->
+        val root = parseJsonObjectOrNull(body) ?: connectionError(response.code)
+        val directory = root.jsonStringOrEmpty("url").toHttpUrlOrNull()?.takeIf(HttpUrl::isTrustedDlsiteUrl)
+            ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_no_play_url), response.code)
+        val path = directory.encodedPath.trimEnd('/') + "/"
+        val signedCookies = root.jsonObject("cookies")?.entries.orEmpty().mapNotNull { (name, element) ->
+            val value = element.jsonTextOrNull()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            ScopedCookie(name, value, directory.host, path, hostOnly = true, secure = true, httpOnly = false, expiresAt = null)
         }
-    }
-
-    private fun cookiesOf(obj: JsonObject?): String {
-        if (obj == null) return ""
-        return obj.entries.mapNotNull { (key, element) ->
-            val value = element.jsonTextOrNull().orEmpty()
-            if (key.isNotBlank() && value.isNotBlank()) "$key=$value" else null
-        }.joinToString("; ")
+        val signingCookies = checkNotNull(session.signingCookies)
+        synchronized(sessionLock) {
+            checkGeneration(session.generation)
+            signingCookies.saveFromResponse(directory, DlsiteCookieStore.fromCookies(signedCookies).toCookies())
+        }
+        DownloadToken(
+            directory, signingCookies.snapshot(), sessionGeneration = session.generation,
+            expiresAtMs = parseSignExpiresAtMs(root["expires"], clockMs()),
+        )
     }
 
     private suspend fun product(workno: String): DlsiteShowcase? {
-        val body = get(
-            "https://www.dlsite.com/maniax/api/=/product.json?workno=$workno&locale=zh_CN",
-            STORE_REFERER,
-            acceptJson = true,
-        )
-        val array = parseJsonArrayOrNull(body)
-            ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-        val item = array.firstOrNull() as? JsonObject ?: return null
-        val fields = productFields(item)
+        val fields = loadProduct(workno).jsonObjects().map(::productFields)
+            .firstOrNull { canonicalWorkno(it.workno) == canonicalWorkno(workno) } ?: return null
         return DlsiteShowcase(
-            workno = fields.workno.ifBlank { workno },
+            workno = workno,
             title = fields.title.ifBlank { workno },
             circle = fields.circle,
             vas = fields.vas,
@@ -477,30 +978,48 @@ class DlsiteClient(
             siteId = fields.siteId.ifBlank { "maniax" },
             gallery = fields.gallery,
             trials = emptyList(),
+            fileType = fields.fileType,
+            fileTypeSpecial = fields.fileTypeSpecial,
+            contentsFileSizeBytes = fields.contentsFileSizeBytes,
+            shortIntro = fields.shortIntro,
+            fullIntro = fields.fullIntro,
+            translationInfo = fields.translationInfo,
         )
     }
 
-    private suspend fun workHtml(site: String, workno: String): String {
-        val sites = listOf(site, "maniax", "home").distinct()
-        for (name in sites) {
-            val url = "https://www.dlsite.com/$name/work/=/product_id/$workno.html/?locale=zh_CN"
-            try {
-                return get(url, "https://www.dlsite.com/$name/", acceptJson = false)
-            } catch (_: DlsiteException) {
-                continue
+    private data class WorkHtmlPage(
+        val html: String,
+        val siteId: String,
+        val isAnnounce: Boolean,
+        val failure: DlsiteException? = null,
+    )
+
+    private suspend fun workHtml(
+        site: String,
+        workno: String,
+        sites: List<String> = listOf(site, "maniax", "home", "girls").distinct(),
+    ): WorkHtmlPage {
+        for (route in listOf("work", "announce")) {
+            for (name in sites) {
+                val url = "https://www.dlsite.com/$name/$route/=/product_id/$workno.html/?locale=zh_CN"
+                try {
+                    val html = storeGet(DlsiteOperation.WORK_PAGE, url, acceptJson = false, referer = "https://www.dlsite.com/$name/") { it }
+                    return WorkHtmlPage(html, name, isAnnounce = route == "announce")
+                } catch (error: DlsiteException) {
+                    if (error.statusCode != 404) return WorkHtmlPage("", site, isAnnounce = false, failure = error)
+                }
             }
         }
-        return ""
+        return WorkHtmlPage("", site, isAnnounce = false)
     }
 
-    private suspend fun chobitOf(workno: String, html: String, coverUrl: String?): List<RemotePlayable> {
-        val embeds = (chobitEmbeds(workno) + CHOBIT_EMBED.findAll(html).map { it.value.toHttps() })
-            .distinct()
-            .take(4)
+    private suspend fun chobitOf(discovered: List<String>, html: String, coverUrl: String?): List<RemotePlayable> {
+        val embeds = (discovered.distinct().take(4) +
+            CHOBIT_EMBED.findAll(html).map { it.value.toHttps() }.distinct().take(4)).distinct()
         return embeds.flatMap { embed ->
             val referer = embed.substringBefore('?')
             val page = try {
-                get(embed, "https://chobit.cc/", acceptJson = false, cookieOverride = ADULT_ONLY_COOKIE)
+                trialGet(embed, acceptJson = false)
             } catch (_: DlsiteException) {
                 return@flatMap emptyList()
             }
@@ -511,8 +1030,7 @@ class DlsiteClient(
     private suspend fun chobitEmbeds(workno: String): List<String> {
         for (id in worknoCandidates(workno)) {
             val body = try {
-                get("https://chobit.cc/api/v1/dlsite/embed?workno=$id", "https://chobit.cc/",
-                    acceptJson = true, cookieOverride = ADULT_ONLY_COOKIE)
+                trialGet("https://chobit.cc/api/v1/dlsite/embed?workno=$id", acceptJson = true)
             } catch (_: DlsiteException) {
                 continue
             }
@@ -526,67 +1044,138 @@ class DlsiteClient(
         return emptyList()
     }
 
-    private suspend fun playGet(url: String): String = get(url, PLAY_REFERER, acceptJson = true, authed = true)
-
-    private suspend fun playPost(url: String, json: String): String {
-        val request = request(url, PLAY_REFERER, acceptJson = true, authed = true)
-            .newBuilder()
-            .post(json.toRequestBody(JSON_MEDIA))
-            .build()
-        return execute(request)
+    private suspend fun <T : Any> storeGet(
+        operation: DlsiteOperation,
+        url: String,
+        acceptJson: Boolean,
+        referer: String = STORE_REFERER,
+        parse: (String) -> T,
+    ): T = execute(operation, request(url, referer, acceptJson)) { response ->
+        parse(response.body?.string().orEmpty())
     }
 
-    private suspend fun get(
-        url: String,
-        referer: String,
-        acceptJson: Boolean,
-        authed: Boolean = false,
-        cookieOverride: String? = null,
-    ): String = execute(request(url, referer, acceptJson, authed, cookieOverride))
-
-    private fun request(
-        url: String,
-        referer: String,
-        acceptJson: Boolean,
-        authed: Boolean,
-        cookieOverride: String? = null,
-    ): Request {
-        val builder = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", referer)
-        if (acceptJson) builder.header("Accept", "application/json")
-        val cookie = when {
-            !cookieOverride.isNullOrBlank() -> cookieOverride
-            authed -> cookieHeader() ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_login_required), statusCode = 401)
-            else -> withAdult(credentials.dlsiteCookie().orEmpty())
+    private suspend fun trialGet(url: String, acceptJson: Boolean): String =
+        execute(DlsiteOperation.TRIAL, request(url, "https://chobit.cc/", acceptJson)) { response ->
+            response.body?.string().orEmpty()
         }
-        if (cookie.isNotBlank()) builder.header("Cookie", cookie)
-        return builder.build()
+
+    private suspend fun <T : Any> playRequest(
+        operation: DlsiteOperation,
+        url: String,
+        session: Session,
+        acceptJson: Boolean = true,
+        post: String? = null,
+        parse: (Response, String) -> T,
+    ): T {
+        val request = request(url, PLAY_REFERER, acceptJson).newBuilder().apply {
+            if (post != null) post(post.toRequestBody(JSON_MEDIA))
+        }.build()
+        return execute(operation, request, session) { response ->
+            parse(response, response.body?.string().orEmpty())
+        }
     }
 
-    /**
-     * 商店与 Play 接口共用的正文读取：走 [withResponse] 以便协程取消时终止请求，
-     * 并保证响应体在成功、异常和取消路径上都关闭。
-     */
-    private suspend fun execute(request: Request): String {
+    private fun request(url: String, referer: String, acceptJson: Boolean): Request =
+        Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Referer", referer).apply {
+            if (acceptJson) header("Accept", "application/json")
+        }.build()
+
+    private suspend fun <T : Any> execute(
+        operation: DlsiteOperation,
+        request: Request,
+        session: Session? = null,
+        parse: (Response) -> T,
+    ): T {
+        val started = System.nanoTime()
+        var hop = request
+        var status: Int? = null
+        var challenge = DlsiteChallengeKind.NONE
         try {
-            return client.newCall(request).withResponse { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.code == 401) throw DlsiteException(TextRef.Res(R.string.dlsite_error_login_expired), response.code)
-                if (!response.isSuccessful) throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection), response.code)
-                body
+            for (redirects in 0..HttpRedirect.MAX_HOPS) {
+                val url = hop.url
+                val trialHost = operation == DlsiteOperation.TRIAL && session == null &&
+                    url.isHttps && url.port == 443 && url.host == "chobit.cc" &&
+                    url.username.isEmpty() && url.password.isEmpty()
+                if (!url.isTrustedDlsiteUrl() && !trialHost) connectionError(status)
+                val cookie = if (session != null) synchronized(sessionLock) {
+                    checkGeneration(session.generation)
+                    val signingCookies = session.signingCookies
+                    if (signingCookies != null && url.isDlsiteMediaPath()) signingCookies.headerFor(url)
+                    else session.jar.headerFor(url)
+                } else if (operation != DlsiteOperation.TRIAL && url.host == "www.dlsite.com") {
+                    ADULT_ONLY_COOKIE
+                } else ""
+                val outgoing = hop.newBuilder().removeHeader("Cookie").apply {
+                    if (cookie.isNotEmpty()) header("Cookie", cookie)
+                }.build()
+                status = null
+                val result = client.newCall(outgoing).withResponse { response ->
+                    status = response.code
+                    if (response.isDlsiteCloudflareChallenge()) {
+                        challenge = DlsiteChallengeKind.CLOUDFLARE
+                        throw DlsiteException(TextRef.Res(R.string.dlsite_archive_error_verify), response.code)
+                    }
+                    if (session != null) synchronized(sessionLock) {
+                        checkGeneration(session.generation)
+                        val cookies = Cookie.parseAll(url, response.headers)
+                        session.jar.saveFromResponse(url, cookies)
+                        session.signingCookies?.saveFromResponse(url, cookies)
+                    }
+                    if (HttpRedirect.isRedirect(response.code)) {
+                        if (redirects == HttpRedirect.MAX_HOPS) connectionError(response.code)
+                        val target = HttpRedirect.resolve(url, response) ?: connectionError(response.code)
+                        hop = hop.newBuilder().url(target).apply {
+                            if (response.code == 303 || (response.code in 301..302 && hop.method == "POST")) {
+                                get()
+                                removeHeader("Content-Type")
+                            }
+                        }.build()
+                        null
+                    } else {
+                        if (response.code == 401 || (session != null && url.host == "login.dlsite.com")) throw loginExpired()
+                        if (!response.isSuccessful) connectionError(response.code)
+                        parse(response).also { if (session != null) checkGeneration(session.generation) }
+                    }
+                }
+                if (result != null) return result
             }
+            connectionError(status)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: DlsiteException) {
-            throw error
-        } catch (_: IOException) {
-            throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
+        } catch (error: Exception) {
+            val event = DlsiteDiagnosticEvent(
+                operation, hop.url.dlsiteHostBucket(), status, challenge, error.javaClass.simpleName,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
+            )
+            runCatching { diagnostics(event) }
+            if (error is DlsiteException) throw error
+            connectionError(status)
         }
     }
 
-    private data class DownloadToken(val url: String, val cookie: String)
+    private fun connectionError(status: Int? = null): Nothing =
+        throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection), statusCode = status)
+
+    private data class DownloadToken(
+        val directory: HttpUrl,
+        val jarSnapshot: DlsiteCookieStore,
+        internal val sessionGeneration: Long = 0L,
+        internal val signId: Long = 0L,
+        val expiresAtMs: Long? = null,
+    ) {
+        fun signedFile(url: HttpUrl) = SignedPlayFile(url, jarSnapshot.toCookies(), sessionGeneration, signId)
+    }
+
+    private data class CachedPlaySign(
+        val generation: Long,
+        val signId: Long,
+        val worknoKey: String,
+        val directory: HttpUrl,
+        val jarSnapshot: DlsiteCookieStore,
+        val expiresAtMs: Long,
+    ) {
+        fun token() = DownloadToken(directory, jarSnapshot, generation, signId, expiresAtMs)
+    }
 
     companion object {
         const val USER_AGENT =
@@ -595,11 +1184,45 @@ class DlsiteClient(
         const val PLAY_REFERER = "https://play.dlsite.com/"
         private const val PAGE_SIZE = 20
         private const val TEXT_LIMIT = 512 * 1024
+        private const val SIGN_CACHE_CAPACITY = 32
+        private const val SIGN_EXPIRY_SAFETY_MARGIN_MS = 60_000L
+        private const val SIGN_MAX_TTL_MS = 15 * 60_000L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val WORK_TYPE = Regex("""\btype_([A-Z]{2,4})\b""")
         private val MEDIA = Regex("""(?i)(?:https?:)?//[^"'\\\s>]+\.(?:mp3|m4a|aac|wav|ogg)(?:\?[^"'\\\s]*)?""")
         private val CHOBIT_EMBED = Regex("""(?i)(?:https?:)?//chobit\.cc/embed/[0-9A-Za-z]+/[0-9A-Za-z]+""")
         private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "wav", "ogg")
+
+        internal fun parseSignExpiresAtMs(element: JsonElement?, nowMs: Long): Long? {
+            val raw = (element as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val number = raw.toLongOrNull()
+            val expires = when {
+                number != null -> {
+                    if (number <= 0L) return null
+                    if (number >= 1_000_000_000_000L) number else number * 1000L
+                }
+                else -> runCatching { OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrNull()
+                    ?: parseLocalSignExpiry(raw, nowMs)
+                    ?: return null
+            }
+            if (expires < Long.MIN_VALUE + SIGN_EXPIRY_SAFETY_MARGIN_MS) return null
+            val safeExpiry = expires - SIGN_EXPIRY_SAFETY_MARGIN_MS
+            if (safeExpiry <= nowMs) return null
+            val ttlCap = nowMs.coerceAtMost(Long.MAX_VALUE - SIGN_MAX_TTL_MS) + SIGN_MAX_TTL_MS
+            return minOf(safeExpiry, ttlCap)
+        }
+
+        private fun parseLocalSignExpiry(raw: String, nowMs: Long): Long? {
+            val local = runCatching { LocalDateTime.parse(raw.replace(' ', 'T')) }.getOrNull() ?: return null
+            val utc = runCatching { local.toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull() ?: return null
+            val jst = runCatching { local.toInstant(ZoneOffset.ofHours(9)).toEpochMilli() }.getOrNull() ?: return utc
+            // A nearby JST time distinguishes a JST response from dates well beyond the cache horizon.
+            val horizon = SIGN_MAX_TTL_MS + SIGN_EXPIRY_SAFETY_MARGIN_MS
+            return if (nowMs in jst.saturatedMinus(horizon)..jst.saturatedPlus(horizon)) jst else utc
+        }
+
+        private fun Long.saturatedMinus(delta: Long): Long = coerceAtLeast(Long.MIN_VALUE + delta) - delta
+        private fun Long.saturatedPlus(delta: Long): Long = coerceAtMost(Long.MAX_VALUE - delta) + delta
 
         fun worknoOf(input: String): String =
             com.nanahoshi.audioplayer.data.WorkIds.fromInput(input)
@@ -620,18 +1243,11 @@ class DlsiteClient(
         private fun encode(value: String): String =
             URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 
-        private fun withAdult(cookie: String): String = mergeDlsiteCookies(cookie, "adultchecked=1")
-
-        /** 试听走第三方主机，只带成年确认，不带 DLsite 登录会话。 */
         private const val ADULT_ONLY_COOKIE = "adultchecked=1"
 
-        internal fun playAccessCookie(session: String?, extras: List<String>): String {
-            var merged = session.orEmpty()
-            extras.forEach { part ->
-                if (part.isNotBlank()) merged = mergeDlsiteCookies(merged, part)
-            }
-            return merged
-        }
+        // Kept for the legacy parser test. The network paths use scoped Cookie jars.
+        internal fun playAccessCookie(session: String?, extras: List<String>): String =
+            mergeDlsiteCookies(session, *extras.toTypedArray())
 
         internal fun parseSearchCards(html: String): List<DlsiteHit> = parseHits(html).works
 
@@ -645,9 +1261,15 @@ class DlsiteClient(
             val release: String,
             val workType: String,
             val siteId: String,
+            val fileType: String,
+            val fileTypeSpecial: String,
+            val contentsFileSizeBytes: Long,
+            val shortIntro: String,
+            val fullIntro: String,
+            val translationInfo: DlsiteTranslationInfo? = null,
         )
 
-        /** `product()` 与批量 `product.json` 共用同一套字段提取，避免两套解析漂移。 */
+        /** 商品详情和搜索补充资料共用字段解析。 */
         private fun productFields(item: JsonObject): ProductFields {
             val makers = item.jsonObject("creaters")
             return ProductFields(
@@ -660,7 +1282,111 @@ class DlsiteClient(
                 release = item.jsonStringOrEmpty("regist_date").substringBefore('T').substringBefore(' '),
                 workType = item.jsonStringOrEmpty("work_type"),
                 siteId = item.jsonStringOrEmpty("site_id"),
+                fileType = item.jsonStringOrEmpty("file_type"),
+                fileTypeSpecial = item.jsonStringOrEmpty("file_type_special"),
+                contentsFileSizeBytes = (item.jsonLong("contents_file_size") ?: 0L).coerceAtLeast(0L),
+                shortIntro = introText(localized(item["intro_s"])),
+                fullIntro = introText(localized(item["intro"])),
+                translationInfo = item.jsonObject("translation_info")?.let(::translationInfo),
             )
+        }
+
+        private fun editionWorkno(item: JsonObject): String? =
+            editionWorkno(item.jsonString("workno")) ?: editionWorkno(item.jsonString("product_id"))
+
+        private fun editionWorkno(raw: String?): String? =
+            raw?.trim()?.uppercase()?.takeIf(WorkIds::matches)
+
+        private val EDITION_HREF = Regex(
+            """(?:^|/)product_id/((?:RJ|VJ|BJ)\d+)(?=\.html(?:[/?#]|$)|[/?#]|$)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private fun editionLang(item: JsonObject): String =
+            item.jsonStringOrEmpty("lang").ifBlank { item.jsonStrings("lang").firstOrNull().orEmpty() }
+
+        private fun languageEdition(item: JsonObject): DlsiteLanguageEdition? {
+            val workno = editionWorkno(item) ?: return null
+            return DlsiteLanguageEdition(
+                workno, editionLang(item),
+                localized(item["display_label"]).ifBlank { localized(item["label"]) },
+                item.jsonInt("dl_count"),
+            )
+        }
+
+        private fun translationInfo(item: JsonObject): DlsiteTranslationInfo = DlsiteTranslationInfo(
+            isOriginal = item.jsonFlag("is_original"),
+            isParent = item.jsonFlag("is_parent"),
+            isChild = item.jsonFlag("is_child"),
+            originalWorkno = editionWorkno(item.jsonString("original_workno")),
+            parentWorkno = editionWorkno(item.jsonString("parent_workno")),
+            childWorknos = item.jsonStrings("child_worknos").mapNotNull(::editionWorkno).distinctBy(::canonicalWorkno),
+            lang = editionLang(item).ifBlank { null },
+        )
+
+        private fun JsonObject.jsonFlag(key: String): Boolean = jsonBool(key) == true || jsonInt(key) == 1
+
+        internal fun parseWebLanguageEditions(html: String): List<DlsiteLanguageEdition> {
+            val document = Jsoup.parse(html)
+            return parseWebLanguageEditions(document, NuxtDataDecoder.from(document))
+        }
+
+        private fun parseWebLanguageEditions(document: Element, nuxt: NuxtDataDecoder?): List<DlsiteLanguageEdition> {
+            val links = document.select(".c-workEdition .c-workEdition__list a.c-workEdition__item--language")
+                .mapNotNull { link ->
+                    val workno = editionWorkno(EDITION_HREF.find(link.attr("href"))?.groupValues?.get(1))
+                        ?: return@mapNotNull null
+                    val label = link.selectFirst(".c-workEdition__itemLabel")?.text().orEmpty().ifBlank { link.text() }
+                    val lang = link.attr("data-lang").ifBlank { link.attr("lang") }
+                    DlsiteLanguageEdition(workno, lang, label)
+                }
+            return links.ifEmpty {
+                (nuxt?.field("language_editions") as? JsonArray).jsonObjects().mapNotNull(::languageEdition)
+            }.distinctBy { canonicalWorkno(it.workno) }
+        }
+
+        internal fun parseMetaDescription(html: String): String = parseMetaDescription(Jsoup.parse(html))
+
+        private fun parseMetaDescription(document: Element): String =
+            introText(document.selectFirst("meta[name=description]")?.attr("content").orEmpty().substringBefore("「DLsite"))
+
+        internal fun parseFullIntro(html: String): String {
+            val document = Jsoup.parse(html)
+            return parseFullIntro(document, NuxtDataDecoder.from(document))
+                .takeUnless { it == parseMetaDescription(document) }.orEmpty()
+        }
+
+        private fun parseFullIntro(document: Element, nuxt: NuxtDataDecoder?): String {
+            val introductions = (nuxt?.field("introductions") as? JsonArray).jsonObjects().mapNotNull { part ->
+                val title = introText(localized(part["title"]))
+                val body = part.jsonObjects("body").mapNotNull { row ->
+                    introText(localized(row["intro"])).ifBlank { null }
+                }
+                // Headings alone are not a description.
+                if (body.isEmpty()) null else (listOf(title).filter(String::isNotBlank) + body).joinToString("\n")
+            }
+            return introductions.joinToString("\n\n").ifBlank {
+                document.select(".work_parts_container").map(::introText).filter(String::isNotBlank).joinToString("\n\n")
+            }
+        }
+
+        private fun nuxtText(nuxt: NuxtDataDecoder?, vararg keys: String): String =
+            keys.firstNotNullOfOrNull { key ->
+                val field = nuxt?.field(key)
+                val value = if (field is JsonObject && "name" in field) field["name"] else field
+                introText(localized(value)).ifBlank { null }
+            }.orEmpty()
+
+        private fun introText(html: String): String {
+            if (html.isBlank()) return ""
+            return introText(Jsoup.parseBodyFragment(html).body())
+        }
+
+        private fun introText(element: Element): String {
+            val body = element.clone()
+            body.select("br").forEach { it.replaceWith(TextNode("\n")) }
+            body.select("p, div, li, h1, h2, h3, h4, h5, h6").forEach { it.appendChild(TextNode("\n")) }
+            return body.wholeText().lines().joinToString("\n") { it.replace(' ', ' ').trim() }.trim()
         }
 
         internal fun parseProductCards(body: String): List<DlsiteHit> {
@@ -668,7 +1394,11 @@ class DlsiteClient(
             if (trimmed.isEmpty() || trimmed == "[]") return emptyList()
             val array = parseJsonArrayOrNull(trimmed)
                 ?: throw DlsiteException(TextRef.Res(R.string.dlsite_error_connection))
-            return array.jsonObjects().mapNotNull { item ->
+            return parseProductCards(array)
+        }
+
+        private fun parseProductCards(array: JsonArray): List<DlsiteHit> =
+            array.jsonObjects().mapNotNull { item ->
                 val fields = productFields(item)
                 if (fields.workno.isBlank()) return@mapNotNull null
                 DlsiteHit(
@@ -682,7 +1412,6 @@ class DlsiteClient(
                     workType = fields.workType,
                 )
             }
-        }
 
         private data class ParsedSearch(val works: List<DlsiteHit>, val fetched: Int)
 
@@ -794,7 +1523,7 @@ class DlsiteClient(
             }.distinct()
         }
 
-        private fun trialsOf(html: String, title: String, coverUrl: String?): List<RemotePlayable> {
+        private fun trialsOf(html: String, title: String, coverUrl: String?, referer: String): List<RemotePlayable> {
             val document = Jsoup.parse(html)
             val scope = document.selectFirst("[class*=trial_download], [id*=trial_download]") ?: document
             val urls = linkedSetOf<String>()
@@ -814,22 +1543,22 @@ class DlsiteClient(
                     coverUri = coverUrl,
                     remoteUrl = url,
                     source = TrackSource.DLSITE,
-                    referer = STORE_REFERER,
+                    referer = referer,
                 )
             }
         }
 
-        internal fun titleOf(html: String): String =
-            Jsoup.parse(html).getElementById("work_name")?.text()?.replace(' ', ' ')?.trim().orEmpty()
+        internal fun titleOf(html: String): String = titleOf(Jsoup.parse(html))
+
+        private fun titleOf(document: Element): String =
+            document.getElementById("work_name")?.text()?.replace(' ', ' ')?.trim().orEmpty()
 
         internal fun circleOf(html: String): String =
             Jsoup.parse(html).getElementById("work_maker")?.selectFirst(".maker_name a")?.text()
                 ?.replace(' ', ' ')?.trim().orEmpty()
 
-        private fun parsePurchase(item: JsonObject?): DlsitePurchase? {
-            if (item == null) return null
-            val workno = item.jsonStringOrEmpty("workno")
-            if (workno.isBlank()) return null
+        private fun parsePurchase(item: JsonObject, sale: SaleRecord): DlsitePurchase {
+            val workno = item.jsonStringOrEmpty("workno").takeIf { it.length > sale.workno.length } ?: sale.workno
             val maker = item.jsonObject("maker")
             val files = item.jsonObject("work_files")
             val cover = files?.get("main").asUrl()
@@ -843,6 +1572,10 @@ class DlsiteClient(
                 vas = vas,
                 coverUrl = cover,
                 release = item.jsonStringOrEmpty("regist_date").substringBefore('T').substringBefore(' '),
+                workType = item.jsonStringOrEmpty("work_type"),
+                salesDate = item.jsonStringOrEmpty("sales_date").ifBlank { sale.salesDate },
+                upgradeDate = item.jsonStringOrEmpty("upgrade_date"),
+                ageCategory = item.jsonStringOrEmpty("age_category"),
             )
         }
 
@@ -865,7 +1598,7 @@ class DlsiteClient(
         private fun parsePlayNode(
             node: JsonObject?,
             files: JsonObject,
-            directory: String,
+            directory: HttpUrl,
             workno: String,
             artist: String?,
             coverUrl: String?,
@@ -890,7 +1623,8 @@ class DlsiteClient(
                     if (optimized.jsonBool("crypt") == true) return null
                     val fileName = optimized.jsonStringOrEmpty("name")
                     if (fileName.isBlank() || fileName.endsWith(".m3u8", ignoreCase = true)) return null
-                    val url = directory.trimEnd('/') + "/optimized/" + fileName
+                    if (fileName == "." || fileName == "..") return null
+                    val url = directory.mediaPath("optimized", fileName).toString()
                     val title = node.jsonStringOrEmpty("name").ifBlank { fileName }
                     val duration = ((optimized.jsonDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0)
                     val audio = isAsmrAudio(type, title) || isAsmrAudio(type, fileName)
@@ -931,51 +1665,161 @@ class DlsiteClient(
     }
 }
 
-/**
- * 批量解析作品卡片：先按 [batchSize] 分组请求 [fetchBatch]，只对批次未返回的编号
- * 回退到 [fetchSingle]（候选编号与作品页），保持输入顺序并去重。
- *
- * 批次失败不会让整页结果失败；逐条回退本身也吞掉非取消异常，与旧的单 ID 扇出行为一致。
- */
+/** Nuxt's devalue payload stores child values as indices into a shared array. */
+private class NuxtDataDecoder(private val root: JsonElement, private val table: JsonArray?) {
+    private val maxDepth = 8
+
+    fun field(key: String): JsonElement? = find(root, key, depth = 0, visited = mutableMapOf())
+
+    private fun find(value: JsonElement, key: String, depth: Int, visited: MutableMap<Int, Int>): JsonElement? {
+        if (depth > maxDepth) return null
+        return when (value) {
+            is JsonObject -> value[key]?.let { decode(it, depth = 0, path = mutableSetOf()) }
+                ?: value.values.firstNotNullOfOrNull { findChild(it, key, depth + 1, visited) }
+            is JsonArray -> (wrappedValue(value)?.let(::listOf) ?: value).firstNotNullOfOrNull {
+                findChild(it, key, depth + 1, visited)
+            }
+            else -> null
+        }
+    }
+
+    private fun findChild(value: JsonElement, key: String, depth: Int, visited: MutableMap<Int, Int>): JsonElement? {
+        val index = referenceIndex(value) ?: return find(value, key, depth, visited)
+        if (depth >= (visited[index] ?: Int.MAX_VALUE)) return null
+        visited[index] = depth
+        return table?.getOrNull(index)?.let { find(it, key, depth, visited) }
+    }
+
+    private fun decode(value: JsonElement, depth: Int, path: MutableSet<Int>, resolveReference: Boolean = true): JsonElement? {
+        if (depth > maxDepth) return null
+        val index = if (resolveReference) referenceIndex(value) else null
+        if (index != null) {
+            if (!path.add(index)) return null
+            return try {
+                table?.getOrNull(index)?.let { decode(it, depth, path, resolveReference = false) }
+            } finally {
+                path.remove(index)
+            }
+        }
+        return when (value) {
+            is JsonObject -> JsonObject(value.entries.mapNotNull { (key, child) ->
+                decode(child, depth + 1, path)?.let { key to it }
+            }.toMap())
+            is JsonArray -> {
+                val wrapped = wrappedValue(value)
+                if (wrapped != null) decode(wrapped, depth + 1, path)
+                else JsonArray(value.mapNotNull { decode(it, depth + 1, path) })
+            }
+            else -> value
+        }
+    }
+
+    private fun referenceIndex(value: JsonElement): Int? =
+        if (table == null) null else (value as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+
+    private fun wrappedValue(value: JsonArray): JsonElement? = value.getOrNull(1)?.takeIf {
+        table != null && value.size == 2 && value.first().jsonTextOrNull() in WRAPPERS
+    }
+
+    companion object {
+        private val WRAPPERS = setOf("Reactive", "ShallowReactive", "Ref", "ShallowRef", "Readonly", "ShallowReadonly")
+
+        fun from(document: Element): NuxtDataDecoder? {
+            val script = document.selectFirst("script#__NUXT_DATA__")?.data() ?: return null
+            val table = parseJsonArrayOrNull(script)
+            val root = table?.firstOrNull() ?: parseJsonObjectOrNull(script) ?: return null
+            return NuxtDataDecoder(root, table)
+        }
+    }
+}
+
+private fun HttpUrl.mediaPath(vararg segments: String): HttpUrl =
+    newBuilder().encodedPath(encodedPath.trimEnd('/') + "/").apply {
+        segments.forEach { addPathSegment(it) }
+    }.build()
+
+private fun HttpUrl.dlsiteHostBucket(): DlsiteHostBucket = when (host) {
+    "www.dlsite.com" -> DlsiteHostBucket.STORE
+    "login.dlsite.com" -> DlsiteHostBucket.LOGIN
+    "play.dlsite.com" -> DlsiteHostBucket.PLAY
+    "chobit.cc" -> DlsiteHostBucket.CHOBIT
+    else -> when {
+        host == "dl.dlsite.com" || host.endsWith(".dl.dlsite.com") -> DlsiteHostBucket.PLAY_MEDIA
+        isTrustedDlsitePlayHost(host) -> DlsiteHostBucket.DLSITE_OTHER
+        else -> DlsiteHostBucket.OTHER
+    }
+}
+
+internal fun Response.isDlsiteCloudflareChallenge(): Boolean {
+    if (code != 403) return false
+    if (header("Cf-Mitigated").equals("challenge", ignoreCase = true)) return true
+    val prefix = try {
+        peekBody(8192).string().lowercase()
+    } catch (_: IOException) {
+        return false
+    }
+    return "challenge-platform" in prefix || "cf-chl" in prefix ||
+        "<title>just a moment" in prefix || "<title>attention required" in prefix
+}
+
+/** Each completed lookup remains available when the page's enrichment budget expires. */
 internal suspend fun resolveProductCards(
     worknos: List<String>,
-    fetchBatch: suspend (List<String>) -> List<DlsiteHit>,
     fetchSingle: suspend (String) -> DlsiteHit?,
-    batchSize: Int = 20,
-    acceptBatchHit: (DlsiteHit) -> Boolean = { true },
-): List<DlsiteHit> = coroutineScope {
+    budgetMs: Long,
+): List<DlsiteHit> {
     val ids = worknos.map(String::trim).filter(String::isNotEmpty).distinct()
-    if (ids.isEmpty()) return@coroutineScope emptyList()
-    val requested = ids.mapTo(HashSet()) { DlsiteClient.canonicalWorkno(it) }
-    val resolved = linkedMapOf<String, DlsiteHit>()
-    for (chunk in ids.chunked(batchSize)) {
-        val hits = try {
-            fetchBatch(chunk)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            emptyList()
-        }
-        for (hit in hits) {
-            val key = DlsiteClient.canonicalWorkno(hit.workno)
-            if (key in requested && acceptBatchHit(hit)) resolved.putIfAbsent(key, hit)
-        }
-    }
-    val missing = ids.filter { DlsiteClient.canonicalWorkno(it) !in resolved }
-    if (missing.isNotEmpty()) {
-        missing.map { id ->
-            async {
-                try {
-                    fetchSingle(id)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
+    val resolved = AtomicReferenceArray<DlsiteHit>(ids.size)
+    val permits = Semaphore(4)
+    withTimeoutOrNull(budgetMs) {
+        coroutineScope {
+            ids.mapIndexed { index, id ->
+                async {
+                    permits.withPermit {
+                        val hit = try {
+                            fetchSingle(id)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (hit != null && DlsiteClient.canonicalWorkno(hit.workno) == DlsiteClient.canonicalWorkno(id)) {
+                            resolved[index] = hit.copy(workno = id)
+                        }
+                    }
                 }
-            }
-        }.awaitAll().forEach { hit ->
-            if (hit != null) resolved.putIfAbsent(DlsiteClient.canonicalWorkno(hit.workno), hit)
+            }.awaitAll()
         }
     }
-    ids.mapNotNull { resolved[DlsiteClient.canonicalWorkno(it)] }
+    return ids.indices.mapNotNull(resolved::get)
+}
+
+
+/** Builds a transport for signed media. Each redirect is checked before making another request. */
+internal fun dlsiteMediaClient(root: OkHttpClient): OkHttpClient = root.newBuilder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .cookieJar(CookieJar.NO_COOKIES)
+    .apply { interceptors().add(0, DlsiteMediaRedirects) }
+    .build()
+
+private object DlsiteMediaRedirects : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val original = chain.request()
+        var url = original.url
+        for (redirects in 0..HttpRedirect.MAX_HOPS) {
+            if (!url.isTrustedDlsiteUrl()) throw IOException("DLsite media redirect rejected")
+            val signed = original.tag(SignedPlayFile::class.java)
+            val outgoing = original.newBuilder().url(url).removeHeader("Cookie").apply {
+                signed?.cookieAt(url)?.takeIf(String::isNotEmpty)?.let { header("Cookie", it) }
+            }.build()
+            val response = chain.proceed(outgoing)
+            if (!HttpRedirect.isRedirect(response.code)) return response
+            url = response.use {
+                if (redirects == HttpRedirect.MAX_HOPS) throw IOException("DLsite media redirect limit")
+                HttpRedirect.resolve(url, it) ?: throw IOException("DLsite media redirect missing")
+            }
+        }
+        throw IOException("DLsite media redirect limit")
+    }
 }

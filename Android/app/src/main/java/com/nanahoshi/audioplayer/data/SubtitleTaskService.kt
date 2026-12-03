@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
+import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
@@ -29,6 +31,26 @@ import kotlinx.coroutines.launch
 internal const val SUBTITLE_START_FAILED = PersistedErrors.SUBTITLE_START_FAILED
 internal const val SUBTITLE_INTERRUPTED = PersistedErrors.SUBTITLE_INTERRUPTED
 private const val SUBTITLE_TIMEOUT = PersistedErrors.SUBTITLE_TIMEOUT
+
+internal suspend fun failInterruptedSubtitleWork(db: AppDatabase, taskProgress: TaskProgressCenter) {
+    val (interruptedQwen3, automatic, independent) = db.withTransaction {
+        val pendingWhisper = db.whisper().pendingWork()
+        val qwen3 = pendingWhisper.filter {
+            it.status == DownloadStatus.RUNNING && it.model == WHISPER_MODEL_QWEN3 && !isResumableQwen3Remote(it)
+        }
+        val auto = pendingWhisper.filter { it.translateStatus == TranslateMark.RUNNING }
+        val indep = db.translations().active()
+        db.whisper().failInterruptedModel(WHISPER_MODEL_QWEN3, SUBTITLE_INTERRUPTED)
+        db.whisper().failInterruptedTranslations(SUBTITLE_INTERRUPTED)
+        db.translations().failInterrupted(SUBTITLE_INTERRUPTED)
+        Triple(qwen3, auto, indep)
+    }
+    interruptedQwen3.forEach { taskProgress.interrupted(TaskKey(TaskKind.WHISPER, it.id), ProgressPart.TRANSCRIPTION) }
+    automatic.forEach { taskProgress.interrupted(TaskKey(TaskKind.WHISPER, it.id), ProgressPart.TRANSLATION) }
+    independent.filter { db.translations().get(it.id)?.status == DownloadStatus.FAILED }.forEach {
+        taskProgress.interrupted(TaskKey(TaskKind.TRANSLATION, it.id), ProgressPart.TRANSLATION)
+    }
+}
 
 internal class SubtitleTaskStopped(
     val persistedError: String,

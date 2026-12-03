@@ -136,6 +136,7 @@ import com.nanahoshi.audioplayer.bilibili.QrPoll
 import com.nanahoshi.audioplayer.bilibili.qrBitmap
 import com.nanahoshi.audioplayer.data.toHttps
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.DlsiteSearchSite
 import com.nanahoshi.audioplayer.asmr.AsmrCatalogItem
 import com.nanahoshi.audioplayer.asmr.AsmrNode
 import com.nanahoshi.audioplayer.asmr.AsmrWork
@@ -307,24 +308,77 @@ private fun WorkSearchScreen(
                     }
                 }
             }
+            val skipAsmr = shouldSkipAsmrSearch(viewModel.dlsiteSite, viewModel.language, viewModel.excludeAi)
+            val languageOptions = remember { listOf<OnlineLanguageFilter?>(null) + OnlineLanguageFilter.entries }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                DropdownFilterButton(
+                    options = DlsiteSearchSite.entries,
+                    selected = viewModel.dlsiteSite,
+                    optionLabel = { site ->
+                        stringResource(
+                            when (site) {
+                                DlsiteSearchSite.MANIAX -> R.string.online_site_maniax
+                                DlsiteSearchSite.GIRLS -> R.string.online_site_girls
+                            },
+                        )
+                    },
+                    onSelect = viewModel::changeDlsiteSite,
+                )
+                DropdownFilterButton(
+                    options = languageOptions,
+                    selected = viewModel.language,
+                    buttonLabel = viewModel.language?.let { stringResource(it.labelRes) }
+                        ?: stringResource(R.string.online_lang_label),
+                    optionLabel = { lang ->
+                        if (lang == null) stringResource(R.string.online_lang_all)
+                        else stringResource(lang.labelRes)
+                    },
+                    onSelect = viewModel::changeLanguage,
+                )
                 FilterChip(
                     selected = viewModel.subtitleOnly,
+                    enabled = !skipAsmr,
                     onClick = { viewModel.changeSubtitle(!viewModel.subtitleOnly) },
-                    label = { Text(stringResource(R.string.online_filter_subtitle)) },
+                    label = {
+                        Text(
+                            stringResource(R.string.online_filter_subtitle),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 FilterChip(
                     selected = viewModel.allAges,
                     onClick = { viewModel.changeAllAges(!viewModel.allAges) },
-                    label = { Text(stringResource(R.string.online_filter_all_ages)) },
+                    label = {
+                        Text(
+                            stringResource(R.string.online_filter_all_ages),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+                FilterChip(
+                    selected = viewModel.excludeAi,
+                    onClick = { viewModel.changeExcludeAi(!viewModel.excludeAi) },
+                    label = {
+                        Text(
+                            stringResource(R.string.online_filter_exclude_ai),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 SortMenu(
                     label = viewModel.sortLabel(),
-                    showPopular = viewModel.text.isBlank() && viewModel.pieces.isEmpty() && !viewModel.allAges,
+                    showPopular = viewModel.canUsePopular(),
                     selected = viewModel.sort,
                     onPopular = { viewModel.chooseSort(null) },
                     onSort = viewModel::chooseSort,
@@ -352,7 +406,7 @@ private fun WorkSearchScreen(
                 modifier = topInset.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
-                items(works, key = { it.sourceId }) { item ->
+                items(works, key = { dedupeKey(it.sourceId) }) { item ->
                     OnlineResultCard(item) {
                         if (item.sourceId.isNotBlank()) onOpenWork(item.sourceId)
                     }

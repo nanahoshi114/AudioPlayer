@@ -27,12 +27,15 @@ import com.nanahoshi.audioplayer.data.LibrarySort
 import com.nanahoshi.audioplayer.data.LocalAudio
 import com.nanahoshi.audioplayer.data.LocalRemoval
 import com.nanahoshi.audioplayer.data.LocalRemovalPlan
+import com.nanahoshi.audioplayer.data.SplitPreview
+import com.nanahoshi.audioplayer.data.SplitTaskState
 import com.nanahoshi.audioplayer.data.canonicalPath
 import com.nanahoshi.audioplayer.data.findFormatConflicts
 import com.nanahoshi.audioplayer.data.idsToDrop
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.WorkFill
 import com.nanahoshi.audioplayer.data.isSubtitleFile
+import com.nanahoshi.audioplayer.data.orderSplitTracks
 import com.nanahoshi.audioplayer.data.loadWorkSubtitleCatalog
 import com.nanahoshi.audioplayer.data.localRemoval
 import com.nanahoshi.audioplayer.data.resolveLibraryFileSource
@@ -42,10 +45,12 @@ import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver
 import com.nanahoshi.audioplayer.playback.SubtitleCandidateEntry
 import com.nanahoshi.audioplayer.playback.WorkSubtitleCandidate
 import com.nanahoshi.audioplayer.playback.nearestSubtitleWorkRoot
 import com.nanahoshi.audioplayer.playback.pickSubtitleName
+import com.nanahoshi.audioplayer.ui.components.ChapterSplitUiController
 import com.nanahoshi.audioplayer.ui.components.SelectionState
 import com.nanahoshi.audioplayer.ui.components.SubtitlePickerActions
 import com.nanahoshi.audioplayer.ui.components.subtitlePickerActions
@@ -58,11 +63,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -118,6 +125,47 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 subtitleTrackIds = graph.observeWorkSubtitleTrackIds(request.folderId, request.source),
             ).map { LoadedWorkFolder(request, it) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val chapterResolver = JaChapterResolver(graph.db, context = appContext)
+    private val splitCatalogUpdates = graph.db.invalidationTracker.createFlow(
+        "japaneseasmr_posts",
+        "japaneseasmr_media",
+        "japaneseasmr_download_entries",
+        "tracks",
+    )
+    val splittableTrackIds: StateFlow<Set<Long>> = combine(
+        workLocation.map { it?.request }.distinctUntilChanged(),
+        splitCatalogUpdates,
+    ) { request, _ -> request }
+        .mapLatest { request ->
+            if (request == null) return@mapLatest emptySet()
+            if (request.source != null && request.source != TrackSource.JAPANESE_ASMR) return@mapLatest emptySet()
+            val candidates = graph.library.tracksIn(request.folderId).filter { track ->
+                track.id > 0L &&
+                    track.source == TrackSource.JAPANESE_ASMR &&
+                    track.remoteUrl?.startsWith("japaneseasmr://file?") == true &&
+                    LocalAudio.hasStoredCopy(appContext, track.localUri)
+            }
+            if (candidates.isEmpty()) return@mapLatest emptySet()
+            candidates.mapNotNullTo(mutableSetOf()) { track ->
+                track.id.takeIf { chapterResolver.resolve(track).size >= 2 }
+            }
+        }
+        .flowOn(Dispatchers.IO)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    private val splitController = ChapterSplitUiController(graph, viewModelScope)
+    val splitPreview: StateFlow<SplitPreview?> = splitController.preview
+    val splitTaskState: StateFlow<SplitTaskState?> = splitController.taskState
+
+    fun requestSplit(track: TrackEntity) = splitController.request(track)
+
+    fun confirmSplit() = splitController.confirm()
+
+    fun dismissSplitPreview() = splitController.dismissPreview()
+
+    fun cancelSplit(taskId: String) = splitController.cancel(taskId)
     private val listingSort = combine(sort, workRootId) { global, root ->
         effectiveLibrarySort(global, root)
     }
@@ -537,7 +585,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadTrack(track: TrackEntity) = launch {
-        val count = downloadTracks(listOf(track)) ?: return@launch
+        val count = downloadTracks(listOf(track), skipSplits = false) ?: return@launch
         if (count == 0) graph.show(R.string.library_already_local_or_downloading)
         else graph.show(R.string.library_added_download_count, count)
     }
@@ -550,23 +598,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         else graph.show(R.string.library_added_download_count, count)
     }
 
-    private suspend fun downloadTracks(tracks: List<TrackEntity>): Int? {
+    private suspend fun downloadTracks(tracks: List<TrackEntity>, skipSplits: Boolean = true): Int? {
         val dlsite = tracks.filter { it.source == TrackSource.DLSITE && !LocalAudio.hasStoredCopy(appContext, it.localUri) }
-        if (dlsite.isEmpty()) return graph.downloads.enqueue(tracks)
-        val works = linkedMapOf<String, String>()
+        if (dlsite.isEmpty()) return graph.downloads.enqueue(tracks, skipSplits = skipSplits)
+        val works = linkedSetOf<String>()
         for (track in dlsite) {
             val workno = graph.downloads.requestWorkno(track) ?: throw UserFacingException(TextRef.Res(R.string.library_missing_work_id))
-            works.putIfAbsent(workno, workno)
+            works.add(workno)
         }
         val mode = graph.dlsiteDownloadRequests.choose(
-            works.values.toList(),
+            works.toList(),
             allowPartial = dlsite.all { !it.fileHash.isNullOrBlank() },
         ) ?: return null
-        if (mode == DlsiteDownloadMode.PARTIAL) return graph.downloads.enqueue(tracks)
-        return graph.downloads.prepare {
-            val count = works.count { (workno, title) -> graph.downloads.enqueueDlsiteArchive(workno, title).added }
-            count + graph.downloads.enqueue(tracks.filter { it.source != TrackSource.DLSITE })
-        }
+        if (mode == DlsiteDownloadMode.PARTIAL) return graph.downloads.enqueue(tracks, skipSplits = skipSplits)
+        return graph.downloads.enqueueWithDlsiteArchives(works, tracks)
     }
 
     internal data class AudioSelection(val tracks: Set<Long>, val folders: Set<Long>, val source: TrackSource?)
@@ -797,9 +842,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
             // 作品文件夹里同一路径会有 DLsite 和 asmr.one 两首，队列只放当前显示的那一套。
             val source = workFileSource.value
-            val tracks = graph.library.tracksIn(folderId)
+            val splitEntries = withContext(Dispatchers.IO) {
+                graph.db.jaChapterSplits().entriesInFolder(folderId)
+            }
+            val rawTracks = graph.library.tracksIn(folderId)
                 .filter { source == null || it.source == source }
                 .sortedForLibrary(effectiveLibrarySort(graph.librarySort.sort.value, workRootId.value))
+            val tracks = orderSplitTracks(rawTracks, splitEntries)
             val index = tracks.indexOfFirst { it.id == track.id }
             if (index < 0) {
                 // 搜索结果里点到不在当前文件夹或不在当前来源的曲目时，只播放这一首。

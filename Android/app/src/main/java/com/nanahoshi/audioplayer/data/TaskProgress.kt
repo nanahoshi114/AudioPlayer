@@ -238,6 +238,14 @@ class TaskProgressTracker(
         e.done = done.coerceAtLeast(0); e.total = total?.takeIf { it > 0 }; e.unit = unit; e.detail = detail
         e.lastDone = e.done; e.lastTotal = e.total; e.lastUnit = e.unit
     }
+    @Synchronized internal fun clearUnits(key: TaskKey, token: Long, detail: TextRef? = null) {
+        val e = entry(key, token)?.takeIf { it.active } ?: return
+        e.done = null; e.total = null; e.unit = null
+        if (e.lastUnit == ProgressUnit.ITEMS) {
+            e.lastDone = null; e.lastTotal = null; e.lastUnit = null
+        }
+        e.detail = detail
+    }
     @Synchronized internal fun metadata(key: TaskKey, token: Long, model: String?, platform: String?) {
         val e = entry(key, token)?.takeIf { it.active } ?: return
         e.model = model; e.platform = platform
@@ -331,6 +339,7 @@ class TaskReporter internal constructor(private val tracker: TaskProgressTracker
     fun snapshot() = tracker.currentPart(key, part)?.takeIf { it.attempt == token }
     fun phase(phase: ProgressPhase, force: Boolean = false) = TransferProgress(tracker, key, token, tracker.phase(key, token, phase, force))
     fun units(done: Long, total: Long?, unit: ProgressUnit = ProgressUnit.ITEMS, detail: TextRef? = null) = tracker.units(key, token, done, total, unit, detail)
+    fun clearUnits(detail: TextRef? = null) = tracker.clearUnits(key, token, detail)
     fun batch(index: Int, total: Int) = tracker.batch(key, token, index, total)
     fun retry() = tracker.annotate(key, token, retry = true)
     fun volume(index: Int) = tracker.annotate(key, token, volume = index)

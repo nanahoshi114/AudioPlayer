@@ -30,7 +30,47 @@ internal val DB_MIGRATIONS: Array<Migration>
         MIGRATION_21_22,
         MIGRATION_22_23,
         MIGRATION_23_24,
+        MIGRATION_24_25,
     )
+
+internal val MIGRATION_24_25 = object : Migration(24, 25) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE japaneseasmr_posts ADD COLUMN chapterState TEXT")
+        connection.execSQL("ALTER TABLE japaneseasmr_posts ADD COLUMN chapters TEXT")
+        connection.execSQL("ALTER TABLE japaneseasmr_posts ADD COLUMN chapterMediaKey TEXT")
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS japaneseasmr_chapter_splits (
+                rj TEXT NOT NULL,
+                sourceKey TEXT NOT NULL,
+                contentVersion TEXT NOT NULL,
+                postId TEXT NOT NULL,
+                sourcePath TEXT NOT NULL,
+                sourceSha256 TEXT NOT NULL,
+                webStartMs INTEGER NOT NULL,
+                webEndMs INTEGER NOT NULL,
+                actualStartUs INTEGER NOT NULL,
+                actualEndUs INTEGER NOT NULL,
+                chapterIndex INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                fileName TEXT NOT NULL,
+                localPath TEXT,
+                durationMs INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                active INTEGER NOT NULL,
+                folderId INTEGER,
+                trackId INTEGER,
+                updatedAt INTEGER NOT NULL,
+                PRIMARY KEY(rj, sourceKey, contentVersion)
+            )
+            """.trimIndent(),
+        )
+        connection.execSQL("CREATE INDEX IF NOT EXISTS index_japaneseasmr_chapter_splits_trackId ON japaneseasmr_chapter_splits(trackId)")
+        connection.execSQL("CREATE INDEX IF NOT EXISTS index_japaneseasmr_chapter_splits_folderId ON japaneseasmr_chapter_splits(folderId)")
+        connection.execSQL("CREATE INDEX IF NOT EXISTS index_japaneseasmr_chapter_splits_localPath ON japaneseasmr_chapter_splits(localPath)")
+        connection.execSQL("CREATE INDEX IF NOT EXISTS index_japaneseasmr_chapter_splits_active ON japaneseasmr_chapter_splits(rj, sourceKey, active)")
+    }
+}
 
 internal val MIGRATION_23_24 = object : Migration(23, 24) {
     override fun migrate(connection: SQLiteConnection) {

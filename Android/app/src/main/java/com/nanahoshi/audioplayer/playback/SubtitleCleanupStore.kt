@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.playback
 
 import androidx.room.withTransaction
+import com.nanahoshi.audioplayer.data.isJaStoredFileIdentity
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TranslateMark
@@ -15,6 +16,7 @@ import java.io.File
 internal suspend fun SubtitleSource.deleteTranslationOverlayInternal(
     file: File,
     blockWhileActive: Boolean,
+    row: QueuedTrack? = null,
 ): SubtitleLanguageDeleteResult =
     withContext(Dispatchers.IO) {
         val expectedDir = File(context.filesDir, "subtitles").canonicalFile
@@ -24,23 +26,28 @@ internal suspend fun SubtitleSource.deleteTranslationOverlayInternal(
             return@withContext SubtitleLanguageDeleteResult.NOT_APPLICABLE
         }
         generatedWriteLock.withLock {
-            if (db.translations().hasPendingPublication(canonical.name)) {
+            val jobsByFilename = db.translations().all().filter { it.generatedFingerprint == null }
+                .groupBy(::translationOverlayName)
+            val sources = listOfNotNull(row) + jobsByFilename[canonical.name].orEmpty()
+                .map { translationOverlayRow(it) }
+            val fingerprint = canonical.overlaySourceFingerprint()
+            val siblings = if (fingerprint == null) emptyList() else
+                sources.flatMap { legacyJaWorkOverlaySiblings(canonical, fingerprint, it) }.distinct()
+            val filenames = (siblings + canonical).map { it.name }.toSet()
+            if (filenames.any { db.translations().hasPendingPublication(it) }) {
                 return@withLock SubtitleLanguageDeleteResult.BUSY
             }
-            if (blockWhileActive && db.translations().active().any {
-                    it.generatedFingerprint == null && translationOverlayName(it) == canonical.name
-                }
+            val matchingJobs = filenames.flatMap { jobsByFilename[it].orEmpty() }
+            if (blockWhileActive && matchingJobs.any { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING }
             ) {
                 return@withLock SubtitleLanguageDeleteResult.BUSY
             }
             if (!canonical.isFile) return@withLock SubtitleLanguageDeleteResult.NOT_APPLICABLE
             withContext(NonCancellable) {
+                if (!siblings.all { it.delete() }) return@withContext SubtitleLanguageDeleteResult.FAILED
                 if (!canonical.delete()) return@withContext SubtitleLanguageDeleteResult.FAILED
                 db.withTransaction {
-                    val candidates = db.translations().all().filter {
-                        it.generatedFingerprint == null && translationOverlayName(it) == canonical.name
-                    }
-                    candidates.forEach { db.translations().deleteInactive(it.id) }
+                    matchingJobs.forEach { db.translations().deleteInactive(it.id) }
                 }
                 invalidate()
                 SubtitleLanguageDeleteResult.DELETED
@@ -83,7 +90,8 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
             val identities = (listOf(input, row) + recoveredOverlayIdentities(row, scoped)).distinct()
             val removable = identities.filterNot { identity ->
                 val url = identity.jaAudioIdentity() ?: identity.remoteUrl
-                val usesUrl = identity.trackId == null || url?.startsWith("japaneseasmr://audio?") == true
+                val usesUrl = identity.trackId == null || url?.startsWith("japaneseasmr://audio?") == true ||
+                    url.isJaStoredFileIdentity()
                 usesUrl && hasOtherRemoteUrlExcluding(url, effectiveExcludedTrackIds)
             }
             val bili = removalBiliIdentity(row)

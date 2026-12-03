@@ -51,6 +51,59 @@ class ConcurrentTasksAndroidTest {
         assertEquals(DownloadStatus.DONE, db.whisper().get(running)?.status)
     }
 
+    @Test fun interruptedQwen3FailsAndOnlyQueuedWorkCanBeClaimed() = withDatabase { _, db ->
+        val dao = db.whisper()
+        val checkpoint = TaskProgressSummary().merge(
+            ProgressPart.TRANSCRIPTION,
+            TaskSegmentSummary(phase = ProgressPhase.WAITING_TRANSCRIPT),
+        ).encode()
+        val runningQwenId = dao.insert(whisper("running-qwen3").copy(
+            model = WHISPER_MODEL_QWEN3, progressSummary = checkpoint,
+        ))
+        val queuedQwen3Id = dao.insert(whisper("queued-qwen3").copy(
+            model = WHISPER_MODEL_QWEN3, status = DownloadStatus.QUEUED,
+        ))
+        val resumableQwen3Id = dao.insert(whisper("resumable-qwen3").copy(
+            model = WHISPER_MODEL_QWEN3,
+            localPath = null,
+            remoteJobId = encodeQwen3RemoteJob(Qwen3RemoteJob("job", "/jobs/job", "/jobs/job/result")),
+            remoteSubmittedAt = 1L,
+        ))
+        val cloudId = dao.insert(whisper("qwen-file"))
+        val senseVoiceId = dao.insert(whisper("sense-voice").copy(model = SENSE_VOICE_MODEL))
+        val parakeetId = dao.insert(whisper("parakeet").copy(model = PARAKEET_MODEL))
+
+        val center = TaskProgressCenter(db)
+        try {
+            failInterruptedSubtitleWork(db, center)
+
+            val interrupted = requireNotNull(dao.get(runningQwenId))
+            assertEquals(DownloadStatus.FAILED, interrupted.status)
+            assertEquals(SUBTITLE_INTERRUPTED, interrupted.error)
+            val summary = decodeProgressSummary(interrupted.progressSummary).parts.getValue(ProgressPart.TRANSCRIPTION)
+            assertEquals(ProgressResult.INTERRUPTED, summary.result)
+            assertEquals(ProgressPhase.WAITING_TRANSCRIPT, summary.failurePhase)
+            assertEquals(DownloadStatus.RUNNING, dao.get(resumableQwen3Id)?.status)
+
+            assertEquals(
+                mapOf(
+                    queuedQwen3Id to DownloadStatus.QUEUED,
+                    resumableQwen3Id to DownloadStatus.RUNNING,
+                    cloudId to DownloadStatus.RUNNING,
+                    senseVoiceId to DownloadStatus.RUNNING,
+                    parakeetId to DownloadStatus.RUNNING,
+                ),
+                dao.pendingWork().associate { it.id to it.status },
+            )
+            assertEquals(0, dao.startQueued(runningQwenId))
+            assertEquals(0, dao.startQueued(resumableQwen3Id))
+            assertEquals(1, dao.startQueued(queuedQwen3Id))
+            assertEquals(0, dao.startQueued(queuedQwen3Id))
+        } finally {
+            center.close()
+        }
+    }
+
     @Test fun queuedTranslationCanCancelAndServiceStopFailsAllPendingPhases() = withDatabase { _, db ->
         val cancelled = db.whisper().insert(whisper("cancelled"))
         val waiting = db.whisper().insert(whisper("waiting"))

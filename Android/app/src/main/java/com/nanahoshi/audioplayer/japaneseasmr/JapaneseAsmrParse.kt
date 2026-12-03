@@ -7,8 +7,10 @@ import com.nanahoshi.audioplayer.text.UserFacingError
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 
 internal fun com.nanahoshi.audioplayer.data.db.QueuedTrack.jaAudioIdentity(): String? = when {
+    remoteUrl?.startsWith("japaneseasmr://split?") == true -> remoteUrl
     remoteUrl?.startsWith("japaneseasmr://file?") == true -> remoteUrl
     source == com.nanahoshi.audioplayer.data.TrackSource.JAPANESE_ASMR && workno != null && fileKey != null ->
         jaIdentity(workno, fileKey)
@@ -26,6 +28,17 @@ data class JaPostRef(
     val coverUri: String?,
 )
 
+object JaChapterState {
+    const val READY = "READY"
+    const val EMPTY = "EMPTY"
+}
+
+data class JaWorkChapterSnapshot(
+    val state: String,
+    val chapters: List<JaChapter>,
+    val mediaKey: String?,
+)
+
 data class JaPage(val posts: List<JaPostRef>, val next: String?)
 data class JaArticle(
     val post: JaPostRef,
@@ -34,6 +47,7 @@ data class JaArticle(
     val complete: Boolean = false,
     val downloadLinks: List<String> = emptyList(),
     val duplicateKeys: Set<String> = emptySet(),
+    val workChapters: JaWorkChapterSnapshot? = null,
 )
 data class JaCandidate(val url: String, val mime: String?) {
     val kind get() = if (
@@ -45,7 +59,7 @@ data class JaMediaRef(
     val key: String,
     val title: String,
     val candidates: List<JaCandidate>,
-    val chapters: List<JaChapter>,
+    val chapters: List<JaChapter>?,
     val pathHash: String? = null,
     val hasTitle: Boolean = true,
     val hasDescription: Boolean = true,
@@ -70,6 +84,7 @@ internal enum class JaFailure(@param:StringRes val messageRes: Int) {
     MEDIA_GONE(R.string.ja_error_media_gone),
     REOPEN(R.string.ja_error_reopen),
     WORK_FILE_MISSING(R.string.ja_error_work_file_missing),
+    SPLIT_FILE_MISSING(R.string.ja_error_split_file_missing),
     UNSAFE(R.string.ja_error_unsafe_address),
 }
 
@@ -84,6 +99,18 @@ internal class JapaneseAsmrException(
 
 internal fun jaIdentity(postId: String, mediaKey: String): String =
     "japaneseasmr://audio?post=$postId&media=$mediaKey"
+
+internal fun jaSplitChapterIdentity(rj: String, sourceKey: String, contentVersion: String): String {
+    val query = okhttp3.HttpUrl.Builder()
+        .scheme("https")
+        .host("placeholder")
+        .addQueryParameter("rj", rj)
+        .addQueryParameter("source", sourceKey)
+        .addQueryParameter("version", contentVersion)
+        .build()
+        .encodedQuery
+    return "japaneseasmr://split?$query"
+}
 
 internal fun jaHash(value: String): String = com.nanahoshi.audioplayer.data.sha256Hex(value)
 
@@ -150,13 +177,18 @@ internal fun parseJaArticle(
         ?.split('、', ',', '／')?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
     val post = JaPostRef(postId, rj, heading.ifBlank { rj }, page.selectFirst("time[datetime]")?.attr("datetime"), url, image)
     val players = page.select(".cleanPlayer video, .cleanPlayer audio")
-    val chapters = if (players.size == 1) page.select("#plyr-chapter-playlist tr").mapNotNull { row ->
-        val title = row.selectFirst("td.chapter_list.chapter_title")?.text()?.takeIf(String::isNotBlank)
-            ?: return@mapNotNull null
-        val start = row.selectFirst("td.chapter_list.start_time a[data-value], td.chapter_list.chapter_title a[data-value]")
-            ?.attr("data-value")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: return@mapNotNull null
-        JaChapter((start * 1000).toLong(), title)
-    }.distinctBy { it.startMs }.sortedBy { it.startMs } else emptyList()
+    fun chapterTables(selector: String): List<List<JaChapter>> =
+        page.select(selector).map(::readJaChaptersFromTable).filter { it.isNotEmpty() }
+    val chapters = when {
+        players.size == 1 -> {
+            val tables = chapterTables("#plyr-chapter-playlist")
+                .ifEmpty { chapterTables("#basic-chapter-playlist") }
+            if (tables.isEmpty()) emptyList() else tables.singleOrNull()
+        }
+        allowLegacy && players.isEmpty() ->
+            chapterTables("#plyr-chapter-playlist, #basic-chapter-playlist").singleOrNull()
+        else -> emptyList()
+    }
     val signatures = players.map { player -> player.attr("title").normalized() to player.attr("descr").normalized() }
     val counts = signatures.groupingBy { it }.eachCount()
     val parsed = players.mapIndexedNotNull { index, player ->
@@ -174,7 +206,8 @@ internal fun parseJaArticle(
             "p:$pathHash"
         }
         val fallback = heading.takeIf { players.size == 1 && it.isNotBlank() && !rjPattern.matches(it) }
-        JaMediaRef(key, if (hasTitle) title else fallback ?: "音轨 ${index + 1}", candidates, chapters,
+        JaMediaRef(key, if (hasTitle) title else fallback ?: "音轨 ${index + 1}", candidates,
+            chapters,
             pathHash, hasTitle, description.isNotEmpty())
     }
     val media = parsed.distinctBy { it.key }
@@ -191,5 +224,23 @@ internal fun parseJaArticle(
     }.distinct()
     val complete = media.isNotEmpty() && players.size == parsed.size && parsed.size == media.size && !legacy
     val duplicates = parsed.groupingBy { it.key }.eachCount().filterValues { it > 1 }.keys
-    return JaArticle(post, actors, media, complete, downloadLinks, duplicates)
+    val workChapters = when {
+        chapters == null -> null
+        complete && players.size == 1 && chapters.isNotEmpty() ->
+            JaWorkChapterSnapshot(JaChapterState.READY, chapters, media.singleOrNull()?.key)
+        complete -> JaWorkChapterSnapshot(JaChapterState.EMPTY, emptyList(), null)
+        allowLegacy && players.isEmpty() && chapters.isNotEmpty() ->
+            JaWorkChapterSnapshot(JaChapterState.READY, chapters, null)
+        else -> null
+    }
+    return JaArticle(post, actors, media, complete, downloadLinks, duplicates, workChapters)
 }
+
+private fun readJaChaptersFromTable(table: Element): List<JaChapter> =
+    table.select("tr").mapNotNull { row ->
+        val title = row.selectFirst("td.chapter_list.chapter_title")?.text()?.takeIf(String::isNotBlank)
+            ?: return@mapNotNull null
+        val start = row.selectFirst("td.chapter_list.start_time a[data-value], td.chapter_list.chapter_title a[data-value]")
+            ?.attr("data-value")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: return@mapNotNull null
+        JaChapter((start * 1000).toLong(), title)
+    }.distinctBy { it.startMs }.sortedBy { it.startMs }

@@ -224,6 +224,19 @@ enum class OnlineSort(@param:StringRes val labelRes: Int, val order: String, val
     RANDOM(R.string.online_sort_random, "random", "desc"),
 }
 
+enum class OnlineLanguageFilter(
+    @param:StringRes val labelRes: Int,
+    val dlsiteOption: String,
+    val asmrLangToken: String?,
+) {
+    JPN(R.string.online_lang_jpn, "JPN", "JPN"),
+    CHI_HANS(R.string.online_lang_chi_hans, "CHI_HANS", "CHI_HANS"),
+    CHI_HANT(R.string.online_lang_chi_hant, "CHI_HANT", "CHI_HANT"),
+    ENG(R.string.online_lang_eng, "ENG", "ENG"),
+    KO_KR(R.string.online_lang_ko, "KO_KR", null),
+    NO_LANGUAGE(R.string.online_lang_none, "NM", null),
+}
+
 internal fun dlsiteOrder(sort: OnlineSort): String = when (sort) {
     OnlineSort.SALES -> "dl_d"
     OnlineSort.RELEASE_DESC -> "release_d"

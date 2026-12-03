@@ -46,6 +46,17 @@
     <string name="online_piece_tag">标签</string>
     <string name="online_piece_va">声优</string>
     <string name="online_piece_circle">社团</string>
+    <string name="online_site_maniax">同人</string>
+    <string name="online_site_girls">女性向</string>
+    <string name="online_lang_label">语言</string>
+    <string name="online_lang_all">全部语言</string>
+    <string name="online_lang_jpn">日语</string>
+    <string name="online_lang_chi_hans">简体中文</string>
+    <string name="online_lang_chi_hant">繁体中文</string>
+    <string name="online_lang_eng">英语</string>
+    <string name="online_lang_ko">韩语</string>
+    <string name="online_lang_none">语言不问</string>
+    <string name="online_filter_exclude_ai">排除 AI</string>
 
     <!-- 在线搜索界面 -->
     <string name="online_connection_failed">暂时无法连接</string>
@@ -148,6 +159,7 @@
     <string name="mine_view_purchases">查看已购买作品</string>
     <string name="mine_relogin">重新登录</string>
     <string name="dlsite_web_load_failed">页面加载失败，请检查网络后重试</string>
+    <string name="dlsite_web_http_error">网页加载失败（HTTP %1$d），请刷新或稍后重试</string>
     <string name="dlsite_web_login_title">登录 DLsite</string>
     <string name="dlsite_web_refresh">刷新网页</string>
     <string name="dlsite_web_not_read">还没有读取到登录信息，请先在页面里完成登录</string>
@@ -164,5 +176,33 @@
     <string name="online_add_before_download">加入音频库后可下载</string>
     <string name="online_download_task_added_count">已加入 %1$d 个下载任务</string>
     <string name="online_purchases_login">还没有登录 DLsite。请到「我的」登录，购买过的作品会显示在这里。</string>
+    <string name="online_purchases_full_sync">全量重新同步</string>
+    <string name="online_purchases_search_hint">搜索标题、RJ 号、社团或声优</string>
+    <string name="online_purchases_audio_only">仅音声</string>
+    <string name="online_purchases_sort_sales_desc">购买时间（新→旧）</string>
+    <string name="online_purchases_sort_release_desc">发售日（新→旧）</string>
+    <string name="online_purchases_sort_upgrade_desc">更新时间（新→旧）</string>
+    <string name="online_purchases_sort_title_asc">标题（A→Z）</string>
+    <string name="online_purchases_empty_audio_title">没有音声类型的已购作品</string>
+    <string name="online_purchases_empty_audio_message">当前账号的已购记录里没有音声作品，可切换显示全部类型。</string>
+    <string name="online_purchases_show_all">显示全部作品</string>
+    <string name="online_purchases_empty_search_title">没有匹配的已购作品</string>
+    <string name="online_purchases_empty_search_message">试试其他关键词，或清空搜索条件。</string>
+    <string name="online_purchases_clear_search">清空搜索</string>
+    <string name="work_announce">预告</string>
+    <string name="online_intro_title">作品简介</string>
+    <string name="online_intro_expand">展开完整简介</string>
+    <string name="online_intro_collapse">收起简介</string>
+    <string name="online_language_editions">语言版本</string>
+    <string name="online_translator_editions">在售翻译版本</string>
+    <string name="online_edition_in_asmr">站内</string>
+    <string name="online_select_translator_title">请选择翻译版本</string>
+    <string name="online_select_translator_message">该语言版本为译者聚合页，请先在上方选择具体译者查看文件。</string>
+    <string name="online_no_on_sale_translator_title">暂无在售翻译版本</string>
+    <string name="online_no_on_sale_translator_message">未能读取到当前语言下可查看的在售译者版本。</string>
+    <string name="a11y_more_actions">更多操作</string>
+    <string name="a11y_current_edition">当前版本：%1$s</string>
+    <string name="a11y_switch_language_edition">切换到 %1$s</string>
+    <string name="a11y_switch_translator_edition">切换到译者版本：%1$s</string>
     <string name="mine_login_before_favorites">登录后查看收藏夹</string>
 </resources>

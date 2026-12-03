@@ -10,6 +10,8 @@
     <string name="player_duration_unknown" translatable="false">--:--</string>
     <string name="player_ja_playback_failed">音频播放失败，请检查网络后重试。如果仍无法播放，可到作品页点击「刷新JA篇目」。</string>
     <string name="player_chapters">章节</string>
+    <string name="player_chapter_time_with_duration">%1$s · %2$s</string>
+    <string name="player_split_chapters">按章节切分</string>
     <string name="player_edit_title">标题与作者</string>
     <string name="player_delete_subtitle_confirm">删除这首的字幕？可以之后重新生成。</string>
     <string name="player_clear_queue_confirm">清空当前播放队列？</string>

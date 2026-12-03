@@ -89,7 +89,7 @@ Accept: application/json
 
 ### 镜像和错误
 
-四个基址按顺序试。连接失败、超时或其他非成功状态会换下一个；`400` 和 `404` 不换，直接停下。`workInfo` 的 `404` 显示「未找到该作品」，`400` 显示「RJ 号不正确」。请求带下面那组浏览器标识、`Referer: https://asmr.one/`、`Origin: https://asmr.one`，并接受 JSON。客户端只用 HTTP/1.1，跟随重定向。
+四个基址按顺序试。`AsmrClient` 将目录 API 客户端（`apiClient`：连接 6 秒、读取 8 秒、单次调用 8 秒，整次 `call()` 跨镜像总截止约 20 秒）与大文件/文本预览客户端（`httpClient()`：连接 20 秒、读取 60 秒）分离；并且 JSON 解析与结构校验在镜像故障转移循环内部执行。连接失败、超时、非成功状态或返回 `200` 但正文不是合法 JSON（如 HTML 验证页或损坏文本）会继续换下一个镜像；`400` 和 `404` 不换，直接停下。`workInfo` 的 `404` 显示「未找到该作品」，`400` 显示「RJ 号不正确」。`lookupCatalog` 仅在确认 `404` / 无效 RJ 时返回 `Missing`，网络异常、超时或全部镜像返回非 JSON 时返回 `Unknown`。请求带下面那组浏览器标识、`Referer: https://asmr.one/`、`Origin: https://asmr.one`，并接受 JSON。客户端只用 HTTP/1.1，跟随重定向。
 
 ### 搜索和热门
 
@@ -101,14 +101,15 @@ Accept: application/json
 - 声优：`$va:名字$`
 - 社团：`$circle:社团名$`
 - 全年龄：`$age:general$`
+- 语言：`$lang:JPN$`、`$lang:CHI_HANS$`、`$lang:CHI_HANT$`、`$lang:ENG$`
 
 多个片段用空格分开。标签编号来自 App 里的固定列表，`$tag:` 里写的是标签名，不是编号。排序用表里的 `order` 和 `sort`；App 提供发售日、最新收录、发售日-正序、销量、价格-正序、价格、评分、评价数、RJ号、RJ号-正序和随机。
 
-搜索时 App 同时查 DLsite，再按作品编号合并卡片；热门只查 asmr.one。这部分见 [dlsite-api.md](dlsite-api.md)。新查询、重复提交、筛选或排序变化时重置到第一页和列表顶部；追加分页保持位置，并用查询版本阻止旧响应覆盖当前结果。
+仅当站点为 `maniax`、无搜索词与筛选片段、未开启「全年龄」与「排除 AI」、未选语言且排序为默认时，使用热门列表（只查 asmr.one）。当站点切为 `girls`、开启「排除 AI」或选择仅 DLsite 支持的语言（`KO_KR`、`NM`）时，跳过 asmr.one 搜索与 `lookupCatalog` 补查，并禁用「有字幕」筛选芯片（保留原勾选状态，切回双源时自动恢复）。其余情况 App 同时查 DLsite，再按作品编号合并卡片；这部分见 [dlsite-api.md](dlsite-api.md)。新查询、重复提交、筛选或排序变化时重置到第一页和列表顶部；追加分页保持位置，并用查询版本阻止旧响应覆盖当前结果。
 
 ### 作品和音轨
 
-输入可以是 `RJ`、`VJ` 加数字，也可以只有数字；只有数字时 App 补成 `RJ` 开头并转大写。先请求 `GET /api/workInfo/{编号}`，再拿返回的整数 `id` 请求 `GET /api/tracks/{id}?v=2`。
+输入可以是 `RJ`、`VJ` 加数字，也可以只有数字；只有数字时 App 补成 `RJ` 开头并转大写。先请求 `GET /api/workInfo/{编号}`，读取基础资料及 `other_language_editions_in_db`（按 `source_id` 优先、`workno` 兼容读取编号，并对本地化 `lang` 字符串规范化为标准语言代码）、`original_workno`、`translation_info.lang`，再拿返回的整数 `id` 请求 `GET /api/tracks/{id}?v=2`。详情页会将 `other_language_editions_in_db` 与 DLsite 已上架语言按规范化语言与父子关系合并去重，忽略未在库中确认的 `language_editions` 占位号。
 
 App 把音轨树摊平。`type` 是 `audio`，或扩展名是 `mp3`、`flac`、`wav`、`m4a`、`ogg`、`aac` 的节点当作音频；文件夹本身不播。播放或下载用 `mediaStreamUrl`，为空再用 `mediaDownloadUrl`。文件身份用 `hash`；`hash` 为空时用所在路径。保存进库时，来源记为 ASMR，文件键前面加 `asmr:`，避免和 DLsite 的同名文件撞在一起。
 
@@ -118,11 +119,12 @@ App 把音轨树摊平。`type` 是 `audio`，或扩展名是 `mp3`、`flac`、`
 
 ### 查询作品是否收录
 
-DLsite 搜索结果合并到 asmr.one 时，App 会再查一次 `workInfo`：
+DLsite 搜索结果合并到 asmr.one 时，仅当本页 asmr.one 搜索未失败时，App 才会对本页新增且尚未解析的 DLsite 条目补查 `workInfo`（不重复扫描前几页已合并条目）：
 
 - 查到：用 asmr.one 的声优、标签和发售信息。
 - `404` 或 `400`：标成「asmr.one未收录」。
 - 连不上或别的错误：不当成「未收录」，只保留 DLsite 的资料。
+- asmr.one 搜索本身失败时：完全跳过补查，避免把暂时不可达的镜像误标或放大超时等待。
 
 ## 1. 搜索作品
 
@@ -264,7 +266,7 @@ GET /api/workInfo/{id 或 source_id}
 | `work_attributes` | 字符串 | 一串用逗号分开的标记，原样保留即可 |
 | `language_editions` | 数组 | 其它语言版本 |
 | `original_workno` | 字符串或空 | 原作品编号 |
-| `other_language_editions_in_db` | 数组 | 库里的其它语言版 |
+| `other_language_editions_in_db` | 数组 | 库里的其它语言版；实测项内含 `id`、`lang`（如 `日本語`/`简体中文`/`繁體中文`）、`title`、`source_id`（如 `RJ01683351`）、`is_original`、`source_type` |
 | `translation_info` | 对象 | 是否翻译版、父作品编号等。字段名见插件类型和实测：`lang`、`is_child`、`is_parent`、`is_original`、`is_volunteer`、`child_worknos`、`parent_workno`、`original_workno`、`is_translation_agree`、`translation_bonus_langs`、`is_translation_bonus_child` |
 | `userRating` | 空或数字 | 只在搜索结果里见到，未登录时是空 |
 | `playlistStatus` | 对象 | 只在搜索结果里见到 |

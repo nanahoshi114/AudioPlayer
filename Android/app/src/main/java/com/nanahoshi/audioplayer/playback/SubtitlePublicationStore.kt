@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.playback
 
 import androidx.room.withTransaction
+import com.nanahoshi.audioplayer.data.JA_FILE_PREFIX
 import com.nanahoshi.audioplayer.data.db.SubtitlePublicationMeta
 import com.nanahoshi.audioplayer.data.encode
 import com.nanahoshi.audioplayer.text.PersistedErrors
@@ -45,6 +46,14 @@ internal suspend fun SubtitleSource.finishPublication(
         return false
     }
     return try {
+        val job = meta.translationJobId?.takeIf { target.name.startsWith("extra-") }?.let { db.translations().get(it) }
+        if (job != null) {
+            val row = translationOverlayRow(job)
+            if (row.remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
+                val fingerprint = target.overlaySourceFingerprint()
+                if (fingerprint != null && !removeLegacyJaWorkOverlaySiblings(target, row, fingerprint)) return false
+            }
+        }
         db.withTransaction {
             meta.translationJobId?.let { db.translations().finishIfActive(it) }
             meta.whisperJobId?.let { db.whisper().markTranslated(it, meta.translatedAt) }

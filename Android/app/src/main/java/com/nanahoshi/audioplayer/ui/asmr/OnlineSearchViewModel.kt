@@ -102,6 +102,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -190,6 +191,10 @@ import com.nanahoshi.audioplayer.ui.library.WorkFolderRequest
 import com.nanahoshi.audioplayer.ui.library.observeFolderListing
 import com.nanahoshi.audioplayer.ui.library.observeWorkPath
 import com.nanahoshi.audioplayer.ui.library.observeWorkSubtitleTrackIds
+import com.nanahoshi.audioplayer.asmr.AsmrPage
+import com.nanahoshi.audioplayer.dlsite.DlsiteHit
+import com.nanahoshi.audioplayer.dlsite.DlsitePage
+import com.nanahoshi.audioplayer.dlsite.DlsiteSearchSite
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -197,6 +202,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -220,6 +228,12 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var allAges by mutableStateOf(false)
         private set
+    var dlsiteSite by mutableStateOf(DlsiteSearchSite.MANIAX)
+        private set
+    var language by mutableStateOf<OnlineLanguageFilter?>(null)
+        private set
+    var excludeAi by mutableStateOf(false)
+        private set
     var sort by mutableStateOf<OnlineSort?>(null)
         private set
     var works by mutableStateOf<List<OnlineHit>>(emptyList())
@@ -228,7 +242,7 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var searchRevision by mutableStateOf(0L)
+    var searchRevision by mutableLongStateOf(0L)
         private set
     private val asmrPaging = SourcePaging()
     private val dlsitePaging = SourcePaging()
@@ -238,7 +252,15 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
         reload()
     }
 
-    fun usePopular(): Boolean = text.isBlank() && pieces.isEmpty() && !allAges && sort == null
+    fun canUsePopular(): Boolean =
+        text.isBlank() &&
+            pieces.isEmpty() &&
+            !allAges &&
+            dlsiteSite == DlsiteSearchSite.MANIAX &&
+            language == null &&
+            !excludeAi
+
+    fun usePopular(): Boolean = canUsePopular() && sort == null
 
     fun sortLabel(): String = getApplication<Application>().getString(
         when {
@@ -275,6 +297,23 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
         reload()
     }
 
+    fun changeDlsiteSite(value: DlsiteSearchSite) {
+        if (dlsiteSite == value) return
+        dlsiteSite = value
+        reload()
+    }
+
+    fun changeLanguage(value: OnlineLanguageFilter?) {
+        if (language == value) return
+        language = value
+        reload()
+    }
+
+    fun changeExcludeAi(value: Boolean) {
+        excludeAi = value
+        reload()
+    }
+
     fun chooseSort(value: OnlineSort?) {
         sort = value
         reload()
@@ -283,10 +322,15 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
     fun reload() = load(reset = true)
 
     val hasMore: Boolean
-        get() = if (usePopular() || shouldSkipDlsiteSearch(text, pieces)) {
-            asmrPaging.hasMore
-        } else {
-            asmrPaging.hasMore || dlsitePaging.hasMore
+        get() {
+            val skipAsmr = shouldSkipAsmrSearch(dlsiteSite, language, excludeAi)
+            val skipDlsite = usePopular() || resolveDlsiteSearchPlan(text, pieces, skipAsmr).skip
+            return when {
+                skipAsmr && skipDlsite -> false
+                skipAsmr -> dlsitePaging.hasMore
+                skipDlsite -> asmrPaging.hasMore
+                else -> asmrPaging.hasMore || dlsitePaging.hasMore
+            }
         }
 
     fun loadMore() {
@@ -301,6 +345,7 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
             if (text.isNotBlank()) add(text.trim())
             pieces.forEach { add(it.token()) }
             if (allAges) add("\$age:general\$")
+            language?.asmrLangToken?.let { add("\$lang:$it\$") }
         }
         return parts.joinToString(" ").ifBlank { " " }
     }
@@ -312,6 +357,7 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
             works = emptyList()
         }
         val revision = searchRevision
+        val baseline = if (reset) emptyList() else works.toList()
         val next = viewModelScope.launch {
             loading = true
             if (reset) {
@@ -319,79 +365,58 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
                 asmrPaging.reset()
                 dlsitePaging.reset()
             }
-            val asmrNext = asmrPaging.next()
-            val dlsiteNext = dlsitePaging.next()
             val popular = usePopular()
-            val skipDlsite = popular || shouldSkipDlsiteSearch(text, pieces)
+            val skipAsmr = !popular && shouldSkipAsmrSearch(dlsiteSite, language, excludeAi)
+            val dlsitePlan = resolveDlsiteSearchPlan(text, pieces, skipAsmr)
+            val skipDlsite = popular || dlsitePlan.skip
+            val chosen = sort ?: OnlineSort.SALES
+            val currentKeyword = keyword()
+            val currentText = dlsitePlan.keyword
+            val currentCreator = creatorKeyword()
+            val currentGenres = pieces.mapNotNull { if (it.kind == PieceKind.TAG) it.genreId else null }
+            val currentSubtitleOnly = subtitleOnly
+            val currentAllAges = allAges
+            val currentDlsiteSite = dlsiteSite
+            val currentOptions = listOfNotNull(language?.dlsiteOption)
+            val currentExcludeOptions = if (excludeAi) listOf("AIG", "AIP") else emptyList()
             try {
-                val (asmrResult, dlsiteResult) = coroutineScope {
-                    val asmrCall = async {
-                        if (!asmrPaging.hasMore && !reset) {
-                            null
+                val outcome = runSearchPage(
+                    baseline = baseline,
+                    asmrPaging = asmrPaging,
+                    dlsitePaging = dlsitePaging,
+                    reset = reset,
+                    skipDlsite = skipDlsite,
+                    skipAsmr = skipAsmr,
+                    fetchAsmr = { page ->
+                        if (popular) {
+                            graph.asmr.popular(page, currentSubtitleOnly)
                         } else {
-                            catchPage {
-                                if (popular) {
-                                    graph.asmr.popular(asmrNext, subtitleOnly)
-                                } else {
-                                    val chosen = sort ?: OnlineSort.SALES
-                                    graph.asmr.search(keyword(), chosen.order, chosen.direction, asmrNext, subtitleOnly)
-                                }
-                            }
+                            graph.asmr.search(currentKeyword, chosen.order, chosen.direction, page, currentSubtitleOnly)
                         }
-                    }
-                    val dlsiteCall = async {
-                        if (skipDlsite || (!dlsitePaging.hasMore && !reset)) {
-                            null
-                        } else {
-                            val chosen = sort ?: OnlineSort.SALES
-                            catchPage {
-                                graph.dlsite.search(
-                                    keyword = text.trim(),
-                                    creator = creatorKeyword(),
-                                    genreIds = pieces.mapNotNull { if (it.kind == PieceKind.TAG) it.genreId else null },
-                                    allAges = allAges,
-                                    order = dlsiteOrder(chosen),
-                                    page = dlsiteNext,
-                                )
-                            }
-                        }
-                    }
-                    asmrCall.await() to dlsiteCall.await()
-                }
+                    },
+                    fetchDlsite = { page ->
+                        graph.dlsite.search(
+                            keyword = currentText,
+                            creator = currentCreator,
+                            genreIds = currentGenres,
+                            allAges = currentAllAges,
+                            order = dlsiteOrder(chosen),
+                            page = page,
+                            site = currentDlsiteSite,
+                            options = currentOptions,
+                            excludeOptions = currentExcludeOptions,
+                        )
+                    },
+                    lookupCatalog = graph.asmr::lookupCatalog,
+                    onProvisional = { provisional ->
+                        if (revision == searchRevision) works = provisional
+                    },
+                )
                 if (revision != searchRevision) return@launch
-                val asmrPage = asmrResult?.getOrNull()
-                val dlsitePage = dlsiteResult?.getOrNull()
-                val merged = linkedMapOf<String, OnlineHit>()
-                if (!reset) works.forEach { merged[dedupeKey(it.sourceId)] = it }
-                asmrPage?.works?.forEach { item ->
-                    if (item.isStub()) return@forEach
-                    val key = dedupeKey(item.sourceId)
-                    val existing = merged[key]
-                    if (existing == null || !existing.fromAsmr) {
-                        merged[key] = item.toHit()
-                    }
-                }
-                dlsitePage?.works?.forEach { item ->
-                    val key = dedupeKey(item.workno)
-                    val existing = merged[key]
-                    if (existing == null || !existing.fromAsmr) {
-                        merged[key] = item.toHit()
-                    }
-                }
-                val listed = markListed(merged.values.toList())
-                if (revision != searchRevision) return@launch
-                works = listed
-                // 页码只在整页合并提交后前进：抓取或合并任一阶段失败都保留页码和 hasMore，
-                // 重试仍读这一页，不会永久跳过。
-                if (asmrPage != null) {
-                    asmrPaging.succeed(asmrNext, pageHasMore(asmrPage.works.size, asmrPage.page, asmrPage.total))
-                }
-                if (dlsitePage != null) {
-                    dlsitePaging.succeed(dlsiteNext, pageHasMore(dlsitePage.fetched, dlsiteNext, dlsitePage.total))
-                }
+                works = outcome.works
                 error = listOfNotNull(
-                    asmrResult?.exceptionOrNull()?.let { sourceError(getApplication(), "asmr.one", it) },
-                    dlsiteResult?.exceptionOrNull()?.let { sourceError(getApplication(), "DLsite", it) },
+                    outcome.asmrResult?.exceptionOrNull()?.let { sourceError(getApplication(), "asmr.one", it) },
+                    outcome.dlsiteResult?.exceptionOrNull()?.let { sourceError(getApplication(), "DLsite", it) },
                 ).takeIf { it.isNotEmpty() }?.joinToString("\n")
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -404,26 +429,149 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
         job = next
     }
 
-    private suspend fun markListed(hits: List<OnlineHit>): List<OnlineHit> {
-        if (hits.all { it.fromAsmr }) return hits
-        val checked = coroutineScope {
-            hits.map { hit ->
-                async {
-                    if (hit.fromAsmr) return@async hit
-                    when (val lookup = graph.asmr.lookupCatalog(hit.sourceId)) {
-                        is CatalogLookup.Found -> if (lookup.item.isStub()) hit else lookup.item.toHit().copy(fromAsmr = hit.fromAsmr)
-                        CatalogLookup.Missing -> hit.copy(asmrMissing = true)
-                        CatalogLookup.Unknown -> hit
-                    }
-                }
-            }.awaitAll()
-        }
-        val seen = linkedSetOf<String>()
-        return checked.filter { seen.add(dedupeKey(it.sourceId)) }
-    }
-
     private fun creatorKeyword(): String = pieces
         .filter { it.kind == PieceKind.VA || it.kind == PieceKind.CIRCLE }
         .joinToString(" ") { it.name }
 
+}
+
+internal data class SearchPageOutcome(
+    val works: List<OnlineHit>,
+    val asmrResult: Result<AsmrPage>?,
+    val dlsiteResult: Result<DlsitePage>?,
+)
+
+internal fun mergeSearchHits(
+    baseline: List<OnlineHit>,
+    asmrHits: List<AsmrCatalogItem>,
+    dlsiteHits: List<DlsiteHit>,
+): List<OnlineHit> {
+    val merged = linkedMapOf<String, OnlineHit>()
+    baseline.forEach { merged[dedupeKey(it.sourceId)] = it }
+    asmrHits.forEach { item ->
+        if (item.isStub()) return@forEach
+        val key = dedupeKey(item.sourceId)
+        val existing = merged[key]
+        if (existing == null || !existing.fromAsmr) {
+            merged[key] = item.toHit()
+        }
+    }
+    dlsiteHits.forEach { item ->
+        val key = dedupeKey(item.workno)
+        val existing = merged[key]
+        if (existing == null || !existing.fromAsmr) {
+            merged[key] = item.toHit()
+        }
+    }
+    return merged.values.toList()
+}
+
+internal suspend fun markNewlyListed(
+    hits: List<OnlineHit>,
+    baselineKeys: Set<String>,
+    asmrFailed: Boolean,
+    lookupCatalog: suspend (String) -> CatalogLookup,
+): List<OnlineHit> {
+    if (asmrFailed) return hits
+    val needsLookup = hits.any { !it.fromAsmr && !it.asmrMissing && dedupeKey(it.sourceId) !in baselineKeys }
+    if (!needsLookup) return hits
+    val checked = coroutineScope {
+        hits.map { hit ->
+            async {
+                if (hit.fromAsmr || hit.asmrMissing || dedupeKey(hit.sourceId) in baselineKeys) {
+                    return@async hit
+                }
+                when (val lookup = lookupCatalog(hit.sourceId)) {
+                    is CatalogLookup.Found -> if (lookup.item.isStub()) hit else lookup.item.toHit().copy(fromAsmr = hit.fromAsmr)
+                    CatalogLookup.Missing -> hit.copy(asmrMissing = true)
+                    CatalogLookup.Unknown -> hit
+                }
+            }
+        }.awaitAll()
+    }
+    val seen = linkedSetOf<String>()
+    return checked.filter { seen.add(dedupeKey(it.sourceId)) }
+}
+
+internal suspend fun runSearchPage(
+    baseline: List<OnlineHit>,
+    asmrPaging: SourcePaging,
+    dlsitePaging: SourcePaging,
+    reset: Boolean,
+    skipDlsite: Boolean,
+    skipAsmr: Boolean = false,
+    fetchAsmr: suspend (Int) -> AsmrPage,
+    fetchDlsite: suspend (Int) -> DlsitePage,
+    lookupCatalog: suspend (String) -> CatalogLookup,
+    onProvisional: (List<OnlineHit>) -> Unit,
+): SearchPageOutcome = coroutineScope {
+    val asmrNext = asmrPaging.next()
+    val dlsiteNext = dlsitePaging.next()
+    val asmrCall = async {
+        if (skipAsmr || (!asmrPaging.hasMore && !reset)) {
+            null
+        } else {
+            catchPage { fetchAsmr(asmrNext) }
+        }
+    }
+    val dlsiteCall = async {
+        if (skipDlsite || (!dlsitePaging.hasMore && !reset)) {
+            null
+        } else {
+            catchPage { fetchDlsite(dlsiteNext) }
+        }
+    }
+    var asmrResult: Result<AsmrPage>? = null
+    var dlsiteResult: Result<DlsitePage>? = null
+    var asmrDone = false
+    var dlsiteDone = false
+    select<Unit> {
+        asmrCall.onAwait { res ->
+            asmrResult = res
+            asmrDone = true
+        }
+        dlsiteCall.onAwait { res ->
+            dlsiteResult = res
+            dlsiteDone = true
+        }
+    }
+    if (dlsiteDone && !asmrDone) {
+        dlsiteResult?.getOrNull()?.let { dlsitePage ->
+            if (asmrCall.isActive) {
+                onProvisional(mergeSearchHits(baseline, emptyList(), dlsitePage.works))
+            }
+        }
+        asmrResult = asmrCall.await()
+    } else if (asmrDone && !dlsiteDone) {
+        asmrResult?.getOrNull()?.let { asmrPage ->
+            if (dlsiteCall.isActive) {
+                onProvisional(mergeSearchHits(baseline, asmrPage.works, emptyList()))
+            }
+        }
+        dlsiteResult = dlsiteCall.await()
+    }
+    val asmrPage = asmrResult?.getOrNull()
+    val dlsitePage = dlsiteResult?.getOrNull()
+    val merged = mergeSearchHits(
+        baseline = baseline,
+        asmrHits = asmrPage?.works.orEmpty(),
+        dlsiteHits = dlsitePage?.works.orEmpty(),
+    )
+    val baselineKeys = baseline.mapTo(HashSet()) { dedupeKey(it.sourceId) }
+    val listed = markNewlyListed(
+        hits = merged,
+        baselineKeys = baselineKeys,
+        asmrFailed = skipAsmr || asmrResult?.isFailure == true,
+        lookupCatalog = lookupCatalog,
+    )
+    currentCoroutineContext().ensureActive()
+    // 页码只在整页合并提交后前进：抓取或合并任一阶段失败都保留页码和 hasMore，
+    // 重试仍读这一页，不会永久跳过。
+    if (asmrPage != null) {
+        asmrPaging.succeed(asmrNext, pageHasMore(asmrPage.works.size, asmrPage.page, asmrPage.total))
+    }
+    if (dlsitePage != null) {
+        dlsitePaging.succeed(dlsiteNext, pageHasMore(dlsitePage.fetched, dlsiteNext, dlsitePage.total))
+    }
+    SearchPageOutcome(listed, asmrResult, dlsiteResult)
 }

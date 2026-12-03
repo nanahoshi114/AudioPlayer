@@ -45,7 +45,7 @@ class BiliCollectionMigrationAndroidTest {
             assertNull(migrated.translations().get(translation)?.kind)
             fun schema(database: AppDatabase): List<String> {
                 val sql = database.openHelper.writableDatabase
-                assertEquals(24, sql.version)
+                assertEquals(25, sql.version)
                 return buildList {
                     for (table in listOf("playlists", "playlist_items", "bili_collections", "bili_collection_videos",
                         "downloads", "whisper_jobs", "translation_jobs", "subtitle_publications")) {

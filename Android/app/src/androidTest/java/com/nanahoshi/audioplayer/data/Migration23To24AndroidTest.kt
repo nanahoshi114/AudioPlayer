@@ -24,7 +24,7 @@ class Migration23To24AndroidTest {
         try {
             val seed = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
             try {
-                assertEquals(24, seed.openHelper.writableDatabase.version)
+                assertEquals(25, seed.openHelper.writableDatabase.version)
             } finally {
                 seed.close()
             }
@@ -39,10 +39,10 @@ class Migration23To24AndroidTest {
                 )
             }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_23_24).build()
+                .addMigrations(AppDatabase.MIGRATION_23_24, AppDatabase.MIGRATION_24_25).build()
             try {
                 val sql = migrated.openHelper.writableDatabase
-                assertEquals(24, sql.version)
+                assertEquals(25, sql.version)
 
                 val whisper = checkNotNull(migrated.whisper().get(1))
                 assertEquals("fixture", whisper.fingerprint)
@@ -76,7 +76,7 @@ class Migration23To24AndroidTest {
                 val fresh = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
                 try {
                     val freshSql = fresh.openHelper.writableDatabase
-                    assertEquals(24, freshSql.version)
+                    assertEquals(25, freshSql.version)
                     for (table in listOf("track_subtitles", "whisper_jobs", "translation_jobs")) {
                         assertEquals(table, pragma(freshSql, "table_info", table), pragma(sql, "table_info", table))
                     }
@@ -111,6 +111,7 @@ class Migration23To24AndroidTest {
 }
 
 internal fun SQLiteDatabase.removeV24SchemaChanges() {
+    removeV25SchemaChanges()
     execSQL("DROP TABLE track_subtitles")
     // Android API 24–33 的 SQLite 不支持 ALTER TABLE ... DROP COLUMN（需要 3.35+），
     // 因此按 v23 结构重建任务表，再让 MIGRATION_23_24 追加新列。

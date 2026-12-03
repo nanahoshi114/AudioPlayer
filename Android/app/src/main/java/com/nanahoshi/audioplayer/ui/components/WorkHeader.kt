@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Person
@@ -298,6 +299,8 @@ fun WorkHeader(
     coverUrl: String?,
     modifier: Modifier = Modifier,
     purchased: Boolean = false,
+    isAnnounce: Boolean = false,
+    fileSummary: String = "",
     topBarInset: Dp = 0.dp,
     onSearchCircle: ((String) -> Unit)? = null,
     onSearchVa: ((String) -> Unit)? = null,
@@ -306,6 +309,7 @@ fun WorkHeader(
     val circle = facts.circle.trim()
     val vas = remember(facts.vas) { facts.vas.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
     val tags = remember(facts.tags) { facts.tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+    val cleanFileSummary = fileSummary.trim()
 
     HeroCoverBackdrop(
         coverUrl = coverUrl,
@@ -321,7 +325,7 @@ fun WorkHeader(
             modifier = Modifier.padding(horizontal = 16.dp),
         )
 
-        if (facts.sourceId.isNotBlank() || purchased || facts.release.isNotBlank()) {
+        if (facts.sourceId.isNotBlank() || purchased || isAnnounce || facts.release.isNotBlank() || cleanFileSummary.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -337,8 +341,14 @@ fun WorkHeader(
                 if (purchased) {
                     LabelBadge(stringResource(R.string.work_purchased), MaterialTheme.colorScheme.tertiary)
                 }
+                if (isAnnounce) {
+                    LabelBadge(stringResource(R.string.work_announce), MaterialTheme.colorScheme.secondary)
+                }
                 if (facts.release.isNotBlank()) {
                     IconLabel(Icons.Outlined.CalendarMonth, facts.release)
+                }
+                if (cleanFileSummary.isNotEmpty()) {
+                    IconLabel(Icons.Outlined.FolderZip, cleanFileSummary)
                 }
             }
         }

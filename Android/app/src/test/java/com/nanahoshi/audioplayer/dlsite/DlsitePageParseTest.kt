@@ -1,11 +1,99 @@
 package com.nanahoshi.audioplayer.dlsite
 
 import com.nanahoshi.audioplayer.data.toHttps
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class DlsitePageParseTest {
+    @Test
+    fun signExpirySupportsSecondsMillisIsoAndLocalTimestampsWithSafetyBoundaries() {
+        val now = Instant.parse("2026-11-30T00:00:00Z").toEpochMilli()
+        val expires = now + 120_000L
+        for (value in listOf(
+            JsonPrimitive(expires / 1000), JsonPrimitive((expires / 1000).toString()),
+            JsonPrimitive(expires), JsonPrimitive(expires.toString()),
+            JsonPrimitive("2026-11-30T00:02:00Z"), JsonPrimitive("2026-11-30T09:02:00+09:00"),
+            JsonPrimitive("2026-11-29T19:02:00-05:00"),
+            JsonPrimitive("2026-11-30 00:02:00"), JsonPrimitive("2026-11-30 09:02:00"),
+        )) {
+            assertEquals(value.toString(), now + 60_000L, DlsiteClient.parseSignExpiresAtMs(value, now))
+        }
+        for (value in listOf(null, JsonNull, JsonPrimitive("invalid"), JsonPrimitive(-10), JsonPrimitive(now + 60_000L))) {
+            assertNull(DlsiteClient.parseSignExpiresAtMs(value, now))
+        }
+        assertEquals(now + 900_000L, DlsiteClient.parseSignExpiresAtMs(JsonPrimitive(Long.MAX_VALUE), now))
+    }
+
+    @Test
+    fun metaDescriptionDecodesTextAndRemovesTheStoreSuffix() {
+        val html = """<meta name="description" content="A &amp; B 「DLsite store description">"""
+        assertEquals("A & B", DlsiteClient.parseMetaDescription(html))
+        assertEquals("", DlsiteClient.parseMetaDescription("<title>Work</title>"))
+    }
+
+    @Test
+    fun fullIntroDecodesNuxtReferencesAndFallsBackForCyclesOrMissingIntroductions() {
+        val nuxt = """
+            <script id="__NUXT_DATA__" type="application/json">
+            [{"data":1,"cycle":0},["ShallowReactive",2],{"introductions":3},
+             [4,9],{"title":5,"body":6},"Section",[7],{"intro":8},
+             "First &amp; second<br/>Next <b>line</b>",{"title":10,"body":11},
+             "Another",[12],{"intro":13},"Last"]
+            </script>
+            <div class="work_parts_container">Legacy intro</div>
+        """.trimIndent()
+        assertEquals("Section\nFirst & second\nNext line\n\nAnother\nLast", DlsiteClient.parseFullIntro(nuxt))
+        val legacy = """<div class="work_parts_container"><p>Paragraph one<br>Second line</p><p>Paragraph two</p></div>"""
+        assertEquals("Paragraph one\nSecond line\nParagraph two", DlsiteClient.parseFullIntro(legacy))
+        val cyclic = """<script id="__NUXT_DATA__">[{"introductions":1},[1]]</script>"""
+        assertEquals("Paragraph one\nSecond line\nParagraph two", DlsiteClient.parseFullIntro(cyclic + legacy))
+        val duplicate = """<meta name="description" content="Same"><div class="work_parts_container">Same</div>"""
+        assertEquals("", DlsiteClient.parseFullIntro(duplicate))
+    }
+
+    @Test
+    fun webLanguageEditionsPreferClickableLinksAndOtherwiseDecodeNuxt() {
+        val nuxt = """
+            <script id="__NUXT_DATA__">
+            [{"data":1},[2],{"language_editions":3},[4],{"product_id":5,"display_label":6,"lang":7},
+             "RJ000012","English",[8],"ENG"]
+            </script>
+        """.trimIndent()
+        val legacy = """
+            <div class="c-workEdition"><div class="c-workEdition__list">
+              <a class="c-workEdition__item--language" data-lang="JPN" href="/girls/work/=/product_id/rj000011.html">
+                <span class="c-workEdition__itemLabel"> Japanese &amp; original </span>
+              </a>
+              <a class="c-workEdition__item--language" href="/invalid">Invalid</a>
+              <a href="/girls/work/=/product_id/RJ000013.html">Other link</a>
+            </div></div>
+        """.trimIndent()
+        assertEquals(listOf(DlsiteLanguageEdition("RJ000011", "JPN", "Japanese & original")),
+            DlsiteClient.parseWebLanguageEditions(legacy + nuxt))
+        assertEquals(listOf(DlsiteLanguageEdition("RJ000012", "ENG", "English")),
+            DlsiteClient.parseWebLanguageEditions(nuxt))
+    }
+
+    @Test
+    fun webLanguageEditionsIgnoreLegacyWorkNumbersInLinksAndNuxtData() {
+        val allowed = listOf("RJ000012", "VJ000013", "BJ000014")
+        val worknos = allowed + listOf("RE000012", "VE000013", "BE000014")
+        val links = worknos.joinToString("") { workno ->
+            """<a class="c-workEdition__item--language" href="/maniax/work/=/product_id/$workno.html">$workno</a>"""
+        }
+        val nuxtItems = worknos.joinToString(",") { workno -> """{"product_id":"$workno"}""" }
+        val linkMarkup = """<div class="c-workEdition"><div class="c-workEdition__list">$links</div></div>"""
+        val nuxtMarkup = """<script id="__NUXT_DATA__">{"language_editions":[$nuxtItems]}</script>"""
+        for (markup in listOf(linkMarkup, nuxtMarkup)) {
+            assertEquals(allowed, DlsiteClient.parseWebLanguageEditions(markup).map { it.workno })
+        }
+    }
+
     @Test
     fun protocolRelativeUrlsBecomeHttps() {
         assertEquals(

@@ -37,7 +37,7 @@ class Migration1To12AndroidTest {
             val migrated = Room.databaseBuilder(app, AppDatabase::class.java, name)
                 .addMigrations(*AppDatabase.ALL_MIGRATIONS).build()
             try {
-                assertEquals(24, migrated.openHelper.writableDatabase.version)
+                assertEquals(25, migrated.openHelper.writableDatabase.version)
                 val track = checkNotNull(migrated.tracks().getById(1))
                 assertEquals("v1 track", track.title)
                 assertEquals("/v1/audio.mp3", track.localUri)

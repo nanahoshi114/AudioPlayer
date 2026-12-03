@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.asmr
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.MAX_SUBTITLE_TEXT_BYTES
 import com.nanahoshi.audioplayer.data.RemoteTextPreview
+import com.nanahoshi.audioplayer.data.WorkIds
 import com.nanahoshi.audioplayer.data.jsonArray
 import com.nanahoshi.audioplayer.data.jsonBool
 import com.nanahoshi.audioplayer.data.jsonDouble
@@ -21,7 +22,11 @@ import com.nanahoshi.audioplayer.data.readRemoteTextPreview
 import com.nanahoshi.audioplayer.data.withResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -76,6 +81,8 @@ data class AsmrPage(
     val total: Int,
 )
 
+data class AsmrLanguageEdition(val workno: String, val lang: String, val label: String, val inDb: Boolean)
+
 data class AsmrWork(
     val id: Long,
     val sourceId: String,
@@ -86,6 +93,9 @@ data class AsmrWork(
     val release: String,
     val coverUrl: String?,
     val nodes: List<AsmrNode>,
+    val languageEditions: List<AsmrLanguageEdition> = emptyList(),
+    val originalWorkno: String? = null,
+    val translationLang: String? = null,
 ) {
     fun facts() = WorkFacts(title, circle, vas, tags, release, sourceId)
 }
@@ -98,6 +108,8 @@ data class WorkFacts(
     val release: String,
     val sourceId: String,
     val asmrAvailable: Boolean = false,
+    val shortIntro: String = "",
+    val fullIntro: String = "",
 ) {
     fun toJson(): String = buildJsonObject {
         put("title", title)
@@ -107,7 +119,24 @@ data class WorkFacts(
         put("release", release)
         put("sourceId", sourceId)
         if (asmrAvailable) put("asmrAvailable", true)
+        if (shortIntro.isNotBlank()) put("shortIntro", shortIntro)
+        if (fullIntro.isNotBlank()) put("fullIntro", fullIntro)
     }.toString()
+
+    fun fillMissingFrom(fallback: WorkFacts?): WorkFacts {
+        if (fallback == null) return this
+        return copy(
+            title = title.ifBlank { fallback.title },
+            circle = circle.ifBlank { fallback.circle },
+            vas = vas.ifEmpty { fallback.vas },
+            tags = tags.ifEmpty { fallback.tags },
+            release = release.ifBlank { fallback.release },
+            sourceId = sourceId.ifBlank { fallback.sourceId },
+            asmrAvailable = asmrAvailable || fallback.asmrAvailable,
+            shortIntro = shortIntro.ifBlank { fallback.shortIntro },
+            fullIntro = fullIntro.ifBlank { fallback.fullIntro },
+        )
+    }
 
     companion object {
         fun fromJson(raw: String?): WorkFacts? {
@@ -120,6 +149,8 @@ data class WorkFacts(
                 release = obj.jsonStringOrEmpty("release"),
                 sourceId = obj.jsonStringOrEmpty("sourceId"),
                 asmrAvailable = obj.jsonBool("asmrAvailable") ?: false,
+                shortIntro = obj.jsonStringOrEmpty("shortIntro"),
+                fullIntro = obj.jsonStringOrEmpty("fullIntro"),
             )
         }
     }
@@ -134,7 +165,22 @@ data class AsmrNode(
     val hash: String,
 )
 
-class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.shared) {
+class AsmrClient internal constructor(
+    root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.shared,
+    private val mirrors: List<String> = MIRRORS,
+    apiConnectTimeoutMs: Long = API_CONNECT_TIMEOUT_MS,
+    apiReadTimeoutMs: Long = API_READ_TIMEOUT_MS,
+    apiCallTimeoutMs: Long = API_CALL_TIMEOUT_MS,
+    private val operationDeadlineMs: Long = API_OPERATION_DEADLINE_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    @JvmOverloads
+    constructor(
+        root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.shared,
+    ) : this(root = root, mirrors = MIRRORS)
+
+    private val apiCallTimeoutMs = apiCallTimeoutMs.coerceAtLeast(1L)
+
     private val client = root.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -142,6 +188,21 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
         .followSslRedirects(true)
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
+
+    private val apiClient = root.newBuilder()
+        .connectTimeout(apiConnectTimeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(apiReadTimeoutMs, TimeUnit.MILLISECONDS)
+        .callTimeout(this.apiCallTimeoutMs, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .build()
+
+    private val sourceIds = object : LinkedHashMap<Long, String>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean = size > 256
+    }
+
+    internal fun cachedSourceId(workId: Long): String? = synchronized(sourceIds) { sourceIds[workId] }
 
     suspend fun preview(input: String): AsmrPreview = withContext(Dispatchers.IO) {
         val info = workInfo(input)
@@ -171,7 +232,7 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
             putJsonArray("localSubtitledWorks") { }
             putJsonArray("withPlaylistStatus") { }
         }
-        parsePage(post("/api/recommender/popular", body.toString()))
+        parsePage(postJsonObject("/api/recommender/popular", body.toString()))
     }
 
     suspend fun search(
@@ -185,7 +246,7 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
         val subtitle = if (subtitleOnly) 1 else 0
         val path = "/api/search/$encoded?order=$order&sort=$sort&page=$page&pageSize=$PAGE_SIZE" +
             "&subtitle=$subtitle&includeTranslationWorks=true"
-        parsePage(get(path))
+        parsePage(getJsonObject(path))
     }
 
     suspend fun lookupCatalog(input: String): CatalogLookup = withContext(Dispatchers.IO) {
@@ -205,14 +266,28 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
 
     private suspend fun workInfo(input: String): WorkInfo {
         val code = extractCode(input)
-        val info = parseJsonObjectOrNull(get("/api/workInfo/$code"))
-            ?: throw AsmrException(TextRef.Res(R.string.asmr_error_connection))
+        val info = getJsonObject("/api/workInfo/$code")
         val id = info.jsonLong("id") ?: 0L
         if (id <= 0L) throw AsmrException(TextRef.Res(R.string.asmr_error_work_id_missing))
         val sourceId = info.jsonStringOrEmpty("source_id").ifBlank { code }.uppercase()
+        if (WorkIds.parts(sourceId) != null) synchronized(sourceIds) { sourceIds[id] = sourceId }
         val circle = info.jsonObject("circle")?.jsonString("name").orEmpty()
             .ifBlank { info.jsonStringOrEmpty("name") }
         val release = info.jsonStringOrEmpty("release").substringBefore('T').substringBefore(' ')
+        val languageEditions = info.jsonObjects("other_language_editions_in_db").mapNotNull { edition ->
+            val workno = edition.jsonStringOrEmpty("source_id")
+                .ifBlank { edition.jsonStringOrEmpty("workno") }
+                .trim()
+                .uppercase()
+                .takeIf(WorkIds::matches)
+                ?: return@mapNotNull null
+            val rawLang = edition.jsonStringOrEmpty("lang")
+                .ifBlank { edition.jsonStrings("lang").firstOrNull().orEmpty() }
+                .trim()
+            val label = edition.jsonStringOrEmpty("label").trim().ifBlank { rawLang }
+            AsmrLanguageEdition(workno, normalizeEditionLang(rawLang), label, inDb = true)
+        }.distinctBy { WorkIds.canonical(it.workno) }
+        val translation = info.jsonObject("translation_info")
         return WorkInfo(
             id = id,
             sourceId = sourceId,
@@ -223,6 +298,11 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
             release = release,
             coverUrl = info.jsonStringOrEmpty("mainCoverUrl").ifBlank { null },
             thumbUrl = info.jsonStringOrEmpty("thumbnailCoverUrl").ifBlank { null },
+            languageEditions = languageEditions,
+            originalWorkno = info.jsonStringOrEmpty("original_workno").trim().uppercase().takeIf(WorkIds::matches),
+            translationLang = translation?.jsonStringOrEmpty("lang")
+                ?.ifBlank { translation.jsonStrings("lang").firstOrNull().orEmpty() }
+                ?.takeIf(String::isNotBlank),
         )
     }
 
@@ -236,6 +316,9 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
         val release: String,
         val coverUrl: String?,
         val thumbUrl: String?,
+        val languageEditions: List<AsmrLanguageEdition>,
+        val originalWorkno: String?,
+        val translationLang: String?,
     ) {
         fun toWork(nodes: List<AsmrNode>) = AsmrWork(
             id = id,
@@ -247,6 +330,9 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
             release = release,
             coverUrl = coverUrl,
             nodes = nodes,
+            languageEditions = languageEditions,
+            originalWorkno = originalWorkno,
+            translationLang = translationLang,
         )
 
         fun toCatalog() = AsmrCatalogItem(
@@ -266,7 +352,7 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
     }
 
     private suspend fun trackArray(path: String): JsonArray =
-        parseJsonArrayOrNull(get(path)) ?: throw AsmrException(TextRef.Res(R.string.asmr_error_connection))
+        call(path, null, ::parseJsonArrayOrNull)
 
     internal suspend fun readText(url: String, limit: Int = TEXT_LIMIT): RemoteTextPreview = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -299,13 +385,26 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
 
     fun httpClient(): OkHttpClient = client
 
-    private suspend fun get(path: String): String = call(path, null)
+    internal fun apiHttpClient(): OkHttpClient = apiClient
 
-    private suspend fun post(path: String, json: String): String = call(path, json)
+    private suspend fun getJsonObject(path: String): JsonObject =
+        call(path, null, ::parseJsonObjectOrNull)
 
-    private suspend fun call(path: String, json: String?): String {
+    private suspend fun postJsonObject(path: String, json: String): JsonObject =
+        call(path, json, ::parseJsonObjectOrNull)
+
+    private suspend fun <T> call(
+        path: String,
+        json: String?,
+        parse: (String) -> T?,
+    ): T {
+        val startedAt = clockMs()
         var last: TextRef? = null
-        for (base in MIRRORS) {
+        for (base in mirrors) {
+            val elapsed = (clockMs() - startedAt).coerceAtLeast(0L)
+            val remaining = operationDeadlineMs - elapsed
+            if (remaining <= 0L) break
+            val attemptTimeoutMs = minOf(apiCallTimeoutMs, remaining).coerceAtLeast(1L)
             try {
                 val builder = Request.Builder()
                     .url(base + path)
@@ -318,28 +417,40 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
                 } else {
                     builder.post(json.toRequestBody(JSON_MEDIA)).build()
                 }
-                val result = client.newCall(request).withResponse { response ->
-                    val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val server = parseJsonObjectOrNull(body)?.jsonString("error").orEmpty()
-                        val fallback = TextRef.Res(R.string.asmr_error_connection)
-                        val serverError = server.takeIf(String::isNotBlank)?.let(TextRef::Raw) ?: fallback
-                        when {
-                            response.code == 404 -> throw AsmrException(
-                                TextRef.Res(R.string.asmr_error_work_missing), AsmrErrorKind.NOT_FOUND,
-                            )
-                            response.code == 400 && "workInfo" in path -> throw AsmrException(
-                                TextRef.Res(R.string.asmr_error_invalid_rj), AsmrErrorKind.INVALID_RJ,
-                            )
-                            response.code == 400 -> throw AsmrException(serverError)
-                            else -> last = serverError
+                val okCall = apiClient.newCall(request)
+                okCall.timeout().timeout(attemptTimeoutMs, TimeUnit.MILLISECONDS)
+                val result = withTimeout(attemptTimeoutMs) {
+                    okCall.withResponse { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val server = parseJsonObjectOrNull(body)?.jsonString("error").orEmpty()
+                            val fallback = TextRef.Res(R.string.asmr_error_connection)
+                            val serverError = server.takeIf(String::isNotBlank)?.let(TextRef::Raw) ?: fallback
+                            when {
+                                response.code == 404 -> throw AsmrException(
+                                    TextRef.Res(R.string.asmr_error_work_missing), AsmrErrorKind.NOT_FOUND,
+                                )
+                                response.code == 400 && "workInfo" in path -> throw AsmrException(
+                                    TextRef.Res(R.string.asmr_error_invalid_rj), AsmrErrorKind.INVALID_RJ,
+                                )
+                                response.code == 400 -> throw AsmrException(serverError)
+                                else -> last = serverError
+                            }
+                            return@withResponse null
                         }
-                        return@withResponse null
+                        val parsed = parse(body)
+                        if (parsed == null) {
+                            last = TextRef.Res(R.string.asmr_error_connection)
+                            return@withResponse null
+                        }
+                        parsed
                     }
-                    body
                 }
                 if (result != null) return result
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                last = TextRef.Res(R.string.asmr_error_connection)
+            } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: AsmrException) {
                 throw error
@@ -350,8 +461,7 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
         throw AsmrException(last ?: TextRef.Res(R.string.asmr_error_connection))
     }
 
-    private fun parsePage(body: String): AsmrPage {
-        val root = parseJsonObjectOrNull(body) ?: throw AsmrException(TextRef.Res(R.string.asmr_error_connection))
+    private fun parsePage(root: JsonObject): AsmrPage {
         val pagination = root.jsonObject("pagination")
         return AsmrPage(
             works = root.jsonArray("works").toCatalog(),
@@ -365,6 +475,10 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
         const val REFERER = "https://asmr.one/"
         const val ORIGIN = "https://asmr.one"
+        private const val API_CONNECT_TIMEOUT_MS = 6_000L
+        private const val API_READ_TIMEOUT_MS = 8_000L
+        private const val API_CALL_TIMEOUT_MS = 8_000L
+        private const val API_OPERATION_DEADLINE_MS = 20_000L
         private const val TEXT_LIMIT = 512 * 1024
         private const val PAGE_SIZE = 20
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -378,6 +492,30 @@ class AsmrClient(root: OkHttpClient = com.nanahoshi.audioplayer.data.HttpRoots.s
         fun extractCode(input: String): String =
             com.nanahoshi.audioplayer.data.WorkIds.fromInput(input)
                 ?: throw AsmrException(TextRef.Res(R.string.asmr_error_enter_rj))
+
+        internal fun normalizeEditionLang(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            if (',' in trimmed) return trimmed.uppercase()
+            return when (trimmed.uppercase()) {
+                "JPN", "JA", "JA_JP", "JA-JP", "日本語", "日语", "日語", "JAPANESE" -> "JPN"
+                "CHI_HANS", "ZH_CN", "ZH-CN", "简体中文", "簡体中文", "简中", "SIMPLIFIED CHINESE" -> "CHI_HANS"
+                "CHI_HANT", "ZH_TW", "ZH-TW", "ZH_HK", "ZH-HK", "繁體中文", "繁体中文", "繁中", "TRADITIONAL CHINESE" -> "CHI_HANT"
+                "ENG", "EN", "EN_US", "EN-US", "英语", "英語", "ENGLISH" -> "ENG"
+                "KO_KR", "KO", "KR", "韩语", "韓語", "韓国語", "한국어", "KOREAN" -> "KO_KR"
+                "SPA", "西班牙语", "スペイン語", "ESPAÑOL", "SPANISH" -> "SPA"
+                "GER", "德语", "ドイツ語", "DEUTSCH", "GERMAN" -> "GER"
+                "FRE", "法语", "フランス語", "FRANÇAIS", "FRENCH" -> "FRE"
+                "THA", "泰语", "タイ語", "ไทย", "THAI" -> "THA"
+                "VIE", "越南语", "ベトナム語", "TIẾNG VIỆT", "VIETNAMESE" -> "VIE"
+                "IND", "印度尼西亚语", "インドネシア語", "BAHASA INDONESIA", "INDONESIAN" -> "IND"
+                "ITA", "意大利语", "イタリア語", "ITALIANO", "ITALIAN" -> "ITA"
+                "POR", "葡萄牙语", "ポルトガル語", "PORTUGUÊS", "PORTUGUESE" -> "POR"
+                "SWE", "瑞典语", "スウェーデン語", "SVENSKA", "SWEDISH" -> "SWE"
+                "NM" -> "NM"
+                else -> trimmed
+            }
+        }
 
         fun findStream(nodes: List<AsmrNode>, hash: String?, title: String): String? {
             val raw = com.nanahoshi.audioplayer.data.rawFileKey(hash)

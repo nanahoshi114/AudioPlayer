@@ -37,7 +37,7 @@ class Migration17To18AndroidTest {
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
             .addMigrations(*AppDatabase.ALL_MIGRATIONS).build()
         try {
-            assertEquals(24, migrated.openHelper.writableDatabase.version)
+            assertEquals(25, migrated.openHelper.writableDatabase.version)
             val row = checkNotNull(migrated.downloads().get(41))
             assertEquals("legacy bili archive", row.title)
             assertNull("MIGRATION_17_18 必须清空旧导入分 P 标记", row.biliImportPart)

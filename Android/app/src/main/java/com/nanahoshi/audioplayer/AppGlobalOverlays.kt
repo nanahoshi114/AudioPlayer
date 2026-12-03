@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -63,11 +64,12 @@ internal fun AppGlobalOverlays(
         )
         messages.value = null
     }
+    val resources = LocalResources.current
     val jaPlaybackFailure by graph.player.jaPlaybackFailure.collectAsStateWithLifecycle()
     LaunchedEffect(jaPlaybackFailure, route) {
         val failure = jaPlaybackFailure ?: return@LaunchedEffect
         if (route == null || route == Routes.NowPlaying) return@LaunchedEffect
-        snackbar.showSnackbar(context.getString(failure.messageRes), withDismissAction = true, duration = SnackbarDuration.Long)
+        snackbar.showSnackbar(resources.getString(failure.messageRes), withDismissAction = true, duration = SnackbarDuration.Long)
         graph.player.dismissJaPlaybackFailure(failure)
     }
     LaunchedEffect(pendingLookup, sleepFinished, lifecycle) {

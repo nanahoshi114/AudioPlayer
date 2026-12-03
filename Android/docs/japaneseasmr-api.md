@@ -268,7 +268,7 @@ Disallow: *?*date_query*
 
 - **直链音频。** App 按格式候选尝试请求前 1,024 字节，选中可读候选后以一次完整请求保存音频。探测成功与否用于筛选候选。当前直链下载中断会清理本次半成品，重试从头读取。[直链下载](../app/src/main/java/com/nanahoshi/audioplayer/data/DownloadCenter.kt#L934)
 - **HLS 音频。** 播放时，媒体清单和下级资源使用带站点请求头的数据源。下载支持含 `EXT-X-ENDLIST` 的独立、未加密 AAC/TS 分片清单。当前按顺序获取分片，重试时按清单摘要复用已完整下载的分片。按原时间戳封装为一个 M4A，再检查音轨和时长。封装使用 [Media3 TsExtractor](https://developer.android.com/reference/androidx/media3/extractor/ts/TsExtractor) 和 [Media3 Mp4Muxer](https://developer.android.com/reference/androidx/media3/muxer/Mp4Muxer)。[HLS 下载实现](../app/src/main/java/com/nanahoshi/audioplayer/japaneseasmr/JapaneseAsmrHlsDownload.kt#L41)
-- **本地文件。** 成品保存到 App 私有目录 `filesDir/japaneseasmr/<文章编号>/japaneseasmr-<曲目编号>/`，并按文章编号、媒体键关联原曲目。播放优先读取可用的本地副本。仅在文章恰好有一个媒体元素时解析章节，线上和离线共用对应跳转时间。生成字幕读取已下载的成品音频。[下载发布](../app/src/main/java/com/nanahoshi/audioplayer/data/DownloadCenter.kt#L866) · [播放文件选择](../app/src/main/java/com/nanahoshi/audioplayer/playback/MediaItemFactory.kt#L40)
+- **本地文件与章节快照。** 成品保存到 App 私有目录 `filesDir/japaneseasmr/<文章编号>/japaneseasmr-<曲目编号>/`，并按文章编号、媒体键关联原曲目。播放优先读取可用的本地副本。单播放器优先读取 `#plyr-chapter-playlist`，没有有效章节时回退 `#basic-chapter-playlist`。所选类型有多张有效章节表时，同时保留篇目和匹配音轨的旧章节快照。整作下载准备及重新解析入口时也读取无主播放器的旧版页。两种类型合计只有一张有效章节表时，保存其离线章节。无媒体的解析结果不进入播放器缓存。解析结果用于更新 `japaneseasmr_posts`（`chapterState`、`chapters`、`chapterMediaKey`）。`JaChapterResolver` 为单曲及整作下载单文件统一解析章节：在线音频优先读取 `japaneseasmr_media.chapters`；整作下载音频（`japaneseasmr://file?...`，排除已切分章节 `japaneseasmr://split?...`）结合本地音频时长与最后章节起点校验（`last.startMs < durationMs`），单音频批按 30 秒时长容差匹配，多音频批则要求文件名去扩展后与 RJ 匹配且时长严格长于其余音频并满足 1.3 倍占优或 30 秒容差。生成字幕读取已下载的成品音频。[下载发布](../app/src/main/java/com/nanahoshi/audioplayer/data/DownloadCenter.kt#L866) · [播放文件选择](../app/src/main/java/com/nanahoshi/audioplayer/playback/MediaItemFactory.kt#L40) · [章节解析](../app/src/main/java/com/nanahoshi/audioplayer/japaneseasmr/JaChapterResolver.kt#L21)
 
 ### 人工验证与缓存
 
@@ -314,6 +314,14 @@ MEGA 支持匿名公开单文件和文件夹分享。文件夹通过 `a: "f"` �
 下载结果按 `(rj, relativePath)` 记录在整作文件数据库清单，作品内统一显示在「下载文件」。目录、曲目、非音频文件以及包版本在同一事务发布。发布失败时保留此前版本。发布时会重新读取当前清单并核对复用文件是否还在磁盘上。传输期间由用户清除的本地路径只有在本次任务取得新文件时才会重新关联。重下先读取远端清单，校验大小和可用摘要后只补必要文件。已完整发布的包版本在解压文件齐全时复用。路径有变化且改选入口时可保留旧文件，拒绝替换的内容下次仍会检查。清单中已消失的旧文件保留。单曲本地副本删除后清单和曲目保留。整作文件的字幕和翻译使用稳定的 `japaneseasmr://file?rj={rj}&path={relativePath}` 身份。
 
 源码见[文件入口与传输](../app/src/main/java/com/nanahoshi/audioplayer/japaneseasmr/JaWorkClient.kt)、[清单与发布](../app/src/main/java/com/nanahoshi/audioplayer/data/JaWorkFiles.kt)和[音轨匹配](../app/src/main/java/com/nanahoshi/audioplayer/japaneseasmr/JaMediaMatches.kt)。
+
+### 本地章节切分
+
+`JaChapterSplitStore`（`AppGraph.jaChapterSplits`）为已入库且本地可读的整作音频（`japaneseasmr://file?` 且 `JaChapterResolver` 解析出至少 2 个章节）提供只读预览、无损切分任务进度、取消与结果事件。预览阶段探测实际容器格式并规划切片（自动排除片头非目标起点前的片头区间 `excludedIntroMs`），不足 500 毫秒的末章并入上一章，合并后至少保留两章。支持 PCM WAV、AAC M4A 和 MP3 无损帧/样本级直切，保留原完整文件；空间预检按预估输出加 16 MiB，整作下载进行中或等待验证时暂不能切分。
+
+MP3 在未切到文件末尾的章节末端多复制一帧，供解码器输出边界前的尾部采样，并通过 LAME 尾部填充保持可听时长。切到文件末尾的章节沿用源文件尾部填充。AAC M4A 从音轨中间切入时，在章首复制前一个 AAC 包，让解码器恢复相邻包之间的重叠采样，并通过 MP4 编辑列表从可听范围中裁掉预滚包。两种格式均保留原定切分边界和可听时长。
+
+播放页章节弹窗与音频库作品页曲目菜单均提供「按章节切分」入口，确认弹窗内可一起滚动查看格式、大小、预估空间、跳过片头、重切复用提示和章节列表，切分期间展示分阶段进度（`ChapterSplitProgressDialog`，进入 `COMMITTING` 提交阶段后禁用取消）。切分持有源文件的只读描述符，在 `filesDir/japaneseasmr-splits/<rj>/staging/` 写入并校验章节，再原子移入对应源文件的代际目录。发布阶段复核源文件和整作清单，并在一次数据库事务中更新作品子目录和曲目。实际边界和源文件摘要相同的章节（`contentVersion` 一致）沿用原曲目编号，有引用的旧版本保留为非活跃章节。作品子目录和多选操作均先排活跃章节，再按章节序号排序。同序号的非活跃章节按更新时间从新到旧排列。切分音频通过 `japaneseasmr://split?rj={rj}&source={sourceKey}&version={contentVersion}` 定位，只能读取已发布的本地副本（菜单隐藏无效的「下载音轨」），缺失后重新切分源音频即可补回。重切或应用内删除副本会刷新队列中同一章节身份的播放地址，包含未关联库内曲目的章节。播放器恢复就绪后，同一项再次失去副本仍可尝试恢复。启动清理回收切分暂存、无引用的非活跃章节和遗留文件。重切复用原曲目时，旧音频仅在仍被曲目、队列、切分记录或排队中、运行中的字幕任务引用时保留。已完成任务的字幕关联继续有效。启动清理失败后，发起切分时会重试清理。
 
 ### 真机观察
 

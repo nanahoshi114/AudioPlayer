@@ -122,7 +122,7 @@ class BiliBrowserViewModel(app: Application) : AndroidViewModel(app) {
         cancelSearch(); cancelParts(); selection.clear()
         try {
             when (val input = biliInput(query, mode)) {
-                is BiliSearchInput.Uploader -> openUploader(BiliUploader(input.mid, appContext.getString(R.string.bilibili_uploader_default, input.mid)))
+                is BiliSearchInput.Uploader -> openUploader(BiliUploader(input.mid, appContext.getString(R.string.bilibili_uploader_default, input.mid.toString())))
                 is BiliSearchInput.Video -> {
                     videoQuery = query
                     uploader = null; mode = BiliSearchMode.VIDEO

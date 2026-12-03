@@ -67,7 +67,7 @@ class BiliPlaybackSecurityAndroidTest {
             val credentials = CredentialStore(context)
             credentials.saveDlsiteCookie("session=very-secret")
             val dlsite = DlsiteClient(credentials)
-            assertNotNull("前置条件：已保存的 DLsite 登录 Cookie 可用", dlsite.playCookie())
+            assertTrue("前置条件：已保存的 DLsite 登录 Cookie 可用", dlsite.hasSession())
             val seen = mutableListOf<String?>()
             val http = OkHttpClient.Builder().addInterceptor { chain ->
                 seen += chain.request().header("Cookie")

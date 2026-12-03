@@ -44,7 +44,7 @@ class TaskHistoryMigrationAndroidTest {
             assertEquals(DownloadStatus.DONE, translationRow.status)
             assertNull(translationRow.createdAt)
             assertNull(translationRow.dismissedAt)
-            assertEquals(24, migrated.openHelper.writableDatabase.version)
+            assertEquals(25, migrated.openHelper.writableDatabase.version)
 
             fun columns(db: AppDatabase, table: String): Map<String, String?> =
                 db.openHelper.writableDatabase.query("PRAGMA table_info($table)").use { rows ->

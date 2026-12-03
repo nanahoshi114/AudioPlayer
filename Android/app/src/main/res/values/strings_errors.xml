@@ -26,6 +26,12 @@
     <string name="whisper_error_invalid_base">服务地址格式不正确，请填写完整的 HTTP 或 HTTPS 地址。</string>
     <string name="whisper_error_no_timing">服务返回的字幕没有时间信息，请重试</string>
     <string name="whisper_error_timeout">听写超时，请重试</string>
+    <string name="whisper_error_server_busy">听写服务正忙于其他任务，请稍后重试</string>
+    <string name="whisper_error_remote_expired">服务端听写任务已过期或服务已重启，请重试</string>
+    <string name="whisper_error_invalid_remote_url">听写服务返回了无效的任务地址，请检查服务配置</string>
+    <string name="whisper_error_auth_failed">听写 API Key 无效或无权限，请检查设置后重试</string>
+    <string name="whisper_error_file_too_large_remote">音频体积超出服务端限制，请换用更小的文件或切换听写模型</string>
+    <string name="whisper_error_remote_timeout">服务端转写超时，请重试或换用更短的录音</string>
     <string name="whisper_error_too_large">音频超过 1 GB，qwen-audio-3.1-asr 无法处理。请换用其他听写模型。</string>
     <string name="whisper_prepare_failed">无法准备字幕任务，请重试</string>
     <string name="whisper_audio_label">音频</string>

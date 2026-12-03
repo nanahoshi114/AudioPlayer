@@ -1,5 +1,11 @@
 package com.nanahoshi.audioplayer.ui.asmr
 
+import com.nanahoshi.audioplayer.japaneseasmr.JaArticle
+import com.nanahoshi.audioplayer.japaneseasmr.JaChapter
+import com.nanahoshi.audioplayer.japaneseasmr.parseJaArticle
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -60,5 +66,46 @@ class JapaneseAsmrWebBridgeTest {
         val script = JapaneseAsmrWebScripts.BUZZ_CAPTURE
         assertTrue(script.contains("originalFetch.call(window, url"))
         assertFalse(Regex("""(?<![.\w])fetch\(url""").containsMatchIn(script))
+    }
+
+    @Test
+    fun readPublicPlayerCopiesEveryChapterTableWithRows() {
+        val script = JapaneseAsmrWebScripts.READ_PUBLIC_PLAYER
+        assertTrue(script.contains("for (const el of document.querySelectorAll('#plyr-chapter-playlist, #basic-chapter-playlist'))"))
+        assertTrue(script.contains("if (el.querySelector('tr') !== null) root.appendChild(el.cloneNode(true))"))
+    }
+
+    @Test
+    fun visibleArticleUsesBasicChaptersWhenEmptyPlyrIsOmitted() {
+        val basic = chapterTable("basic-chapter-playlist")
+        assertEquals(listOf(JaChapter(0, "Intro")), parseVisiblePlayerHtml(basic).workChapters?.chapters)
+    }
+
+    @Test
+    fun visibleArticleWithDuplicatePopulatedTablesHasNoChapterSnapshot() {
+        val plyr = chapterTable("plyr-chapter-playlist")
+        val basic = chapterTable("basic-chapter-playlist")
+        val ambiguous = parseVisiblePlayerHtml(plyr + plyr + basic)
+        assertNull(ambiguous.media.single().chapters)
+        assertNull(ambiguous.workChapters)
+    }
+
+    private fun chapterTable(id: String) = """
+        <table id="$id">
+          <tr><td class="chapter_list chapter_title"><a data-value="0">Intro</a></td></tr>
+        </table>
+    """.trimIndent()
+
+    private fun parseVisiblePlayerHtml(tables: String): JaArticle {
+        val payload = buildJsonObject {
+            put("pageUrl", "https://japaneseasmr.com/135575/")
+            put("html", """
+                <h1 class="page-title">RJ01258546</h1>
+                <div class="cleanPlayer"><audio src="https://files.example/a.mp3"></audio></div>
+                $tables
+            """.trimIndent())
+        }
+        val decoded = requireNotNull(decodeVisibleArticle(JsonPrimitive(payload.toString()).toString()))
+        return parseJaArticle(decoded.html, "135575", decoded.pageUrl)
     }
 }

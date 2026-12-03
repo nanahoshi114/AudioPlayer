@@ -15,6 +15,55 @@ import org.junit.Test
 
 class WhisperModelTest {
     @Test
+    fun qwen3RemoteJobRoundTripsOnlyWithCompleteRelativePaths() {
+        val job = Qwen3RemoteJob("job-1", "/proxy/status", "/proxy/result?response_format=json")
+        val encoded = encodeQwen3RemoteJob(job)
+        assertEquals(job, decodeQwen3RemoteJob(encoded))
+        assertEquals(job, decodeQwen3RemoteJob(encoded.dropLast(1) + ""","extra":true}"""))
+        for (invalid in listOf(
+            job.copy(jobId = " "),
+            job.copy(statusUrl = ""),
+            job.copy(resultUrl = "result"),
+            job.copy(statusUrl = "//other.example/status"),
+            job.copy(resultUrl = "https://other.example/result"),
+        )) {
+            assertNull(decodeQwen3RemoteJob(encodeQwen3RemoteJob(invalid)))
+        }
+        assertNull(decodeQwen3RemoteJob(null))
+        assertNull(decodeQwen3RemoteJob("not json"))
+        assertNull(decodeQwen3RemoteJob("""{"jobId":"job-1","statusUrl":"/status"}"""))
+    }
+
+    @Test
+    fun remoteWhisperJobEligibilityAllowsRecoveryWithoutLocalAudio() {
+        val qwen3 = WhisperJobEntity(
+            title = "t", fingerprint = "f", trackId = null, localPath = null, remoteJobId = null,
+            status = DownloadStatus.RUNNING, progress = 0f, error = null, awaitRemoteUrl = null,
+            model = WHISPER_MODEL_QWEN3,
+        )
+        assertFalse(canRunWhisperJob(qwen3.copy(localPath = "/audio")))
+        assertFalse(canRunWhisperJob(qwen3.copy(localPath = "/audio", remoteJobId = " ")))
+        assertFalse(canRunWhisperJob(qwen3.copy(status = DownloadStatus.QUEUED)))
+        assertTrue(canRunWhisperJob(qwen3.copy(status = DownloadStatus.QUEUED, localPath = "/audio")))
+
+        val submitted = qwen3.copy(remoteJobId = encodeQwen3RemoteJob(Qwen3RemoteJob("job", "/status", "/result")))
+        assertTrue(isResumableQwen3Remote(submitted))
+        assertTrue(isResumableRemoteWhisper(submitted))
+        assertTrue(canRunWhisperJob(submitted))
+        assertFalse(canRunWhisperJob(submitted.copy(status = DownloadStatus.FAILED)))
+        assertFalse(canRunWhisperJob(submitted.copy(fingerprint = " ")))
+
+        val cloud = submitted.copy(model = WHISPER_MODEL_QWEN, remoteJobId = "cloud-id")
+        assertFalse(isResumableQwen3Remote(cloud))
+        assertTrue(isResumableRemoteWhisper(cloud))
+        assertTrue(canRunWhisperJob(cloud))
+        val offline = cloud.copy(model = SENSE_VOICE_MODEL)
+        assertFalse(isResumableRemoteWhisper(offline))
+        assertFalse(canRunWhisperJob(offline))
+        assertTrue(canRunWhisperJob(offline.copy(localPath = "/audio")))
+    }
+
+    @Test
     fun emptyAddressUsesTheOfficialOnlineBase() {
         assertEquals(QWEN_WHISPER_BASE, effectiveWhisperBase(WHISPER_MODEL_QWEN, null))
         assertEquals(QWEN_WHISPER_BASE, effectiveWhisperBase(WHISPER_MODEL_QWEN, "http://192.168.1.20:9000"))

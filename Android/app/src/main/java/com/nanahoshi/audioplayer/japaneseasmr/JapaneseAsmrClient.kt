@@ -83,7 +83,12 @@ class JapaneseAsmrClient(
         }
     }
 
-    suspend fun article(postId: String, expectedRj: String? = null, refresh: Boolean = false): JaArticle {
+    suspend fun article(
+        postId: String,
+        expectedRj: String? = null,
+        refresh: Boolean = false,
+        allowLegacy: Boolean = false,
+    ): JaArticle {
         require(postId.isNotEmpty() && postId.all { it in '0'..'9' })
         if (refresh) invalidate(postId)
         val article = withTimeoutOrNull(30_000) {
@@ -91,8 +96,8 @@ class JapaneseAsmrClient(
                 cachedArticle(postId) ?: withContext(Dispatchers.IO) {
                     val (html, url) = fetchPage(postUrl(postId))
                     if (!isJaBrowserPage(url) || jaPostId(url) != postId) throw JapaneseAsmrException(JaFailure.IDENTITY)
-                    parseJaArticle(html, postId, url)
-                }.also { rememberArticle(it, verified = false) }
+                    parseJaArticle(html, postId, url, allowLegacy = allowLegacy)
+                }.also { if (it.media.isNotEmpty()) rememberArticle(it, verified = false) }
             }
         } ?: throw JapaneseAsmrException(JaFailure.CONNECTION)
         if (expectedRj != null && !expectedRj.equals(article.post.rj, ignoreCase = true)) {

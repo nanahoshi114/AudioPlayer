@@ -135,7 +135,10 @@ import com.nanahoshi.audioplayer.bilibili.BilibiliException
 import com.nanahoshi.audioplayer.bilibili.QrPoll
 import com.nanahoshi.audioplayer.bilibili.qrBitmap
 import com.nanahoshi.audioplayer.data.toHttps
+import com.nanahoshi.audioplayer.data.WorkIds
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.DlsitePurchase
+import com.nanahoshi.audioplayer.dlsite.DlsitePurchaseSnapshot
 import com.nanahoshi.audioplayer.asmr.AsmrCatalogItem
 import com.nanahoshi.audioplayer.asmr.AsmrNode
 import com.nanahoshi.audioplayer.asmr.AsmrWork
@@ -171,6 +174,8 @@ import com.nanahoshi.audioplayer.ui.components.ImmersiveWorkScaffold
 import com.nanahoshi.audioplayer.ui.components.InfoNoticeDialog
 import com.nanahoshi.audioplayer.ui.components.LoadMoreOnScrollEnd
 import com.nanahoshi.audioplayer.ui.components.LoadingState
+import com.nanahoshi.audioplayer.ui.components.RoundedProgress
+import com.nanahoshi.audioplayer.ui.components.SearchField
 import com.nanahoshi.audioplayer.ui.components.SecretTextField
 import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
@@ -191,6 +196,7 @@ import com.nanahoshi.audioplayer.ui.library.observeFolderListing
 import com.nanahoshi.audioplayer.ui.library.observeWorkPath
 import com.nanahoshi.audioplayer.ui.library.observeWorkSubtitleTrackIds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -210,34 +216,195 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
-class PurchasesViewModel(app: Application) : AndroidViewModel(app) {
-    private val graph = app.graph()
-    var purchases by mutableStateOf<List<com.nanahoshi.audioplayer.dlsite.DlsitePurchase>>(emptyList())
+enum class PurchaseSort(@param:StringRes val labelRes: Int) {
+    SALES_DATE_DESC(R.string.online_purchases_sort_sales_desc),
+    RELEASE_DESC(R.string.online_purchases_sort_release_desc),
+    UPGRADE_DESC(R.string.online_purchases_sort_upgrade_desc),
+    TITLE_ASC(R.string.online_purchases_sort_title_asc),
+}
+
+internal fun filterAndSortPurchases(
+    items: List<DlsitePurchase>,
+    audioOnly: Boolean,
+    query: String,
+    sort: PurchaseSort,
+): List<DlsitePurchase> {
+    val needle = query.trim()
+    val canonicalNeedle = needle.uppercase().takeIf(WorkIds::matches)?.let(DlsiteClient::canonicalWorkno)
+    val filtered = items.filter { item ->
+        if (audioOnly && !item.workType.equals("SOU", ignoreCase = true)) return@filter false
+        if (needle.isEmpty()) return@filter true
+        item.title.contains(needle, ignoreCase = true) ||
+            item.workno.contains(needle, ignoreCase = true) ||
+            (canonicalNeedle != null && DlsiteClient.canonicalWorkno(item.workno) == canonicalNeedle) ||
+            item.circle.contains(needle, ignoreCase = true) ||
+            item.vas.any { it.contains(needle, ignoreCase = true) }
+    }
+    val comparator = when (sort) {
+        PurchaseSort.SALES_DATE_DESC -> descendingDateComparator { it.salesDate }
+        PurchaseSort.RELEASE_DESC -> descendingDateComparator { it.release }
+        PurchaseSort.UPGRADE_DESC -> descendingDateComparator { it.upgradeDate }
+        PurchaseSort.TITLE_ASC -> compareBy<DlsitePurchase> { it.title.lowercase() }.thenBy { it.workno }
+    }
+    return filtered.sortedWith(comparator)
+}
+
+private fun descendingDateComparator(selector: (DlsitePurchase) -> String): Comparator<DlsitePurchase> =
+    Comparator<DlsitePurchase> { a, b ->
+        val left = selector(a).trim()
+        val right = selector(b).trim()
+        when {
+            left.isEmpty() && right.isEmpty() -> 0
+            left.isEmpty() -> 1
+            right.isEmpty() -> -1
+            else -> right.compareTo(left)
+        }
+    }.thenBy { it.workno }
+
+internal class PurchasesState(
+    private val scope: CoroutineScope,
+    private val hasSession: () -> Boolean,
+    private val readSnapshot: suspend () -> DlsitePurchaseSnapshot?,
+    private val fetchPurchases: suspend (forceFull: Boolean) -> List<DlsitePurchase>,
+    private val resolveError: (Throwable) -> String,
+) {
+    var allPurchases by mutableStateOf<List<DlsitePurchase>>(emptyList())
+        private set
+    var query by mutableStateOf("")
+        private set
+    var audioOnly by mutableStateOf(true)
+        private set
+    var sort by mutableStateOf(PurchaseSort.SALES_DATE_DESC)
         private set
     var loading by mutableStateOf(true)
         private set
+    var syncing by mutableStateOf(false)
+        private set
+    var hasCache by mutableStateOf(false)
+        private set
     var error by mutableStateOf<String?>(null)
         private set
+    private var syncJob: Job? = null
+    private var syncRevision = 0L
 
-    val hasDlsiteSession: Boolean get() = graph.dlsite.hasSession()
+    val visiblePurchases: List<DlsitePurchase>
+        get() = filterAndSortPurchases(allPurchases, audioOnly, query, sort)
 
-    init { if (hasDlsiteSession) reload() else loading = false }
-
-    fun reload() {
-        viewModelScope.launch {
-            loading = true
-            error = null
-            try {
-                purchases = graph.dlsite.purchases()
+    fun start() {
+        if (!hasSession()) {
+            loading = false
+            syncing = false
+            return
+        }
+        val revision = ++syncRevision
+        syncJob?.cancel()
+        loading = true
+        syncing = false
+        error = null
+        syncJob = scope.launch {
+            val snapshot = try {
+                readSnapshot()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (failure: Exception) {
-                error = getApplication<Application>().resolveUserError(failure, R.string.online_purchases_read_failed)
-            } finally {
+            } catch (_: Exception) {
+                null
+            }
+            if (revision != syncRevision) return@launch
+            if (snapshot != null) {
+                allPurchases = snapshot.items
+                hasCache = true
                 loading = false
+                syncing = true
+            }
+            runSync(revision = revision, forceFull = false)
+        }
+    }
+
+    fun reload(forceFull: Boolean = false) {
+        if (!hasSession()) {
+            loading = false
+            syncing = false
+            return
+        }
+        val revision = ++syncRevision
+        syncJob?.cancel()
+        if (hasCache) {
+            loading = false
+            syncing = true
+        } else {
+            loading = true
+            syncing = false
+        }
+        error = null
+        syncJob = scope.launch {
+            runSync(revision = revision, forceFull = forceFull)
+        }
+    }
+
+    fun updateQuery(value: String) {
+        query = value
+    }
+
+    fun changeAudioOnly(value: Boolean) {
+        audioOnly = value
+    }
+
+    fun chooseSort(value: PurchaseSort) {
+        sort = value
+    }
+
+    private suspend fun runSync(revision: Long, forceFull: Boolean) {
+        try {
+            val fresh = fetchPurchases(forceFull)
+            if (revision != syncRevision) return
+            allPurchases = fresh
+            hasCache = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (revision == syncRevision) error = resolveError(failure)
+        } finally {
+            if (revision == syncRevision) {
+                loading = false
+                syncing = false
             }
         }
     }
+}
+
+class PurchasesViewModel(app: Application) : AndroidViewModel(app) {
+    private val graph = app.graph()
+    private val state = PurchasesState(
+        scope = viewModelScope,
+        hasSession = { graph.dlsite.hasSession() },
+        readSnapshot = { graph.dlsite.cachedPurchasesSnapshot() },
+        fetchPurchases = { forceFull -> graph.dlsite.purchases(forceFull) },
+        resolveError = { getApplication<Application>().resolveUserError(it, R.string.online_purchases_read_failed) },
+    )
+
+    val allPurchases: List<DlsitePurchase> get() = state.allPurchases
+    val visiblePurchases: List<DlsitePurchase> get() = state.visiblePurchases
+    val query: String get() = state.query
+    val audioOnly: Boolean get() = state.audioOnly
+    val sort: PurchaseSort get() = state.sort
+    val loading: Boolean get() = state.loading
+    val syncing: Boolean get() = state.syncing
+    val hasCache: Boolean get() = state.hasCache
+    val error: String? get() = state.error
+
+    val hasDlsiteSession: Boolean get() = graph.dlsite.hasSession()
+
+    init {
+        state.start()
+    }
+
+    fun reload(forceFull: Boolean = false) = state.reload(forceFull)
+
+    fun updateQuery(value: String) = state.updateQuery(value)
+
+    fun changeAudioOnly(value: Boolean) = state.changeAudioOnly(value)
+
+    fun chooseSort(value: PurchaseSort) = state.chooseSort(value)
 }
 
 @Composable
@@ -246,30 +413,54 @@ fun PurchasesScreen(
     onOpenWork: (String) -> Unit,
     viewModel: PurchasesViewModel = viewModel(),
 ) {
+    var overflowMenu by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     Column(Modifier.fillMaxSize()) {
         AppTopBar(
             title = stringResource(R.string.mine_purchases_title),
             onBack = onBack,
             actions = {
                 IconButton(
-                    onClick = viewModel::reload,
-                    enabled = !viewModel.loading && viewModel.hasDlsiteSession,
+                    onClick = { viewModel.reload() },
+                    enabled = !viewModel.loading && !viewModel.syncing && viewModel.hasDlsiteSession,
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.a11y_refresh))
                 }
+                Box {
+                    IconButton(
+                        onClick = { overflowMenu = true },
+                        enabled = viewModel.hasDlsiteSession,
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_more_actions))
+                    }
+                    DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.online_purchases_full_sync)) },
+                            enabled = viewModel.hasDlsiteSession,
+                            onClick = {
+                                overflowMenu = false
+                                viewModel.reload(forceFull = true)
+                            },
+                        )
+                    }
+                }
             },
         )
+        if (viewModel.hasCache && viewModel.syncing) {
+            RoundedProgress(progress = null)
+        }
         when {
-            viewModel.loading && viewModel.purchases.isEmpty() -> LoadingState(
+            viewModel.loading && viewModel.allPurchases.isEmpty() -> LoadingState(
                 stringResource(R.string.mine_purchases_loading),
                 Modifier.weight(1f).fillMaxWidth(),
             )
-            viewModel.error != null && viewModel.purchases.isEmpty() -> ErrorState(
+            viewModel.error != null && viewModel.allPurchases.isEmpty() -> ErrorState(
                 viewModel.error!!,
-                onRetry = viewModel::reload,
+                onRetry = { viewModel.reload() },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            viewModel.purchases.isEmpty() -> EmptyState(
+            viewModel.allPurchases.isEmpty() -> EmptyState(
                 title = stringResource(R.string.online_empty_purchases_title),
                 message = stringResource(
                     if (viewModel.hasDlsiteSession) R.string.online_empty_purchases_message
@@ -277,29 +468,96 @@ fun PurchasesScreen(
                 ),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
-            else -> LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                if (viewModel.loading) {
-                    item(key = "loading") { LoadingState(stringResource(R.string.mine_purchases_loading)) }
-                } else if (viewModel.error != null) {
-                    item(key = "error") { ErrorState(viewModel.error!!, viewModel::reload) }
-                }
-                items(viewModel.purchases, key = { it.workno }) { item ->
-                    WorkCard(
-                        facts = WorkFacts(
-                            title = item.title,
-                            circle = item.circle,
-                            vas = item.vas,
-                            tags = emptyList(),
-                            release = item.release,
-                            sourceId = item.workno,
-                        ),
-                        coverUrl = item.coverUrl,
-                        onClick = { onOpenWork(item.workno) },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            else -> {
+                SearchField(
+                    value = viewModel.query,
+                    onValueChange = viewModel::updateQuery,
+                    placeholder = stringResource(R.string.online_purchases_search_hint),
+                    onSearch = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = viewModel.audioOnly,
+                        onClick = { viewModel.changeAudioOnly(!viewModel.audioOnly) },
+                        label = {
+                            Text(
+                                stringResource(R.string.online_purchases_audio_only),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
+                    DropdownFilterButton(
+                        options = PurchaseSort.entries,
+                        selected = viewModel.sort,
+                        optionLabel = { stringResource(it.labelRes) },
+                        onSelect = viewModel::chooseSort,
+                    )
+                }
+                viewModel.error?.let { ErrorState(it, onRetry = { viewModel.reload() }) }
+                val visible = viewModel.visiblePurchases
+                if (visible.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        when {
+                            viewModel.query.isNotBlank() -> EmptyState(
+                                title = stringResource(R.string.online_purchases_empty_search_title),
+                                message = stringResource(R.string.online_purchases_empty_search_message),
+                                actionLabel = stringResource(R.string.online_purchases_clear_search),
+                                onAction = { viewModel.updateQuery("") },
+                            )
+                            viewModel.audioOnly -> EmptyState(
+                                title = stringResource(R.string.online_purchases_empty_audio_title),
+                                message = stringResource(R.string.online_purchases_empty_audio_message),
+                                actionLabel = stringResource(R.string.online_purchases_show_all),
+                                onAction = { viewModel.changeAudioOnly(false) },
+                            )
+                            else -> EmptyState(
+                                title = stringResource(R.string.online_empty_purchases_title),
+                                message = stringResource(R.string.online_empty_purchases_message),
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        items(visible, key = { it.workno }) { item ->
+                            val purchaseDate = item.salesDate.trim().take(10)
+                            val typeCode = item.workType.trim().uppercase()
+                            val extraBadges = buildList {
+                                if (purchaseDate.isNotEmpty()) {
+                                    add(BadgeItem(purchaseDate, MaterialTheme.colorScheme.secondary))
+                                }
+                                if (typeCode.isNotEmpty() && typeCode != "SOU") {
+                                    add(BadgeItem(typeCode, MaterialTheme.colorScheme.tertiary))
+                                }
+                            }
+                            WorkCard(
+                                facts = WorkFacts(
+                                    title = item.title,
+                                    circle = item.circle,
+                                    vas = item.vas,
+                                    tags = emptyList(),
+                                    release = item.release,
+                                    sourceId = item.workno,
+                                ),
+                                coverUrl = item.coverUrl,
+                                extraBadges = extraBadges,
+                                onClick = { onOpenWork(item.workno) },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

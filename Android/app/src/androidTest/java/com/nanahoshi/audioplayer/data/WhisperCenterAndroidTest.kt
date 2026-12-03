@@ -1,9 +1,13 @@
 package com.nanahoshi.audioplayer.data
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.db.AppDatabase
@@ -29,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -37,6 +42,32 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class WhisperCenterAndroidTest {
+    @Test
+    @SdkSuppress(minSdkVersion = 37)
+    fun queuedAndResumedQwen3JobsFailWhenLocalNetworkPermissionIsMissing() = runBlocking {
+        Fixture().use { fixture ->
+            assumeTrue(fixture.app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
+            val audio = File(fixture.app.filesDir, "local-network.wav").apply { writeText("audio") }
+            val remote = encodeQwen3RemoteJob(Qwen3RemoteJob(
+                "job", "/v1/audio/transcriptions/jobs/job", "/v1/audio/transcriptions/jobs/job/result",
+            ))
+            for (remoteId in listOf(null, remote)) {
+                val job = WhisperJobEntity(
+                    title = "audio", fingerprint = "fixture", trackId = null,
+                    localPath = audio.path.takeIf { remoteId == null }, remoteJobId = remoteId,
+                    status = if (remoteId == null) DownloadStatus.QUEUED else DownloadStatus.RUNNING,
+                    progress = 0f, error = null, awaitRemoteUrl = null,
+                    model = WHISPER_MODEL_QWEN3, endpoint = "http://127.0.0.1:18001",
+                )
+                val id = fixture.db.whisper().insert(job)
+                WhisperJobRunner(fixture.whisper).runWork(WhisperCenter.SubtitleWork(job.copy(id = id), translate = false))
+                val failed = fixture.db.whisper().get(id)
+                assertEquals(DownloadStatus.FAILED, failed?.status)
+                assertEquals(fixture.app.getString(R.string.whisper_error_local_network), failed?.error)
+            }
+        }
+    }
+
     @Test
     fun retryRehashesAReplacedLocalAudioFile() = runBlocking {
         Fixture().use { fixture ->

@@ -161,7 +161,7 @@ class JapaneseAsmrTest {
             <audio title="Track 1" descr="same"><source src="https://files.example/b.m3u8?t=x"></audio>
         """), "135575")
         assertEquals(listOf(JaMediaKind.DIRECT, JaMediaKind.HLS), multiple.media.map { it.kind })
-        assertTrue(multiple.media.all { it.chapters.isEmpty() && it.key.startsWith("p:") })
+        assertTrue(multiple.media.all { it.chapters?.isEmpty() == true && it.key.startsWith("p:") })
         assertNotEquals(multiple.media.first().key, multiple.media.last().key)
     }
 

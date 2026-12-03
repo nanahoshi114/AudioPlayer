@@ -22,6 +22,8 @@ import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.playback.encodeGeneratedCues
 import com.nanahoshi.audioplayer.playback.canGenerateTranslation
 import com.nanahoshi.audioplayer.playback.hasTranslation
+import com.nanahoshi.audioplayer.playback.legacyJaWorkOverlay
+import com.nanahoshi.audioplayer.playback.sourceFingerprint
 import com.nanahoshi.audioplayer.playback.parseGeneratedSubtitles
 import com.nanahoshi.audioplayer.playback.usesJapaneseCorrection
 import com.nanahoshi.audioplayer.playback.subtitleSourceFingerprint
@@ -58,6 +60,7 @@ class TranslateCenter internal constructor(
     private val recovery: Job,
     internal val progress: TaskProgressCenter = TaskProgressCenter(db),
     http: OkHttpClient = HttpRoots.shared,
+    private val workContextResolver: WorkContextResolver? = null,
     private val notice: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
@@ -160,7 +163,7 @@ class TranslateCenter internal constructor(
                 if (db.whisper().startQueuedTranslation(jobId) == 0) throw CancellationException()
                 val config = credentials.translateConfig()
                 report.metadata(config.model, appContext.getString(config.platform.labelRes))
-                report.phase(ProgressPhase.TRANSLATING)
+                report.phase(ProgressPhase.PREPARING)
                 val ticket = calls.prepare("whisper-$jobId", report)
                 calls.cancelWithCoroutine(ticket) { applyGenerated(jobId, fingerprint, ticket, report, config) }
             }
@@ -185,10 +188,11 @@ class TranslateCenter internal constructor(
             val cues = document.cues
             if (cues.isEmpty() || !canGenerateTranslation(document.displayCues, document.language)) return appContext.getString(R.string.translate_nothing)
             if (!whisperTranslating(jobId)) throw CancellationException()
-            val translated = translateAll(cues, document.language, MergeLimits.forModel(document.origin?.model), ticket, config)
+            val workContext = memoizedWorkContext(report) { workContextResolver?.resolveForWhisperJob(job) }
+            val translated = translateAll(cues, document.language, MergeLimits.forModel(document.origin?.model), ticket, config, workContext)
             val lines = translated.cues ?: return appContext.resolveNoUrl(translated.detail, R.string.translate_status_failed)
             if (!whisperTranslating(jobId)) throw CancellationException()
-            val finished = finishWithPolish(lines, ticket, config) { whisperTranslating(jobId) }
+            val finished = finishWithPolish(lines, ticket, config, workContext) { whisperTranslating(jobId) }
             if (!whisperTranslating(jobId)) throw CancellationException()
             ticket.progress?.phase(ProgressPhase.SAVING_TRANSLATION)
             if (!commitTranslated(jobId, fingerprint, document, finished, report)) return appContext.getString(R.string.translate_subtitle_updated)
@@ -352,10 +356,13 @@ class TranslateCenter internal constructor(
         val fingerprint = loaded.generatedFingerprint
         val target = if (fingerprint != null) SubtitleTranslationTarget.GENERATED else SubtitleTranslationTarget.OVERLAY
         val filename = outputFilename(row, loaded)
+        val migrateFilename = target == SubtitleTranslationTarget.OVERLAY && job.canMigrateLegacyOverlay(
+            inputFingerprint, subtitles.legacyJaWorkOverlay(row, subtitles.sourceFingerprint(loaded.sourceCues))?.name,
+        )
         if ((job.targetKind != null && job.targetKind != target) ||
-            (job.outputFilename != null && job.outputFilename != filename)
+            (job.outputFilename != null && job.outputFilename != filename && !migrateFilename)
         ) throw UserFacingException(TextRef.Res(R.string.translate_updated_restart))
-        if (job.sourceFingerprint == null || job.targetKind == null || job.outputFilename == null) {
+        if (job.sourceFingerprint == null || job.targetKind == null || job.outputFilename == null || migrateFilename) {
             val captured = withSubmissionLock {
                 db.withTransaction {
                     if (fingerprint != null && (db.whisper().activeTranslation(fingerprint) != null ||
@@ -368,16 +375,20 @@ class TranslateCenter internal constructor(
         }
         val ticket = calls.prepare("row-$id", report)
         val lines = calls.cancelWithCoroutine(ticket) {
+            val workContext = memoizedWorkContext(report) { workContextResolver?.resolveForRow(row, job) }
             when (task) {
                 SubtitleTask.POLISH -> {
                     if (!loaded.unshiftedCues.hasTranslation()) throw UserFacingException(TextRef.Res(R.string.translate_no_polish_text))
-                    val polished = polishAll(loaded.unshiftedCues, ticket, config)
+                    val polished = polishAll(loaded.unshiftedCues, ticket, config, workContext)
                     polished.cues ?: throw UserFacingException(polished.detail)
                 }
                 else -> {
                     if (!loaded.canTranslate) throw UserFacingException(TextRef.Res(R.string.translate_no_text))
-                    val translated = translateAll(loaded.sourceCues, loaded.language, MergeLimits.forModel(loaded.origin?.model), ticket, config)
-                    finishWithPolish(translated.cues ?: throw UserFacingException(translated.detail), ticket, config) {
+                    val translated = translateAll(
+                        loaded.sourceCues, loaded.language, MergeLimits.forModel(loaded.origin?.model), ticket, config, workContext,
+                    )
+                    val cues = translated.cues ?: throw UserFacingException(translated.detail)
+                    finishWithPolish(cues, ticket, config, workContext) {
                         translationActive(id)
                     }
                 }
@@ -454,7 +465,7 @@ class TranslateCenter internal constructor(
             source = track?.source ?: if (job.bvid != null) TrackSource.BILIBILI else TrackSource.LOCAL,
             title = job.title, artist = track?.artist, durationMs = track?.durationMs ?: 0L,
             coverUri = track?.coverUri, localUri = track?.localUri ?: job.localUri, bvid = job.bvid ?: track?.bvid,
-            cid = job.cid ?: track?.cid, page = track?.page, remoteUrl = job.remoteUrl,
+            cid = job.cid ?: track?.cid, page = track?.page, remoteUrl = job.remoteUrl ?: track?.remoteUrl,
             referer = null, workno = job.bvid, fileKey = job.cid?.toString(),
         )
     }
@@ -470,23 +481,44 @@ class TranslateCenter internal constructor(
         return File(File(appContext.filesDir, "subtitles"), "$safe.json")
     }
 
+    private fun memoizedWorkContext(report: TaskReporter?, load: suspend () -> String?): suspend () -> String? {
+        var loaded = false
+        var context: String? = null
+        return {
+            if (!loaded) {
+                report?.phase(ProgressPhase.PREPARING)
+                context = try {
+                    load()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                loaded = true
+            }
+            context
+        }
+    }
+
     private suspend fun finishWithPolish(
         cues: List<SubtitleCue>,
         ticket: InflightCalls.Ticket,
         config: TranslateConfig,
+        loadWorkContext: suspend () -> String?,
         stillActive: suspend () -> Boolean,
     ): List<SubtitleCue> {
         if (!credentials.translateAutoPolish()) return cues
         if (!stillActive()) throw CancellationException()
-        val polished = polishAll(cues, ticket, config).cues ?: run { ticket.progress?.polishFallback(); return cues }
+        val polished = polishAll(cues, ticket, config, loadWorkContext).cues ?: run { ticket.progress?.polishFallback(); return cues }
         if (!stillActive()) throw CancellationException()
         return polished
     }
 
-    private fun polishAll(
+    private suspend fun polishAll(
         cues: List<SubtitleCue>,
         ticket: InflightCalls.Ticket,
         config: TranslateConfig,
+        loadWorkContext: suspend () -> String?,
     ): TranslatedCues {
         val updated = cues.toMutableList()
         val indexed = cues.mapIndexedNotNull { index, cue ->
@@ -495,12 +527,13 @@ class TranslateCenter internal constructor(
         }
         if (indexed.isEmpty()) return TranslatedCues(cues)
         val batches = indexed.chunked(BATCH)
+        val context = loadWorkContext()
         ticket.progress?.phase(ProgressPhase.POLISHING)
         ticket.progress?.units(0, indexed.size.toLong())
         var processed = 0L
         batches.forEachIndexed { batchIndex, batch ->
             ticket.progress?.batch(batchIndex + 1, batches.size)
-            val reply = client.polish(batch.map { it.second }, ticket, config)
+            val reply = client.polish(batch.map { it.second }, ticket, config, context)
             val lines = reply.lines
             if (lines == null || lines.size != batch.size) return TranslatedCues(detail = failureDetail(reply.error, reply.raw, reply.diagnostic))
             batch.forEachIndexed { offset, (index, _) ->
@@ -514,12 +547,13 @@ class TranslateCenter internal constructor(
         return TranslatedCues(updated)
     }
 
-    private fun translateAll(
+    private suspend fun translateAll(
         cues: List<SubtitleCue>,
         language: String?,
         limits: MergeLimits,
         ticket: InflightCalls.Ticket,
         config: TranslateConfig,
+        loadWorkContext: suspend () -> String?,
     ): TranslatedCues {
         val updated = mutableListOf<SubtitleCue>()
         val options = if (usesJapaneseCorrection(cues, language)) {
@@ -530,6 +564,7 @@ class TranslateCenter internal constructor(
         } else {
             JapaneseTranslateOptions()
         }
+        val context = if (options.proofread) loadWorkContext() else null
         val structured = options.usesStructuredProtocol
         val autoCorrect = options.merge && credentials.translateAutoCorrect()
         val batches = cues.chunked(if (structured) JAPANESE_BATCH else BATCH)
@@ -542,16 +577,18 @@ class TranslateCenter internal constructor(
             if (structured) {
                 // 每批最多 2 次请求：首次 + 一次后续（结构损坏盲目重试，或软违规定向调优）。
                 // 同 ticket 连续请求安全（前一个 call 已 end）；取消以异常传播，不会误入后续请求。
-                val first = client.translateJapanese(batch, limits, ticket, options, config)
+                val first = client.translateJapanese(batch, limits, ticket, options, config, context)
                 val delivered = if (first.cues == null) {
                     ticket.progress?.retry()
-                    val retry = client.translateJapanese(batch, limits, ticket, options, config)
+                    val retry = client.translateJapanese(batch, limits, ticket, options, config, context)
                     retry.cues ?: return TranslatedCues(detail = failureDetail(retry.error, retry.raw, retry.diagnostic))
                 } else if (first.violations.isNotEmpty() && autoCorrect) {
                     // 调优只能改善交付：结构损坏时回退首次结果，软限制违规直接交付。
                     ticket.progress?.retry()
                     ticket.progress?.phase(ProgressPhase.CORRECTING)
-                    val corrected = client.correctJapanese(batch, limits, first.raw.orEmpty(), first.violations, ticket, options, config)
+                    val corrected = client.correctJapanese(
+                        batch, limits, first.raw.orEmpty(), first.violations, ticket, options, config, context,
+                    )
                     corrected.cues ?: first.cues
                 } else {
                     first.cues
@@ -586,20 +623,27 @@ private class TranslatedCues(
 internal val TranslationJobEntity.operation: SubtitleTask
     get() = if (kind == SubtitleTask.POLISH.name) SubtitleTask.POLISH else SubtitleTask.TRANSLATE
 
+internal fun TranslationJobEntity.canMigrateLegacyOverlay(inputFingerprint: String, legacyFilename: String?): Boolean =
+    sourceFingerprint == inputFingerprint && legacyFilename != null && outputFilename == legacyFilename
+
+private fun String?.isJaOverlayIdentity(): Boolean =
+    this?.startsWith("japaneseasmr://audio?") == true || isJaStoredFileIdentity()
+
 internal fun TranslationJobEntity.matches(row: QueuedTrack, fingerprint: String?): Boolean = when {
     generatedFingerprint != null && fingerprint != null -> generatedFingerprint == fingerprint
     bvid != null && cid != null -> row.source == TrackSource.BILIBILI &&
         bvid == (row.bvid ?: row.workno) && cid == (row.cid ?: row.fileKey?.toLongOrNull())
-    remoteUrl?.startsWith("japaneseasmr://audio?") == true -> remoteUrl == row.jaAudioIdentity()
+    remoteUrl.isJaOverlayIdentity() -> remoteUrl == row.jaAudioIdentity()
     trackId != null -> trackId == row.trackId
     remoteUrl != null -> remoteUrl == row.remoteUrl
     localUri != null -> localUri == row.localUri
     else -> queueItemId == row.queueItemId
 }
 
-private fun TranslationJobEntity.sameTarget(other: TranslationJobEntity): Boolean = when {
+internal fun TranslationJobEntity.sameTarget(other: TranslationJobEntity): Boolean = when {
     generatedFingerprint != null || other.generatedFingerprint != null ->
         generatedFingerprint != null && generatedFingerprint == other.generatedFingerprint
+    remoteUrl.isJaOverlayIdentity() || other.remoteUrl.isJaOverlayIdentity() -> remoteUrl == other.remoteUrl
     bvid != null && cid != null -> bvid == other.bvid && cid == other.cid
     trackId != null -> trackId == other.trackId
     remoteUrl != null -> remoteUrl == other.remoteUrl

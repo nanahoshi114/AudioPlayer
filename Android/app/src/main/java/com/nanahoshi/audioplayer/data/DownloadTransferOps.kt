@@ -11,6 +11,8 @@ import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteArchiveException
 import com.nanahoshi.audioplayer.dlsite.DlsiteArchiveFailureKind
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
+import com.nanahoshi.audioplayer.dlsite.SignedPlayFile
+import com.nanahoshi.audioplayer.dlsite.dlsiteMediaClient
 import com.nanahoshi.audioplayer.japaneseasmr.JA_WORK_DOWNLOAD
 import com.nanahoshi.audioplayer.japaneseasmr.JaFailure
 import com.nanahoshi.audioplayer.japaneseasmr.JaMediaKind
@@ -41,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.CookieJar
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
@@ -50,6 +53,8 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
     private val db get() = center.db
     private val appContext get() = center.appContext
     private val filesDir get() = center.filesDir
+    private val dlsiteMediaHttp by lazy { dlsiteMediaClient(center.transferHttp) }
+    private val dlsiteTrialHttp by lazy { center.transferHttp.newBuilder().cookieJar(CookieJar.NO_COOKIES).build() }
 
     suspend fun downloadOne(snapshot: DownloadEntity) = supervisorScope {
         val job = db.withTransaction {
@@ -124,7 +129,13 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
             }
             report.phase(ProgressPhase.RESOLVING)
             val dlsiteTrack = track.source == TrackSource.DLSITE
-            var signed = if (dlsiteTrack) signedTrack(track) else null
+            val dlsitePlay = dlsiteTrack && !rawFileKey(track.fileHash).isNullOrBlank()
+            var signed = if (dlsitePlay) signedTrack(track) else null
+            val http = when {
+                dlsitePlay -> dlsiteMediaHttp
+                dlsiteTrack -> dlsiteTrialHttp
+                else -> center.transferHttp
+            }
             var url = signed?.url ?: resolveUrl(track, refresh = false)
             val dest = destination(track)
             dest.parentFile?.mkdirs()
@@ -139,15 +150,15 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
                     .header("Referer", if (dlsiteTrack) DlsiteClient.PLAY_REFERER else com.nanahoshi.audioplayer.asmr.AsmrClient.REFERER)
                     .apply {
                         if (dlsiteTrack) {
-                            signed?.cookie?.let { header("Cookie", it) }
+                            signed?.let { tag(SignedPlayFile::class.java, it) }
                         } else {
                             header("Origin", com.nanahoshi.audioplayer.asmr.AsmrClient.ORIGIN)
                         }
                     }
                     .build()
-                val expired = center.transferHttp.newCall(request).withResponse { response ->
+                val expired = http.newCall(request).withResponse { response ->
                     if (response.code == 401) throw UserFacingException(TextRef.Res(R.string.download_login_expired))
-                    if ((response.code == 403 || response.code == 404) && !refreshed) return@withResponse true
+                    if ((response.code == 403 || response.code == 404) && !refreshed && (!dlsiteTrack || dlsitePlay)) return@withResponse true
                     if (!response.isSuccessful) throw UserFacingException(TextRef.Res(R.string.download_failed_generic))
                     val body = response.body ?: throw UserFacingException(TextRef.Res(R.string.download_failed_generic))
                     val expectedTotal = fullGetExpectedTotal(response, body, R.string.download_incomplete_audio)
@@ -181,8 +192,8 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
                 refreshed = true
                 report.retry()
                 report.phase(ProgressPhase.RESOLVING)
-                if (dlsiteTrack) {
-                    signed = signedTrack(track)
+                if (dlsitePlay) {
+                    signed = signedTrack(track, failedSign = signed)
                     url = signed.url
                 } else {
                     url = resolveUrl(track, refresh = true)
@@ -228,6 +239,8 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
                 error is JapaneseAsmrException -> appContext.resolveNoUrl(error.userText, R.string.download_failed_generic)
                 error is YouTubeException -> appContext.resolveNoUrl(error.userTextOr(R.string.download_youtube_audio_failed), R.string.download_youtube_audio_failed)
                 job.source == TrackSource.YOUTUBE.name -> appContext.getString(R.string.download_youtube_audio_failed)
+                job.source == TrackSource.DLSITE.name && error is IOException ->
+                    appContext.getString(R.string.download_save_audio_failed)
                 error is IOException -> appContext.resolveNoUrl(error.userTextOr(R.string.download_save_audio_failed), R.string.download_save_audio_failed)
                 else -> appContext.resolveNoUrl(error.userTextOr(R.string.download_failed_generic), R.string.download_failed_generic)
             }
@@ -532,10 +545,10 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
         }
     }
 
-    private suspend fun signedTrack(track: TrackEntity): com.nanahoshi.audioplayer.dlsite.SignedPlayFile {
+    private suspend fun signedTrack(track: TrackEntity, failedSign: SignedPlayFile? = null): SignedPlayFile {
         val workno = center.targetResolver.worknoOf(track) ?: throw UserFacingException(TextRef.Res(R.string.download_no_address))
         val fileKey = rawFileKey(track.fileHash) ?: throw UserFacingException(TextRef.Res(R.string.download_no_address))
-        return center.dlsite.signedPlayFile(workno, fileKey)
+        return center.dlsite.signedPlayFile(workno, fileKey, failedSign)
     }
 
     private suspend fun resolveUrl(track: TrackEntity, refresh: Boolean): String {
@@ -603,7 +616,7 @@ internal class DownloadTransferOps(private val center: DownloadCenter) {
     private fun looksLikeHtml(bytes: ByteArray, count: Int): Boolean {
         val text = bytes.copyOf(count.coerceAtMost(512))
             .toString(Charsets.UTF_8)
-            .trimStart('﻿', ' ', '\n', '\r', '\t')
+            .trimStart('\uFEFF', ' ', '\n', '\r', '\t')
             .lowercase()
         return text.startsWith("<!doctype") || text.startsWith("<html")
     }

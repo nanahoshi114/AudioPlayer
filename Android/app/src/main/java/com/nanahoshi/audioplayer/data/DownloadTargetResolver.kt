@@ -18,7 +18,14 @@ internal class DownloadTargetResolver(private val center: DownloadCenter) {
 
     internal data class LibraryTarget(val trackId: Long, val folderId: Long? = null)
 
+    internal data class JapaneseRemoteCopy(val persistedPath: String?, val readablePath: String?)
+
     suspend fun libraryTrack(row: QueuedTrack): TrackEntity? {
+        if (row.remoteUrl.isJaSplitIdentity()) {
+            val id = db.jaSplitEntry(row.remoteUrl)?.trackId ?: return null
+            return db.tracks().getById(id)
+                ?.takeIf { it.source == TrackSource.JAPANESE_ASMR && it.remoteUrl == row.remoteUrl }
+        }
         row.trackId?.let { id ->
             db.tracks().getById(id)?.takeIf { it.source == row.source }?.let { return it }
         }
@@ -36,7 +43,7 @@ internal class DownloadTargetResolver(private val center: DownloadCenter) {
     }
 
     suspend fun japaneseRoot(row: QueuedTrack): Long? {
-        if (row.source != TrackSource.JAPANESE_ASMR) return null
+        if (row.source != TrackSource.JAPANESE_ASMR || row.remoteUrl.isJaSplitIdentity()) return null
         val postId = row.workno ?: return null
         val post = db.japaneseAsmr().post(postId)
         val rj = post?.rj ?: library.japaneseAsmr.cachedArticle(postId)?.post?.rj ?: return null
@@ -169,13 +176,22 @@ internal class DownloadTargetResolver(private val center: DownloadCenter) {
     }
 
     suspend fun savedRemotePath(source: TrackSource, workKey: String, fileKey: String?): String? = withContext(Dispatchers.IO) {
-        if (source == TrackSource.JAPANESE_ASMR) return@withContext localCopy(source.name, workKey, fileKey)
+        if (source == TrackSource.JAPANESE_ASMR) return@withContext japaneseRemoteCopy(workKey, fileKey).readablePath
         val key = canonicalWorkKey(workKey)
         if (source == TrackSource.DLSITE && !fileKey.isNullOrBlank()) {
             db.dlsiteOriginals().entryForPlay(key, rawFileKey(fileKey) ?: fileKey)?.localPath
                 ?.takeIf { File(it).isFile }?.let { return@withContext it }
         }
         workKeys(workKey).firstNotNullOfOrNull { candidate -> localCopy(source.name, candidate, fileKey) }
+    }
+
+    suspend fun japaneseRemoteCopy(workKey: String, fileKey: String?): JapaneseRemoteCopy = withContext(Dispatchers.IO) {
+        if (fileKey.isNullOrBlank()) return@withContext JapaneseRemoteCopy(null, null)
+        val paths = db.downloads().finishedForWork(TrackSource.JAPANESE_ASMR.name, workKey)
+            .filter { it.fileKey == fileKey }
+            .mapNotNull { it.localPath?.takeIf(String::isNotBlank) }
+        val readable = paths.firstOrNull { File(it).let { file -> file.isFile && file.length() > 0 } }
+        JapaneseRemoteCopy(persistedPath = readable ?: paths.firstOrNull(), readablePath = readable)
     }
 
     suspend fun downloadedKeys(source: TrackSource, workKey: String): Set<String> = withContext(Dispatchers.IO) {
@@ -199,7 +215,7 @@ internal class DownloadTargetResolver(private val center: DownloadCenter) {
     private suspend fun localCopy(source: String, workKey: String, fileKey: String?): String? {
         if (fileKey.isNullOrBlank()) return null
         return db.downloads().finishedForWork(source, workKey)
-            .firstOrNull { (if (source == TrackSource.JAPANESE_ASMR.name) it.fileKey else rawFileKey(it.fileKey)) == fileKey && File(it.localPath.orEmpty()).length() > 0L && !it.localPath.isNullOrBlank() && File(it.localPath).isFile }
+            .firstOrNull { rawFileKey(it.fileKey) == fileKey && File(it.localPath.orEmpty()).length() > 0L && !it.localPath.isNullOrBlank() && File(it.localPath).isFile }
             ?.localPath
     }
 

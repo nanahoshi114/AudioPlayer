@@ -310,6 +310,7 @@ data class PlaylistTrack(
     val page: Int?,
     val youtubeVideoId: String? = null,
     val folderId: Long? = null,
+    val remoteUrl: String? = null,
 ) {
     fun toTrack() = TrackEntity(
         id = trackId,
@@ -323,6 +324,7 @@ data class PlaylistTrack(
         cid = cid,
         page = page,
         addedAt = 0,
+        remoteUrl = remoteUrl,
         youtubeVideoId = youtubeVideoId,
     )
 }

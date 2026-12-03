@@ -75,13 +75,19 @@ class DlsiteArchiveClient internal constructor(
         try {
             withContext(Dispatchers.IO) {
                 val context = currentCoroutineContext()
-                val originalSession = mergeDlsiteCookies(session())
-                if (originalSession.isBlank()) throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_error_login_required))
+                var checkedSession = session()
+                val store = DlsiteCookieStore.deserialize(checkedSession)
+                val originalSession = store.normalizedSession()
+                if (originalSession.isEmpty()) throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_error_login_required))
                 val checked = {
                     context.ensureActive()
                     checkCancelled()
-                    if (mergeDlsiteCookies(session()) != originalSession) {
-                        throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_account_changed))
+                    val current = session()
+                    if (current != checkedSession) {
+                        if (DlsiteCookieStore.deserialize(current).normalizedSession() != originalSession) {
+                            throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_account_changed))
+                        }
+                        checkedSession = current
                     }
                 }
                 val id = workno.trim().uppercase()
@@ -91,10 +97,9 @@ class DlsiteArchiveClient internal constructor(
                 if ((!stagingDir.isDirectory && !stagingDir.mkdirs()) || stagingDir.isFile) {
                     throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_create_directory))
                 }
-                val jar = ArchiveCookies(originalSession)
                 val client = transport.newBuilder().eventListenerFactory(ProgressNetworkEvents.factory).followRedirects(false)
-                    .followSslRedirects(false).cookieJar(jar).build()
-                val access = Access(client, calls, checked, taskProgress)
+                    .followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES).build()
+                val access = Access(client, DlsiteCookieJar(store), calls, checked, taskProgress)
                 val files = mutableListOf<File>()
                 val names = mutableSetOf<String>()
                 var complete = 0L
@@ -150,6 +155,7 @@ class DlsiteArchiveClient internal constructor(
 
     private class Access(
         private val client: OkHttpClient,
+        private val jar: DlsiteCookieJar,
         private val calls: MutableSet<Call>,
         private val checked: () -> Unit,
         private val progress: TaskReporter?,
@@ -163,12 +169,15 @@ class DlsiteArchiveClient internal constructor(
                     .header("User-Agent", ARCHIVE_USER_AGENT)
                     .header("Referer", DlsiteClient.PLAY_REFERER)
                     .header("Accept-Encoding", "identity")
+                val cookie = jar.headerFor(url)
+                if (cookie.isNotEmpty()) builder.header("Cookie", cookie)
                 if (range != null) builder.header("Range", range)
                 val call = client.newCall(builder.build())
                 calls.add(call)
                 try {
                     call.execute().use { response ->
                         checked()
+                        jar.saveFromResponse(url, Cookie.parseAll(url, response.headers))
                         if (response.code in 300..399) {
                             val target = response.header("Location")?.let(url::resolve)
                                 ?: throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_redirect))
@@ -177,7 +186,10 @@ class DlsiteArchiveClient internal constructor(
                         } else {
                             when (response.code) {
                                 401 -> throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_error_login_expired))
-                                403 -> throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_forbidden))
+                                403 -> throw DlsiteArchiveException(TextRef.Res(
+                                    if (response.isDlsiteCloudflareChallenge()) R.string.dlsite_archive_error_verify
+                                    else R.string.dlsite_archive_error_forbidden,
+                                ))
                                 404 -> throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_unavailable), DlsiteArchiveFailureKind.UNAVAILABLE)
                             }
                             if (!response.isSuccessful && !(range != null && response.code == 416)) {
@@ -355,32 +367,6 @@ class DlsiteArchiveClient internal constructor(
         }
     }
 
-    private class ArchiveCookies(session: String) : CookieJar {
-        private val cookies = mutableListOf<Cookie>()
-        init {
-            // The stored header has no domain information. Seed only the two first-party endpoints.
-            for (host in listOf("play.dlsite.com", "www.dlsite.com")) {
-                for (part in session.split(';')) {
-                    val name = part.substringBefore('=').trim()
-                    val value = part.substringAfter('=', "").trim()
-                    if (name.isBlank() || !part.contains('=')) continue
-                    runCatching { Cookie.Builder().name(name).value(value).hostOnlyDomain(host).secure().build() }
-                        .getOrNull()?.let(cookies::add)
-                }
-            }
-        }
-        @Synchronized override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            cookies.filterNot { isCloudflareCookie(it.name) }.forEach { cookie ->
-                this.cookies.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
-                this.cookies.add(cookie)
-            }
-        }
-        @Synchronized override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            cookies.removeAll { it.expiresAt < System.currentTimeMillis() }
-            return cookies.filter { it.matches(url) }
-        }
-    }
-
     companion object {
         // The mobile agent sends both single and split downloads to /download/filelist/.
         // Original packages require the desktop flow; keep Play/login's agent independent.
@@ -390,11 +376,10 @@ class DlsiteArchiveClient internal constructor(
         private const val PAGE_LIMIT = 512 * 1024
 
         internal fun validateUrl(url: HttpUrl) {
-            val domain = url.host == "dlsite.com" || url.host.endsWith(".dlsite.com")
             if (url.host == "login.dlsite.com" || url.encodedPath.contains("/login")) {
                 throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_error_login_expired))
             }
-            if (url.scheme != "https" || url.port != 443 || !domain || url.username.isNotBlank() || url.password.isNotBlank()) {
+            if (!url.isTrustedDlsiteUrl()) {
                 throw DlsiteArchiveException(TextRef.Res(R.string.dlsite_archive_error_invalid_url))
             }
         }

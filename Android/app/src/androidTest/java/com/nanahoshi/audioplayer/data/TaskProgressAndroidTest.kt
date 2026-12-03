@@ -66,7 +66,7 @@ class TaskProgressAndroidTest {
             assertNull(upgraded.translations().get(translation)!!.progressSummary)
             assertEquals("fixture", upgraded.downloads().get(audio)!!.title)
             fun columns(db: AppDatabase) = buildList {
-                assertEquals(24, db.openHelper.writableDatabase.version)
+                assertEquals(25, db.openHelper.writableDatabase.version)
                 for (table in listOf("downloads", "whisper_jobs", "translation_jobs")) {
                     db.openHelper.writableDatabase.query("PRAGMA table_info($table)").use { cursor ->
                         while (cursor.moveToNext()) add(table + "|" + (1 until cursor.columnCount).joinToString("|") { cursor.getString(it) ?: "NULL" })

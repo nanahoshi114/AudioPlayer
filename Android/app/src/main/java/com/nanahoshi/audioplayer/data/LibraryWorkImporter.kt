@@ -5,6 +5,7 @@ import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.asmr.AsmrNode
 import com.nanahoshi.audioplayer.asmr.AsmrWork
 import com.nanahoshi.audioplayer.asmr.WorkFacts
+import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.JapaneseAsmrMediaEntity
 import com.nanahoshi.audioplayer.data.db.JapaneseAsmrPostEntity
@@ -179,9 +180,21 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
     suspend fun ensureWorkMeta(folderId: Long) = withContext(Dispatchers.IO) {
         val folder = db.folders().get(folderId) ?: return@withContext
         val sourceId = folder.asmrSourceId ?: return@withContext
-        if (!folder.workMeta.isNullOrBlank()) return@withContext
-        db.folders().setWorkMeta(folderId, asmr.facts(sourceId).toJson())
+        val existing = WorkFacts.fromJson(folder.workMeta)
+        if (existing != null && (existing.circle.isNotBlank() || existing.vas.isNotEmpty() ||
+                existing.release.isNotBlank() || existing.asmrAvailable)
+        ) return@withContext
+        val fetched = asmr.facts(sourceId)
+        db.withTransaction {
+            val latest = db.folders().get(folderId) ?: return@withTransaction
+            if (latest.asmrSourceId != sourceId) return@withTransaction
+            val merged = fetched.fillMissingFrom(WorkFacts.fromJson(latest.workMeta))
+            db.folders().setWorkMeta(folderId, merged.toJson())
+        }
     }
+
+    suspend fun backfillWorkMeta(folderId: Long, expectedWorkno: String, incoming: WorkFacts) =
+        db.backfillWorkMeta(folderId, expectedWorkno, incoming)
 
     suspend fun importAsmr(input: String, parentId: Long?) = withContext(Dispatchers.IO) {
         repo.workImportLock.withLock {
@@ -244,6 +257,9 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                     val matches = resolveStoredJaMatches(updated, postId, dao)
                     val visible = updated.media.map { it.key }.toSet()
                     val sync = if (updated.media.isEmpty()) null else fillJapaneseAsmrArticle(requireNotNull(root), updated)
+                    if (updated.media.isEmpty()) {
+                        repo.persistJapaneseChapterSnapshotNow(postId, expected.rj, updated.workChapters)
+                    }
                     val queue = db.queue().snapshot()
                     val stored = resolveStoredJaMatches(updated, postId, dao)
                     for (item in queue) {
@@ -356,6 +372,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                     )
                     fillJapaneseAsmrArticle(root, article).also {
                         jaWorkFiles.restore(root, post.rj)
+                        repo.jaChapterSplits.restore(root, post.rj)
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -375,7 +392,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                 val key = DlsiteClient.canonicalWorkno(rj)
                 for (post in posts.filter { DlsiteClient.canonicalWorkno(it.rj) == key }.distinctBy { it.postId }) {
                     val saved = db.japaneseAsmr().post(post.postId)
-                    if (saved?.rootFolderId != rootId) db.japaneseAsmr().upsertPost(post.entity(rootId))
+                    if (saved?.rootFolderId != rootId) db.japaneseAsmr().upsertPost(post.entity(rootId, saved))
                 }
             }
         }
@@ -424,12 +441,17 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                     val hasAsmr = !asmrWork?.nodes.isNullOrEmpty()
                     if (!(existing != null || hasAsmr || playNodes.isNotEmpty() || article != null)) throw UserFacingException(TextRef.Res(R.string.library_no_valid_source))
                     val sourceFacts = facts.copy(asmrAvailable = hasAsmr || facts.asmrAvailable)
-                    val root = existing ?: createOnlineRoot(sourceFacts, cover, asmrWork?.id)
-                    if (existing != null && hasAsmr) db.folders().setWorkMeta(root.id, sourceFacts.toJson())
+                    val existingFacts = WorkFacts.fromJson(existing?.workMeta)
+                    val mergedFacts = sourceFacts.fillMissingFrom(existingFacts)
+                        .copy(asmrAvailable = hasAsmr || sourceFacts.asmrAvailable || existingFacts?.asmrAvailable == true)
+                    val root = existing ?: createOnlineRoot(mergedFacts, cover, asmrWork?.id)
+                    if (existing != null && (hasAsmr || mergedFacts != existingFacts)) {
+                        db.folders().setWorkMeta(root.id, mergedFacts.toJson())
+                    }
                     (posts + listOfNotNull(article?.post)).distinctBy { it.postId }.forEach { post ->
                         val previous = db.japaneseAsmr().post(post.postId)
                         if (previous?.rootFolderId != root.id) {
-                            db.japaneseAsmr().upsertPost(post.entity(root.id))
+                            db.japaneseAsmr().upsertPost(post.entity(root.id, previous))
                         }
                     }
                     val source = when {
@@ -451,7 +473,11 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                         TrackSource.JAPANESE_ASMR -> fillJapaneseAsmrArticle(root, requireNotNull(article))
                         else -> Unit
                     }
+                    if (article != null && source != TrackSource.JAPANESE_ASMR) {
+                        repo.persistJapaneseChapterSnapshotNow(article.post.postId, article.post.rj, article.workChapters)
+                    }
                     jaWorkFiles.restore(root, facts.sourceId)
+                    repo.jaChapterSplits.restore(root, facts.sourceId)
                     root.id
                 }
             } catch (cancelled: CancellationException) {
@@ -476,21 +502,24 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
         return root.copy(id = db.folders().insert(root))
     }
 
-    private fun JaPostRef.entity(rootId: Long) = JapaneseAsmrPostEntity(
+    private fun JaPostRef.entity(rootId: Long, previous: JapaneseAsmrPostEntity? = null) = JapaneseAsmrPostEntity(
         postId, rootId, null, rj, title, coverUri, publishedAt, url, null,
+        previous?.chapterState, previous?.chapters, previous?.chapterMediaKey,
     )
 
     private suspend fun fillJapaneseAsmrArticle(root: FolderEntity, article: JaArticle): LibraryRepository.JapaneseAsmrImport {
         val dao = db.japaneseAsmr()
         val post = article.post
-        val previous = dao.post(post.postId)?.takeIf { it.rootFolderId == root.id }
-        val entry = post.entity(root.id).copy(
+        val anySaved = dao.post(post.postId)
+        val previous = anySaved?.takeIf { it.rootFolderId == root.id }
+        val entry = post.entity(root.id, anySaved).copy(
             coverUri = post.coverUri ?: previous?.coverUri,
             publishedAt = post.publishedAt ?: previous?.publishedAt,
             articleFolderId = previous?.articleFolderId,
             refreshedAt = System.currentTimeMillis(),
         )
         dao.upsertPost(entry)
+        repo.persistJapaneseChapterSnapshotNow(post.postId, post.rj, article.workChapters)
         val filled = dao.postsForRoot(root.id).filter { candidate ->
             candidate.postId == post.postId || dao.mediaForPost(candidate.postId).any { row ->
                 row.trackId?.let { db.tracks().getById(it) } != null
@@ -544,7 +573,8 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
             }
             dao.upsertMedia(JapaneseAsmrMediaEntity(
                 post.postId, key, trackId, media.kind.name, title, track.durationMs,
-                media.chapters.takeIf { it.isNotEmpty() }?.let { Json.encodeToString(it) },
+                if (media.chapters == null) old[key]?.chapters
+                else media.chapters.takeIf { it.isNotEmpty() }?.let { Json.encodeToString(it) },
                 pathHash = media.pathHash ?: old[key]?.pathHash,
             ))
         }
@@ -694,5 +724,22 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                 )
             }
         }
+    }
+}
+internal suspend fun AppDatabase.backfillWorkMeta(folderId: Long, expectedWorkno: String, incoming: WorkFacts) {
+    withTransaction {
+        val folder = folders().get(folderId) ?: return@withTransaction
+        val sourceId = folder.asmrSourceId?.takeIf(String::isNotBlank) ?: return@withTransaction
+        if (DlsiteClient.canonicalWorkno(sourceId) != DlsiteClient.canonicalWorkno(expectedWorkno)) {
+            return@withTransaction
+        }
+        val existing = WorkFacts.fromJson(folder.workMeta)
+        val updated = if (existing != null) {
+            existing.fillMissingFrom(incoming)
+        } else {
+            if (incoming.shortIntro.isBlank() && incoming.fullIntro.isBlank()) return@withTransaction
+            incoming.copy(sourceId = sourceId, title = incoming.title.ifBlank { folder.name })
+        }
+        if (updated != existing) folders().setWorkMeta(folder.id, updated.toJson())
     }
 }

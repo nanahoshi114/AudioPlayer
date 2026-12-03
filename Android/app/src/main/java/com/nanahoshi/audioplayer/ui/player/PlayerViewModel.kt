@@ -8,6 +8,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.DlsiteDownloadMode
+import com.nanahoshi.audioplayer.data.JA_FILE_PREFIX
+import com.nanahoshi.audioplayer.data.LocalAudio
+import com.nanahoshi.audioplayer.data.SplitPreview
+import com.nanahoshi.audioplayer.data.SplitTaskState
 import com.nanahoshi.audioplayer.data.SubtitleTask
 import com.nanahoshi.audioplayer.data.SubtitleTaskStopped
 import com.nanahoshi.audioplayer.data.TaskKey
@@ -18,17 +22,21 @@ import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.data.effectiveWhisperBase
+import com.nanahoshi.audioplayer.data.isJaSplitIdentity
 import com.nanahoshi.audioplayer.data.isLocalNetworkAddress
 import com.nanahoshi.audioplayer.data.isOnDeviceWhisperModel
 import com.nanahoshi.audioplayer.data.matchesActiveWhisper
 import com.nanahoshi.audioplayer.data.matchesFailedWhisper
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.japaneseasmr.JaChapter
+import com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver
 import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.playback.PlayingBiliCollection
 import com.nanahoshi.audioplayer.playback.PlayingBiliVideo
 import com.nanahoshi.audioplayer.playback.SubtitleLanguageDelete
 import com.nanahoshi.audioplayer.playback.SubtitleLanguageDeleteResult
 import com.nanahoshi.audioplayer.playback.biliVideoId
+import com.nanahoshi.audioplayer.ui.components.ChapterSplitUiController
 import com.nanahoshi.audioplayer.ui.components.SubtitlePickerActions
 import com.nanahoshi.audioplayer.ui.components.subtitlePickerActions
 import kotlinx.coroutines.CancellationException
@@ -55,6 +63,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val queueItemId: Long,
         val active: WhisperJobEntity?,
         val failed: WhisperJobEntity?,
+    )
+
+    private data class ChapterMatches(
+        val queueItemId: Long,
+        val chapters: List<JaChapter>,
     )
 
     private val graph = app.graph()
@@ -97,6 +110,69 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         matches?.takeIf { it.queueItemId == id }?.failed
     }.stateIn(viewModelScope, whisperSharing, null)
 
+    private val chapterResolver = JaChapterResolver(graph.db, graph.japaneseAsmr, app)
+    private val chapterUpdates = graph.db.invalidationTracker.createFlow(
+        "japaneseasmr_posts",
+        "japaneseasmr_media",
+        "japaneseasmr_download_entries",
+        "tracks",
+    )
+    private val chapterMatches = combine(currentTrackFlow, chapterUpdates) { row, _ -> row }
+        .mapLatest { row ->
+            if (row == null) null
+            else ChapterMatches(row.queueItemId, chapterResolver.resolve(row))
+        }.flowOn(Dispatchers.IO).shareIn(viewModelScope, whisperSharing, replay = 1)
+
+    internal val chapters: StateFlow<List<JaChapter>> = combine(currentQueueItemId, chapterMatches) { id, matches ->
+        matches?.takeIf { it.queueItemId == id }?.chapters.orEmpty()
+    }.stateIn(viewModelScope, whisperSharing, emptyList())
+
+    private val splitController = ChapterSplitUiController(graph, viewModelScope)
+    val splitPreview: StateFlow<SplitPreview?> = splitController.preview
+    val splitTaskState: StateFlow<SplitTaskState?> = splitController.taskState
+
+    private val splittableTrackMatch = combine(currentTrackFlow, chapterUpdates) { row, _ -> row }
+        .mapLatest { row ->
+            val trackId = row?.trackId?.takeIf { it > 0L } ?: return@mapLatest null
+            if (row.source != TrackSource.JAPANESE_ASMR) return@mapLatest null
+            if (row.remoteUrl?.startsWith("japaneseasmr://split?") == true) return@mapLatest null
+            val track = graph.db.tracks().getById(trackId) ?: return@mapLatest null
+            if (track.source != TrackSource.JAPANESE_ASMR || track.id <= 0L) return@mapLatest null
+            if (track.remoteUrl?.startsWith("japaneseasmr://file?") != true) return@mapLatest null
+            if (!LocalAudio.hasStoredCopy(getApplication(), track.localUri)) return@mapLatest null
+            row.queueItemId to track
+        }.flowOn(Dispatchers.IO).shareIn(viewModelScope, whisperSharing, replay = 1)
+
+    val canSplitCurrent: StateFlow<Boolean> = combine(
+        currentQueueItemId,
+        splittableTrackMatch,
+        chapters,
+    ) { id, match, resolvedChapters ->
+        match != null && match.first == id && resolvedChapters.size >= 2
+    }.stateIn(viewModelScope, whisperSharing, false)
+
+    fun requestSplitCurrent() {
+        viewModelScope.launch {
+            val row = currentRow() ?: return@launch
+            val trackId = row.trackId?.takeIf { it > 0L } ?: return@launch
+            val track = withContext(Dispatchers.IO) {
+                graph.db.tracks().getById(trackId)?.takeIf {
+                    it.source == TrackSource.JAPANESE_ASMR &&
+                        it.id > 0L &&
+                        it.remoteUrl?.startsWith("japaneseasmr://file?") == true &&
+                        LocalAudio.hasStoredCopy(getApplication(), it.localUri)
+                }
+            } ?: return@launch
+            splitController.request(track)
+        }
+    }
+
+    fun confirmSplit() = splitController.confirm()
+
+    fun dismissSplitPreview() = splitController.dismissPreview()
+
+    fun cancelSplit(taskId: String) = splitController.cancel(taskId)
+
     internal var whisperPrompt by mutableStateOf<WhisperPrompt?>(null)
         private set
     internal var translatePrompt by mutableStateOf(false)
@@ -108,24 +184,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelWhisper(id: Long): Unit = graph.whisper.cancel(id)
 
-    internal suspend fun chapters(row: QueuedTrack?): List<com.nanahoshi.audioplayer.japaneseasmr.JaChapter> {
-        if (row?.source != TrackSource.JAPANESE_ASMR) return emptyList()
-        val post = row.workno ?: return emptyList()
-        val key = row.fileKey ?: return emptyList()
-        val saved = graph.db.japaneseAsmr().media(post, key)
-        if (saved?.chapters != null) {
-            return runCatching {
-                kotlinx.serialization.json.Json.decodeFromString<List<com.nanahoshi.audioplayer.japaneseasmr.JaChapter>>(saved.chapters)
-            }.getOrDefault(emptyList())
-        }
-        if (saved != null) return emptyList()
-        return try {
-            graph.japaneseAsmr.article(post).media.firstOrNull { it.key == key }?.chapters.orEmpty()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            emptyList()
-        }
+    internal suspend fun chapters(row: QueuedTrack?): List<JaChapter> = withContext(Dispatchers.IO) {
+        chapterResolver.resolve(row)
     }
 
     fun showChinese(queueItemId: Long, chinese: Boolean) =
@@ -213,7 +273,23 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 graph.show(R.string.player_no_audio_for_subtitle)
                 return@launch
             }
+            if (row.remoteUrl.isJaSplitIdentity()) {
+                graph.show(R.string.ja_error_split_file_missing)
+                return@launch
+            }
+            if (row.remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
+                graph.show(R.string.ja_error_work_file_missing)
+                return@launch
+            }
             val saved = graph.downloads.libraryTrack(row)
+            if (saved?.remoteUrl.isJaSplitIdentity()) {
+                graph.show(R.string.ja_error_split_file_missing)
+                return@launch
+            }
+            if (saved?.remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
+                graph.show(R.string.ja_error_work_file_missing)
+                return@launch
+            }
             if (saved == null && graph.downloads.japaneseRoot(row) == null) {
                 graph.show(R.string.player_add_to_library_first)
                 return@launch
@@ -242,7 +318,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val result = when {
                 generatedFingerprint != null -> graph.subtitles.deleteGeneratedLanguage(generatedFingerprint, target)
                 overlayOutputName != null && target == SubtitleLanguageDelete.CHINESE ->
-                    graph.subtitles.deleteTranslationOverlayByName(overlayOutputName)
+                    graph.subtitles.deleteTranslationOverlayByName(overlayOutputName, currentRow())
                 else -> SubtitleLanguageDeleteResult.NOT_APPLICABLE
             }
             when (result) {

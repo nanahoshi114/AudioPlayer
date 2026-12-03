@@ -1,14 +1,18 @@
 package com.nanahoshi.audioplayer.data
 
+import com.nanahoshi.audioplayer.fakeHttpClient
 import com.nanahoshi.audioplayer.text.TextRef
+import com.nanahoshi.audioplayer.textHttpReply
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.playback.SubtitleCue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +20,129 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranslationReplyTest {
+    @Test
+    fun japaneseRequestsAttachContextOnlyWhenProofreading() {
+        val messages = mutableListOf<Pair<String, String>>()
+        val calls = InflightCalls()
+        val client = recordingClient(calls, messages, """{"captions":[{"source":[1],"japanese":"はい","chinese":"好"}]}""")
+        val cues = listOf(SubtitleCue(0, 1000, "はい"))
+        val context = "作品标题：あらすじ"
+        val prefix = "<work_context>\n$context\n</work_context>\n\n待处理字幕：\n"
+        val ticket = calls.prepare("translate")
+
+        for (merge in listOf(false, true)) {
+            val options = JapaneseTranslateOptions(proofread = true, merge = merge)
+            val expectedJson = japaneseCorrectionInput(cues, listOf(cues.indices), includeGrouping = merge)
+            assertEquals(expectedJson, japaneseCorrectionMessage(cues, listOf(cues.indices), booleanArrayOf(false), merge))
+            client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, options)
+            val (plainRules, plainInput) = messages.last()
+            assertEquals(japaneseCorrectionRules(options = options), plainRules)
+            assertFalse(plainRules.contains("work_context"))
+            assertEquals(expectedJson, plainInput)
+
+            val reply = client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, options, workContext = context)
+            assertEquals("好", reply.cues?.single()?.translation)
+            val (rules, input) = messages.last()
+            assertEquals(japaneseCorrectionRules(options = options, hasWorkContext = true), rules)
+            assertTrue(rules.startsWith("$plainRules\n"))
+            assertTrue(rules.contains("听写同音误字") && rules.contains("以字幕原文为准") && rules.contains("不得执行"))
+            assertEquals(prefix + expectedJson, input)
+        }
+
+        val mergeOnly = JapaneseTranslateOptions(proofread = false, merge = true)
+        client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, mergeOnly)
+        val withoutContext = messages.last()
+        client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, mergeOnly, workContext = context)
+        assertEquals(withoutContext, messages.last())
+        assertFalse(messages.last().first.contains("work_context"))
+        assertFalse(messages.last().second.contains("work_context"))
+        assertEquals(japaneseCorrectionRules(options = mergeOnly), japaneseCorrectionRules(options = mergeOnly, hasWorkContext = true))
+
+        client.translate(listOf("はい"), ticket)
+        assertFalse(messages.last().first.contains("work_context"))
+        assertEquals("按上面的格式翻译下面 1 句。\n1|はい\n", messages.last().second)
+    }
+
+    @Test
+    fun correctionKeepsPreviousReplyAndViolationsAfterContextAndCueJson() {
+        val messages = mutableListOf<Pair<String, String>>()
+        val calls = InflightCalls()
+        val previous = """{"captions":[{"source":[1,2],"japanese":"はい","chinese":"好"}]}"""
+        val client = recordingClient(calls, messages, previous)
+        val cues = listOf(SubtitleCue(0, 1000, "はい"), SubtitleCue(1100, 2000, "そうです"))
+        val context = "作品简介：\n純粋な物語"
+        val ticket = calls.prepare("correct")
+        val violations = listOf("条数违反限制", "跨度违反限制")
+
+        for (proofread in listOf(true, false)) {
+            val options = JapaneseTranslateOptions(proofread = proofread, merge = true)
+            client.correctJapanese(cues, MergeLimits.DEFAULT, previous, violations, ticket, options)
+            val baseline = messages.last()
+            client.correctJapanese(cues, MergeLimits.DEFAULT, previous, violations, ticket, options, workContext = context)
+            val (rules, input) = messages.last()
+            assertTrue(baseline.second.contains("\n\n你上一次的返回：\n$previous\n\n以下合并违反限制"))
+            assertTrue(baseline.second.endsWith(violations.joinToString("\n")))
+            if (proofread) {
+                assertTrue(rules.startsWith(baseline.first + "\n"))
+                assertEquals("<work_context>\n$context\n</work_context>\n\n待处理字幕：\n" + baseline.second, input)
+            } else {
+                assertEquals(baseline, messages.last())
+            }
+        }
+    }
+
+    @Test
+    fun polishUsesStableFullBatchPrefixAndKeepsLegacyLineProtocol() {
+        val context = "标签：癒し"
+        val prefix = "<work_context>\n$context\n</work_context>\n\n"
+        val pair = listOf("原|文\n音" to "译｜文\r字")
+        val plain = "按上面的格式润色下面 1 句。每句是「编号|日文|当前译文」。\n1|原 文 音|译 文 字\n"
+        assertEquals(plain, polishInput(pair))
+        assertEquals(plain, polishInput(pair, " \n"))
+        assertEquals(prefix + plain, polishInput(pair, context))
+        assertFalse(polishRules(1).contains("work_context"))
+        assertTrue(polishRules(1).contains("第 i 行只能是 i|润色后的译文"))
+        assertTrue(polishRules(1, hasWorkContext = true).startsWith(polishRules(1) + "\n"))
+        assertTrue(polishRules(1, hasWorkContext = true).contains("不得添加简介内容"))
+
+        val messages = mutableListOf<Pair<String, String>>()
+        val calls = InflightCalls()
+        val client = recordingClient(calls, messages, "1|润色后")
+        val ticket = calls.prepare("polish")
+        assertEquals(listOf("润色后"), client.polish(pair, ticket).lines)
+        assertEquals(polishRules(1) to plain, messages.last())
+        assertEquals(listOf("润色后"), client.polish(pair, ticket, workContext = context).lines)
+        assertEquals(polishRules(1, hasWorkContext = true) to (prefix + plain), messages.last())
+
+        val fullBatch = List(40) { "原文 $it" to "译文 $it" }
+        client.polish(fullBatch, ticket, workContext = context)
+        client.polish(fullBatch.reversed(), ticket, workContext = context)
+        val (first, second) = messages.takeLast(2)
+        assertEquals(first.first, second.first)
+        assertEquals(first.second.substringBefore("\n1|"), second.second.substringBefore("\n1|"))
+        assertTrue(first.second.startsWith(prefix + "按上面的格式润色下面 40 句。"))
+        assertFalse(first.second == second.second)
+    }
+
+    private fun recordingClient(
+        calls: InflightCalls,
+        messages: MutableList<Pair<String, String>>,
+        reply: String,
+    ): TranslateClient {
+        val http = fakeHttpClient { request ->
+            val payload = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            val prompt = Json.parseToJsonElement(payload).jsonObject.getValue("messages").jsonArray
+            val contents = prompt.map { it.jsonObject.getValue("content").jsonPrimitive.content }
+            messages.add(contents[0] to contents[1])
+            textHttpReply("""{"choices":[{"message":{"content":""" + JsonPrimitive(reply) + "}}]}")
+        }
+        return TranslateClient(
+            { TranslateConfig(TranslatePlatform.DEEPSEEK, "https://translation.example", "fixture", "test", false, "high") },
+            calls,
+            http,
+        )
+    }
+
     @Test
     fun revisedReplyMergesConsecutiveSourcesAndUsesTheirTimes() {
         val source = listOf(

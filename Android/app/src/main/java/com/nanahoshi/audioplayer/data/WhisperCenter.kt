@@ -144,7 +144,10 @@ class WhisperCenter internal constructor(
             observe().map { jobs -> jobs.map { it.copy(progress = 0f, error = null, translatedAt = null) } }
                 .distinctUntilChanged().collect { kick.trySend(Unit) }
         }
-        scope.launch { stagingOps.sweepStaged() }
+        scope.launch {
+            recovery.join()
+            stagingOps.sweepStaged()
+        }
     }
 
     internal fun resumePending() {
@@ -371,9 +374,11 @@ class WhisperCenter internal constructor(
                 // An existing worker can take over submissions made while it is draining.
                 val pending = db.whisper().pendingWork()
                 pendingHandoff.clear()
-                pending.mapNotNull { job ->
+                pending.sortedBy { it.status != DownloadStatus.RUNNING }.mapNotNull { job ->
                     when {
-                        job.status == DownloadStatus.QUEUED || job.status == DownloadStatus.RUNNING -> SubtitleWork(job, false)
+                        job.status == DownloadStatus.QUEUED ||
+                            (job.status == DownloadStatus.RUNNING &&
+                                (knownWhisperModel(job.model) != WHISPER_MODEL_QWEN3 || isResumableQwen3Remote(job))) -> SubtitleWork(job, false)
                         job.translateStatus == TranslateMark.QUEUED -> SubtitleWork(job, true)
                         else -> null
                     }
@@ -383,7 +388,7 @@ class WhisperCenter internal constructor(
         key = { it.job.id to it.translate },
         canStart = { work, pending, running ->
             running.none { it.translate == work.translate } &&
-                (work.translate || (work.job.fingerprint.isNotBlank() && work.job.localPath != null &&
+                (work.translate || (canRunWhisperJob(work.job) &&
                     pending.none { it.translate && it.job.fingerprint == work.job.fingerprint } &&
                     running.none { it.translate && it.job.fingerprint == work.job.fingerprint }))
         },

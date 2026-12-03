@@ -34,7 +34,8 @@ interface PlaylistDao {
             tracks.id AS trackId, tracks.source AS source, tracks.title AS title,
             tracks.artist AS artist, tracks.durationMs AS durationMs, tracks.coverUri AS coverUri,
             tracks.localUri AS localUri, tracks.bvid AS bvid, tracks.cid AS cid, tracks.page AS page,
-            tracks.youtubeVideoId AS youtubeVideoId, tracks.folderId AS folderId
+            tracks.youtubeVideoId AS youtubeVideoId, tracks.folderId AS folderId,
+            CASE WHEN tracks.remoteUrl LIKE 'japaneseasmr://split?%' THEN tracks.remoteUrl END AS remoteUrl
         FROM playlist_items
         INNER JOIN tracks ON tracks.id = playlist_items.trackId
         WHERE playlist_items.playlistId = :playlistId
@@ -49,7 +50,8 @@ interface PlaylistDao {
             tracks.id AS trackId, tracks.source AS source, tracks.title AS title,
             tracks.artist AS artist, tracks.durationMs AS durationMs, tracks.coverUri AS coverUri,
             tracks.localUri AS localUri, tracks.bvid AS bvid, tracks.cid AS cid, tracks.page AS page,
-            tracks.youtubeVideoId AS youtubeVideoId, tracks.folderId AS folderId
+            tracks.youtubeVideoId AS youtubeVideoId, tracks.folderId AS folderId,
+            CASE WHEN tracks.remoteUrl LIKE 'japaneseasmr://split?%' THEN tracks.remoteUrl END AS remoteUrl
         FROM playlist_items
         INNER JOIN tracks ON tracks.id = playlist_items.trackId
         WHERE playlist_items.playlistId = :playlistId

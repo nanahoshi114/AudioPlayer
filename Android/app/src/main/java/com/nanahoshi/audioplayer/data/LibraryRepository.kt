@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.asmr.AsmrWork
+import com.nanahoshi.audioplayer.asmr.WorkFacts
 import com.nanahoshi.audioplayer.bilibili.BiliPart
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.data.db.AppDatabase
@@ -21,6 +22,8 @@ import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
 import com.nanahoshi.audioplayer.dlsite.RemotePlayable
 import com.nanahoshi.audioplayer.japaneseasmr.JaArticle
+import com.nanahoshi.audioplayer.japaneseasmr.JaChapterState
+import com.nanahoshi.audioplayer.japaneseasmr.JaWorkChapterSnapshot
 import com.nanahoshi.audioplayer.japaneseasmr.JapaneseAsmrClient
 import com.nanahoshi.audioplayer.japaneseasmr.JaPostRef
 import com.nanahoshi.audioplayer.playback.QueuePlayable
@@ -80,6 +83,7 @@ class LibraryRepository(
     internal val asmr: AsmrClient,
     internal val dlsite: DlsiteClient,
     internal val japaneseAsmr: JapaneseAsmrClient = JapaneseAsmrClient(),
+    val jaChapterSplits: JaChapterSplitStore = JaChapterSplitCenter(context, db),
 ) {
     private val sourcePublisher = LibrarySourcePublisher(this)
     internal val biliLibrary = BiliLibraryStore(context, db, ::upsertBili)
@@ -172,6 +176,9 @@ class LibraryRepository(
 
     suspend fun ensureWorkMeta(folderId: Long) = workImporter.ensureWorkMeta(folderId)
 
+    suspend fun backfillWorkMeta(folderId: Long, expectedWorkno: String, incoming: WorkFacts) =
+        workImporter.backfillWorkMeta(folderId, expectedWorkno, incoming)
+
     fun observeFilesIn(folderId: Long?): Flow<List<LibraryFileEntity>> = combine(
         db.files().observeIn(folderId), db.dlsiteOriginals().observeEntries(), observeJaFileIds(),
     ) { files, _, jaFileIds ->
@@ -198,7 +205,7 @@ class LibraryRepository(
 
     private fun observeWorkTreeChanges() =
         db.invalidationTracker.createFlow("folders", "dlsite_original_works", "dlsite_original_entries", "japaneseasmr_posts", "japaneseasmr_media",
-            "japaneseasmr_download_works", "japaneseasmr_download_entries")
+            "japaneseasmr_download_works", "japaneseasmr_download_entries", "japaneseasmr_chapter_splits")
 
     internal fun observeLocalRemovalTracks(
         trackIds: Set<Long>,
@@ -284,14 +291,19 @@ class LibraryRepository(
         fun addTrack(id: Long) {
             if (seen.add(id)) orderedIds += id
         }
+        suspend fun orderedTracks(folderId: Long?): List<TrackEntity> {
+            val tracks = tracksIn(folderId).sortedForLibrary(sort)
+            if (folderId == null || tracks.none { it.remoteUrl.isJaSplitIdentity() }) return tracks
+            return orderSplitTracks(tracks, db.jaChapterSplits().entriesInFolder(folderId))
+        }
         suspend fun expand(folderId: Long) {
             for (child in children(folderId)) expand(child.id)
-            for (track in tracksIn(folderId).sortedForLibrary(sort)) addTrack(track.id)
+            for (track in orderedTracks(folderId)) addTrack(track.id)
         }
         for (folder in children(currentFolderId)) {
             if (folder.id in selectedFolderIds) expand(folder.id)
         }
-        tracksIn(currentFolderId).sortedForLibrary(sort).forEach { track ->
+        orderedTracks(currentFolderId).forEach { track ->
             if (track.id in selectedTrackIds) addTrack(track.id)
         }
         if (orderedIds.isEmpty()) return@withContext emptyList()
@@ -358,6 +370,29 @@ class LibraryRepository(
 
     internal suspend fun rememberJapanesePosts(rootId: Long, posts: List<JaPostRef>) =
         workImporter.rememberJapanesePosts(rootId, posts)
+
+    internal suspend fun persistJapaneseChapterSnapshot(
+        postId: String,
+        expectedRj: String,
+        snapshot: JaWorkChapterSnapshot?,
+    ) = withContext(Dispatchers.IO) {
+        persistJapaneseChapterSnapshotNow(postId, expectedRj, snapshot)
+    }
+
+    internal suspend fun persistJapaneseChapterSnapshotNow(
+        postId: String,
+        expectedRj: String,
+        snapshot: JaWorkChapterSnapshot?,
+    ) {
+        if (snapshot == null) return
+        val existing = db.japaneseAsmr().post(postId) ?: return
+        if (!existing.rj.equals(expectedRj, ignoreCase = true)) return
+        val ready = snapshot.state == JaChapterState.READY && snapshot.chapters.isNotEmpty()
+        val state = if (ready) JaChapterState.READY else JaChapterState.EMPTY
+        val encoded = if (ready) kotlinx.serialization.json.Json.encodeToString(snapshot.chapters) else null
+        val mediaKey = if (ready) snapshot.mediaKey else null
+        db.japaneseAsmr().updateChapterSnapshot(postId, state, encoded, mediaKey)
+    }
 
     internal suspend fun saveOnlineWork(
         facts: com.nanahoshi.audioplayer.asmr.WorkFacts,

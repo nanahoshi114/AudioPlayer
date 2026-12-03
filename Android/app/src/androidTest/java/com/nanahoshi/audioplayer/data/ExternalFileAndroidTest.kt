@@ -28,7 +28,7 @@ class ExternalFileAndroidTest {
             override fun getCacheDir(): File = root
             override fun getSharedPreferences(name: String, mode: Int) = app.getSharedPreferences(prefs, mode)
         }
-        val imageLoader = ImageLoader.Builder(context).build()
+        val imageLoader = ImageLoader.Builder(context).diskCache(null).build()
         val cache = CacheStore(context) { imageLoader }
         val directory = File(root, "external-open/active").apply { mkdirs() }
         val protectedFile = File(directory, "book.pdf").apply { writeText("%PDF-fixture") }
@@ -49,7 +49,7 @@ class ExternalFileAndroidTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.filesDir, "external-uri-test-${UUID.randomUUID()}").apply { mkdirs() }
         val source = File(directory, "book.pdf").apply { writeText("%PDF-fixture") }
-        val imageLoader = ImageLoader.Builder(app).build()
+        val imageLoader = ImageLoader.Builder(app).diskCache(null).build()
         val cache = CacheStore(app) { imageLoader }
         val http = OkHttpClient.Builder().addInterceptor { error("local files must not issue a request") }.build()
         val session = ExternalFileSession(app, cache, ExternalFileDownloader(http) { _, _ -> error("must not sign") })

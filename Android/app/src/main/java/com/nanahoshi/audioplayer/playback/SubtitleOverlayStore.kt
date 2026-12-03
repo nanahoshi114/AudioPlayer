@@ -6,6 +6,10 @@ import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TranslationJobEntity
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.data.jaWorkFileIdentity
+import com.nanahoshi.audioplayer.data.JA_FILE_PREFIX
+import com.nanahoshi.audioplayer.data.isJaSplitIdentity
+import com.nanahoshi.audioplayer.data.isJaStoredFileIdentity
+import com.nanahoshi.audioplayer.data.jaSplitFile
 import com.nanahoshi.audioplayer.data.readyBiliAudio
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.japaneseasmr.jaAudioIdentity
@@ -47,7 +51,7 @@ internal suspend fun SubtitleSource.removalBiliIdentity(row: QueuedTrack): Pair<
     biliIdentityFromPath(row.localUri) ?: biliIdentityFromPath(storedAudioPath(row))
 
 internal fun SubtitleSource.removalOverlayBases(identities: List<QueuedTrack>, bili: Pair<String, Long>?): List<File> =
-    (identities.flatMap { listOf(overlayFile(it), overlayFile(it, useBiliIdentity = false)) } +
+    (identities.flatMap { overlayBases(it) } +
         listOfNotNull(bili?.let { (bvid, cid) ->
             overlayFileName(null, null, null, null, bvid, cid)?.let { File(File(context.filesDir, "subtitles"), it) }
         })).distinct()
@@ -72,14 +76,21 @@ internal suspend fun SubtitleSource.subtitleIdentity(row: QueuedTrack): String? 
 
 internal suspend fun SubtitleSource.storedAudioPath(row: QueuedTrack): String? {
     val track = row.trackId?.let { db.tracks().getById(it) }
+    val identity = jaSubtitleIdentity(row)
+    if (identity.isJaSplitIdentity()) return db.jaSplitFile(context.filesDir, identity)?.path
     val bili = bilibiliRowTrack(row)
     if (bili != null) {
         readyBiliAudio(context.filesDir, bili.bvid, bili.cid)?.let { return it.absolutePath }
     }
     listOf(track?.localUri, row.localUri, row.remoteUrl).firstOrNull { isFile(it) }?.let { return it }
-    val ja = jaSubtitleIdentity(row)
+    val ja = identity
     if (ja != null) {
         val uri = android.net.Uri.parse(ja)
+        if (ja.startsWith(JA_FILE_PREFIX)) {
+            val rj = uri.getQueryParameter("rj") ?: return null
+            val path = uri.getQueryParameter("path") ?: return null
+            return db.jaDownloads().entry(rj, path)?.localPath?.takeIf(::isFile)
+        }
         val post = uri.getQueryParameter("post") ?: return null
         val key = uri.getQueryParameter("media") ?: return null
         return db.downloads().finishedForWork(TrackSource.JAPANESE_ASMR.name, post)
@@ -104,9 +115,9 @@ internal fun SubtitleSource.withOverlay(
     row: QueuedTrack, cues: List<SubtitleCue>, allowLegacyOverlay: Boolean,
 ): Pair<List<SubtitleCue>, String?> {
     if (cues.isEmpty()) return cues to null
-    val candidates = listOf(expectedOverlayFile(row, cues)) + if (allowLegacyOverlay) {
-        listOf(overlayFile(row), overlayFile(row, useBiliIdentity = false)).distinct()
-    } else emptyList()
+    val candidates = listOfNotNull(expectedOverlayFile(row, cues),
+        legacyJaWorkOverlay(row, sourceFingerprint(cues))) +
+        if (allowLegacyOverlay) overlayBases(row) else emptyList()
     for ((index, file) in candidates.withIndex()) {
         if (!file.isFile) continue
         val overlay = runCatching { parseGeneratedSubtitles(file.readText()) }.getOrNull() ?: continue
@@ -115,6 +126,47 @@ internal fun SubtitleSource.withOverlay(
     }
     return cues to null
 }
+
+internal fun SubtitleSource.overlayBases(row: QueuedTrack): List<File> =
+    listOfNotNull(overlayFile(row), overlayFile(row, useBiliIdentity = false), legacyJaWorkOverlay(row)).distinct()
+
+internal fun SubtitleSource.legacyJaWorkOverlay(row: QueuedTrack, fingerprint: String? = null): File? =
+    legacyJaWorkOverlay(File(context.filesDir, "subtitles"), row.trackId, row.remoteUrl)
+        ?.let { if (fingerprint == null) it else versionedOverlayFile(it, fingerprint) }
+
+internal fun legacyJaWorkOverlay(directory: File, trackId: Long?, remoteUrl: String?): File? {
+    if (remoteUrl?.startsWith(JA_FILE_PREFIX) != true || trackId == null || trackId <= 0) return null
+    return overlayFileName(trackId, null, null, null)?.let { File(directory, it) }
+}
+
+internal fun versionedOverlayFile(base: File, fingerprint: String): File =
+    File(base.parentFile, "${base.nameWithoutExtension}-${fingerprint.take(8)}.json")
+
+internal fun matchingLegacyJaWorkOverlays(
+    target: File, fingerprint: String, trackId: Long?, remoteUrl: String?,
+): List<File> {
+    val legacy = legacyJaWorkOverlay(target.parentFile ?: return emptyList(), trackId, remoteUrl) ?: return emptyList()
+    val legacyVersion = versionedOverlayFile(legacy, fingerprint)
+    val urlBase = overlayFileName(null, remoteUrl, null, null) ?: return emptyList()
+    val urlVersion = versionedOverlayFile(File(legacy.parentFile, urlBase), fingerprint)
+    if (target != urlVersion && target != legacyVersion && target != legacy) return emptyList()
+    return listOf(legacy, legacyVersion).filter { it != target && it.overlaySourceFingerprint() == fingerprint }
+}
+
+internal fun File.overlaySourceFingerprint(): String? =
+    if (isFile) runCatching { parseGeneratedSubtitles(readText())?.sourceFingerprint }.getOrNull() else null
+
+internal suspend fun SubtitleSource.legacyJaWorkOverlaySiblings(
+    target: File, fingerprint: String, row: QueuedTrack,
+): List<File> {
+    val url = row.remoteUrl?.takeIf { it.startsWith(JA_FILE_PREFIX) } ?: return emptyList()
+    val trackIds = (listOfNotNull(row.trackId) + db.tracks().idsForRemoteUrl(url)).distinct()
+    return trackIds.flatMap { matchingLegacyJaWorkOverlays(target, fingerprint, it, url) }.distinct()
+}
+
+internal suspend fun SubtitleSource.removeLegacyJaWorkOverlaySiblings(
+    target: File, row: QueuedTrack, fingerprint: String,
+): Boolean = legacyJaWorkOverlaySiblings(target, fingerprint, row).all { it.delete() }
 
 internal fun SubtitleSource.overlayVersions(base: File): List<File> =
     base.parentFile?.listFiles { file ->
@@ -165,13 +217,16 @@ internal fun recoveredOverlayIdentities(row: QueuedTrack, jobs: List<WhisperJobE
 internal fun translationOverlayName(job: TranslationJobEntity): String? =
     job.outputFilename ?: overlayFileName(job.trackId, job.remoteUrl, job.localUri, job.queueItemId, job.bvid, job.cid)
 
+internal suspend fun SubtitleSource.translationOverlayRow(job: TranslationJobEntity): QueuedTrack =
+    storedQueueRow(job.trackId, job.localUri, job.remoteUrl ?: job.trackId?.let { db.tracks().getById(it)?.remoteUrl })
+
 /** 翻译覆盖文件名；身份优先级与队列行一致，按翻译任务匹配时 localUri 传 null。 */
 internal fun overlayFileName(
     trackId: Long?, remoteUrl: String?, localUri: String?, queueItemId: Long?, bvid: String? = null, cid: Long? = null,
 ): String? {
     val raw = when {
         bvid != null && cid != null && (trackId == null || trackId <= 0L) -> "bili:$bvid:$cid"
-        remoteUrl?.startsWith("japaneseasmr://audio?") == true -> "url:$remoteUrl"
+        remoteUrl?.startsWith("japaneseasmr://audio?") == true || remoteUrl.isJaStoredFileIdentity() -> "url:$remoteUrl"
         trackId != null && trackId > 0L -> "track:$trackId"
         !remoteUrl.isNullOrBlank() -> "url:$remoteUrl"
         !localUri.isNullOrBlank() -> "path:$localUri"

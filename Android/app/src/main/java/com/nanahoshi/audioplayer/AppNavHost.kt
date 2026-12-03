@@ -225,6 +225,19 @@ internal fun SharedTransitionScope.AppNavHost(
                 onConsumeJaResult = { entry.savedStateHandle["jaVerifiedArticle"] = null },
                 jaPost = entry.arguments?.getString("jaPost"),
                 onSearchWorkPiece = { piece -> openOnlineSearch { PendingOnlineSearch.WorkPiece(it, piece) } },
+                onSwitchWork = { targetId ->
+                    resolveOnlineWorkSwitch(
+                        currentEntryId = navController.currentBackStackEntry?.id,
+                        entryId = entry.id,
+                        destinationId = entry.destination.id,
+                        targetId = targetId,
+                    )?.let { spec ->
+                        navController.navigate(Routes.onlineWork(spec.targetId)) {
+                            popUpTo(spec.popUpToDestinationId) { inclusive = spec.inclusive }
+                            launchSingleTop = spec.launchSingleTop
+                        }
+                    }
+                },
             )
         }
         composable(
@@ -404,4 +417,27 @@ internal fun SharedTransitionScope.AppNavHost(
             FavoriteScreen(onBack = { navController.popBackStack() })
         }
     }
+}
+
+internal data class OnlineWorkSwitchSpec(
+    val targetId: String,
+    val popUpToDestinationId: Int,
+    val inclusive: Boolean = true,
+    val launchSingleTop: Boolean = true,
+)
+
+internal fun resolveOnlineWorkSwitch(
+    currentEntryId: String?,
+    entryId: String,
+    destinationId: Int,
+    targetId: String,
+): OnlineWorkSwitchSpec? {
+    val cleanTarget = targetId.trim()
+    if (currentEntryId != entryId || cleanTarget.isEmpty()) return null
+    return OnlineWorkSwitchSpec(
+        targetId = cleanTarget,
+        popUpToDestinationId = destinationId,
+        inclusive = true,
+        launchSingleTop = true,
+    )
 }
