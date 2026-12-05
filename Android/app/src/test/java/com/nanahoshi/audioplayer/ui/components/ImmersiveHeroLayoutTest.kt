@@ -28,11 +28,12 @@ class ImmersiveHeroLayoutTest {
     }
 
     @Test
-    fun onlyTheDetailRoutesWithHeroesExtendIntoTheStatusBar() {
-        listOf(Routes.LibraryWork, Routes.OnlineWork, Routes.BiliVideo).forEach {
-            assertTrue(it, isEdgeToEdgeTopRoute(it))
-        }
-        listOf(Routes.Library, Routes.Online, Routes.Playlist, Routes.BiliCollection, Routes.NowPlaying, null).forEach {
+    fun immersiveDetailsAndNowPlayingExtendIntoTheStatusBar() {
+        listOf(
+            Routes.LibraryWork, Routes.OnlineWork, Routes.BiliVideo,
+            Routes.BiliCollection, Routes.BiliCollectionPlaylist, Routes.NowPlaying,
+        ).forEach { assertTrue(it, isEdgeToEdgeTopRoute(it)) }
+        listOf(Routes.Library, Routes.Online, Routes.Playlist, null).forEach {
             assertFalse(it, isEdgeToEdgeTopRoute(it))
         }
     }

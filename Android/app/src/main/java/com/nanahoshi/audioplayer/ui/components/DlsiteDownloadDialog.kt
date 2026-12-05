@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -50,26 +48,25 @@ fun DlsiteDownloadDialog(requests: DlsiteDownloadRequests) {
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilledTonalButton(
+                AppTonalButton(
+                    text = stringResource(R.string.dlsite_download_archive),
                     onClick = { requests.answer(prompt.id, DlsiteDownloadMode.ARCHIVE) },
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.dlsite_download_archive))
-                }
+                )
                 if (prompt.allowPartial) {
-                    TextButton(
+                    AppOutlinedButton(
+                        text = stringResource(R.string.dlsite_download_selected),
                         onClick = { requests.answer(prompt.id, DlsiteDownloadMode.PARTIAL) },
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.dlsite_download_selected))
-                    }
+                    )
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = { requests.answer(prompt.id, null) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            AppTextButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = { requests.answer(prompt.id, null) },
+            )
         },
     )
 }

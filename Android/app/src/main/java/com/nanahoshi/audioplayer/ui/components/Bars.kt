@@ -2,6 +2,7 @@ package com.nanahoshi.audioplayer.ui.components
 
 import com.nanahoshi.audioplayer.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 
@@ -41,9 +43,12 @@ fun AppTopBar(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     elevated: Boolean = false,
+    navigationIcon: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
+    navigationContentDescription: String = stringResource(R.string.a11y_back),
+    containerColor: Color? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val container = if (elevated) {
+    val container = containerColor ?: if (elevated) {
         MaterialTheme.colorScheme.surfaceContainer
     } else {
         MaterialTheme.colorScheme.surface
@@ -54,7 +59,7 @@ fun AppTopBar(
         navigationIcon = {
             if (onBack != null) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.a11y_back))
+                    Icon(navigationIcon, contentDescription = navigationContentDescription)
                 }
             }
         },
@@ -77,9 +82,11 @@ fun ImmersiveTopBar(
     title: String,
     containerAlpha: Float,
     modifier: Modifier = Modifier,
+    fadeTitleWithContainer: Boolean = false,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val clampedAlpha = containerAlpha.coerceIn(0f, 1f)
     TopAppBar(
         modifier = modifier,
         title = {
@@ -99,9 +106,11 @@ fun ImmersiveTopBar(
         },
         actions = actions,
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = containerAlpha.coerceIn(0f, 1f)),
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = clampedAlpha),
             navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface.copy(
+                alpha = if (fadeTitleWithContainer) clampedAlpha else 1f,
+            ),
             actionIconContentColor = MaterialTheme.colorScheme.onSurface,
         ),
     )
@@ -141,39 +150,41 @@ fun SelectionTopBar(
                 }
             }
             if (overflow.isNotEmpty()) {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.common_more_actions))
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    overflow.forEach { action ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    action.label,
-                                    color = if (action.destructive) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    action.icon,
-                                    contentDescription = null,
-                                    tint = if (action.destructive) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            },
-                            enabled = action.enabled,
-                            onClick = {
-                                menu = false
-                                action.onClick()
-                            },
-                        )
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.common_more_actions))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        overflow.forEach { action ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        action.label,
+                                        color = if (action.destructive) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        action.icon,
+                                        contentDescription = null,
+                                        tint = if (action.destructive) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                },
+                                enabled = action.enabled,
+                                onClick = {
+                                    menu = false
+                                    action.onClick()
+                                },
+                            )
+                        }
                     }
                 }
             }

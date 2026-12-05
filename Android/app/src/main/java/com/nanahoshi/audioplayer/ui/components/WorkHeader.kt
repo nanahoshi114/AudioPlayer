@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FolderZip
@@ -222,17 +223,23 @@ private fun HeroInteractivePill(
     val pillBackground = accentColor?.copy(alpha = 0.16f)
         ?: scheme.surfaceContainerHighest.copy(alpha = if (dark) 0.72f else 0.82f)
     val contentTint = accentColor ?: scheme.onSurface
-    val pillShape = MaterialTheme.shapes.extraSmall
+    val pillShape = CircleShape
     Box(
         modifier = modifier
-            .widthIn(min = 48.dp)
-            .heightIn(min = 48.dp)
-            .clip(pillShape)
-            .clickable(
-                enabled = onClick != null,
-                role = Role.Button,
-                onClickLabel = contentDescription,
-                onClick = { onClick?.invoke() },
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .widthIn(min = 48.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(pillShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = contentDescription,
+                            onClick = onClick,
+                        )
+                } else {
+                    Modifier
+                },
             )
             .semantics {
                 if (!contentDescription.isNullOrBlank()) {
@@ -245,7 +252,7 @@ private fun HeroInteractivePill(
             modifier = Modifier
                 .clip(pillShape)
                 .background(pillBackground)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -272,7 +279,7 @@ private fun HeroInteractivePill(
 @Composable
 private fun MutedFactLabel(icon: ImageVector, text: String) {
     Row(
-        modifier = Modifier.heightIn(min = 48.dp),
+        modifier = Modifier.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -497,6 +504,68 @@ fun BiliVideoHeroHeader(
                     text = stringResource(R.string.library_uploader_unknown),
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun BiliCollectionHeroHeader(
+    title: String,
+    kindLabel: String,
+    mid: Long,
+    countText: String,
+    coverUrl: String?,
+    description: String = "",
+    modifier: Modifier = Modifier,
+    topBarInset: Dp = 0.dp,
+) {
+    HeroCoverBackdrop(
+        coverUrl = coverUrl,
+        topBarInset = topBarInset,
+        modifier = modifier,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LabelBadge(kindLabel, LocalSourceColors.current.bilibili)
+            LabelBadge(
+                stringResource(R.string.bilibili_uid_label, mid),
+                MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = countText,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+
+        val cleanDescription = description.trim()
+        if (cleanDescription.isNotEmpty()) {
+            Text(
+                text = cleanDescription,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
     }
 }

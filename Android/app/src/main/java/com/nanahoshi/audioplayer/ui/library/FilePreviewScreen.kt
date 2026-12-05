@@ -24,16 +24,22 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.draw.clipToBounds
@@ -43,9 +49,14 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.style.TextAlign
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ErrorState
 import com.nanahoshi.audioplayer.ui.components.LoadingState
+import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -189,7 +200,10 @@ fun FilePreviewScreen(
         AppTopBar(title = file?.name ?: stringResource(R.string.library_preview_title), onBack = onBack)
         val current = file
         when {
-            missing -> Text(stringResource(R.string.library_file_missing), modifier = Modifier.padding(16.dp))
+            missing -> EmptyState(
+                title = stringResource(R.string.library_file_missing),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
             current == null -> LoadingState(stringResource(R.string.library_file_loading), Modifier.weight(1f).fillMaxWidth())
             current.kind == FileKind.OTHER -> {
                 var resolved by remember(current.id, current.localUri) {
@@ -211,16 +225,16 @@ fun FilePreviewScreen(
                         Modifier.weight(1f).fillMaxWidth(),
                     )
                     state.first -> ExternalOpenContent(state.third, current.localUri, viewModel)
-                    state.second == TrackSource.JAPANESE_ASMR -> Text(
-                        stringResource(R.string.library_file_ja_not_downloaded),
-                        modifier = Modifier.padding(16.dp),
+                    state.second == TrackSource.JAPANESE_ASMR -> EmptyState(
+                        title = stringResource(R.string.library_file_ja_not_downloaded),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
-                    state.third.url.isBlank() -> Text(
-                        stringResource(
+                    state.third.url.isBlank() -> EmptyState(
+                        title = stringResource(
                             if (state.second == TrackSource.DLSITE) R.string.library_file_not_downloaded
                             else R.string.library_file_no_local_copy,
                         ),
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                     else -> ExternalOpenContent(state.third, null, viewModel)
                 }
@@ -251,16 +265,16 @@ fun FilePreviewScreen(
                         model = state.first!!,
                         contentDescription = current.name,
                     )
-                    state.second == TrackSource.JAPANESE_ASMR -> Text(
-                        stringResource(R.string.library_file_ja_not_downloaded),
-                        modifier = Modifier.padding(16.dp),
+                    state.second == TrackSource.JAPANESE_ASMR -> EmptyState(
+                        title = stringResource(R.string.library_file_ja_not_downloaded),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
-                    request == null || !hasRemote -> Text(
-                        stringResource(
+                    request == null || !hasRemote -> EmptyState(
+                        title = stringResource(
                             if (state.second == TrackSource.DLSITE) R.string.library_file_not_downloaded
                             else R.string.library_file_no_local_copy,
                         ),
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                     else -> PreviewZoomImage(request, viewModel)
                 }
@@ -404,7 +418,10 @@ fun RemotePreviewScreen(
     Column(Modifier.fillMaxSize()) {
         AppTopBar(title = request?.name ?: stringResource(R.string.library_preview_title), onBack = onBack)
         when {
-            request == null -> Text(stringResource(R.string.library_file_missing), modifier = Modifier.padding(16.dp))
+            request == null -> EmptyState(
+                title = stringResource(R.string.library_file_missing),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
             request.kind == FileKind.OTHER -> ExternalOpenContent(request, null, viewModel)
             request.kind == FileKind.IMAGE -> PreviewZoomImage(request, viewModel)
             else -> RemoteTextPreview(request, viewModel)
@@ -525,42 +542,80 @@ private fun ExternalOpenContent(request: RemotePreview, localUri: String?, viewM
             if (pending != null) pending.invokeOnCompletion { session.close() } else session.close()
         }
     }
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-        Text(stringResource(R.string.library_file_preview_unsupported))
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            Icons.AutoMirrored.Filled.InsertDriveFile,
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = stringResource(R.string.library_file_preview_unsupported),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 12.dp),
+        )
         if (loading) {
-            com.nanahoshi.audioplayer.ui.components.RoundedProgress(
-                progress = total?.takeIf { it > 0 }?.let { bytes.toFloat() / it }, modifier = Modifier.padding(top = 16.dp))
-            Text(stringResource(R.string.library_file_preparing, com.nanahoshi.audioplayer.data.formatCacheBytes(bytes)))
-            androidx.compose.material3.TextButton(onClick = { job?.cancel() }) { Text(stringResource(R.string.common_cancel)) }
+            RoundedProgress(
+                progress = total?.takeIf { it > 0 }?.let { bytes.toFloat() / it },
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            )
+            Text(
+                text = stringResource(R.string.library_file_preparing, com.nanahoshi.audioplayer.data.formatCacheBytes(bytes)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            AppOutlinedButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = { job?.cancel() },
+                modifier = Modifier.padding(top = 12.dp),
+            )
         } else {
             val openWithOtherLabel = stringResource(R.string.library_file_open_with_other)
             val noAppMessage = stringResource(R.string.library_file_no_app)
-            androidx.compose.material3.FilledTonalButton(onClick = {
-                loading = true
-                error = null
-                job = scope.launch {
-                    try {
-                        val file = session.prepare(request, localUri) { done, length -> bytes = done; total = length }
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                                setDataAndType(file.uri, file.mime)
-                                clipData = android.content.ClipData.newRawUri("file", file.uri)
-                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            AppPrimaryButton(
+                text = openWithOtherLabel,
+                onClick = {
+                    loading = true
+                    error = null
+                    job = scope.launch {
+                        try {
+                            val file = session.prepare(request, localUri) { done, length -> bytes = done; total = length }
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                    setDataAndType(file.uri, file.mime)
+                                    clipData = android.content.ClipData.newRawUri("file", file.uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(android.content.Intent.createChooser(intent, openWithOtherLabel)
+                                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
                             }
-                            context.startActivity(android.content.Intent.createChooser(intent, openWithOtherLabel)
-                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        error = noAppMessage
-                    } catch (failure: Exception) {
-                        error = context.resolveUserError(failure, R.string.library_file_open_other_failed)
-                    } finally { loading = false }
-                }
-            }, modifier = Modifier.padding(top = 12.dp)) { Text(openWithOtherLabel) }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            error = noAppMessage
+                        } catch (failure: Exception) {
+                            error = context.resolveUserError(failure, R.string.library_file_open_other_failed)
+                        } finally { loading = false }
+                    }
+                },
+                modifier = Modifier.padding(top = 16.dp),
+            )
         }
-        error?.let { Text(it, color = androidx.compose.material3.MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+        error?.let {
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
     }
 }

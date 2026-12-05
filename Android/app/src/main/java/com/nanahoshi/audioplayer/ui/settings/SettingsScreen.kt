@@ -9,8 +9,10 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -42,6 +44,7 @@ import com.nanahoshi.audioplayer.data.formatCacheBytes
 import com.nanahoshi.audioplayer.data.whisperModelLabel
 import com.nanahoshi.audioplayer.data.DOWNLOAD_CONCURRENCY_OPTIONS
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,6 +56,7 @@ fun SettingsScreen(
     onOpenCache: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
+    onBack: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(),
 ) {
     val limit by viewModel.limitBytes.collectAsStateWithLifecycle()
@@ -72,129 +76,132 @@ fun SettingsScreen(
     } else {
         stringResource(R.string.settings_cache_usage, formatCacheBytes(used), formatCacheBytes(limit))
     }
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 24.dp),
-    ) {
-        item(key = "appearance-title") {
-            SettingsSectionTitle(
-                title = stringResource(R.string.settings_section_appearance),
-                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-            )
-        }
-        item(key = "appearance") {
-            SettingsGroup {
-                SettingsNavigationRow(
-                    icon = { Icon(Icons.Default.Palette, contentDescription = null) },
-                    title = stringResource(R.string.settings_theme_color_title),
-                    summary = appearanceSummary(appearance),
-                    onClick = onOpenAppearance,
+    Column(Modifier.fillMaxSize()) {
+        AppTopBar(title = stringResource(R.string.nav_settings), onBack = onBack)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+        ) {
+            item(key = "appearance-title") {
+                SettingsSectionTitle(
+                    title = stringResource(R.string.settings_section_appearance),
+                    modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
                 )
             }
-        }
-        item(key = "storage-title") {
-            SettingsSectionTitle(
-                title = stringResource(R.string.settings_section_storage),
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-            )
-        }
-        item(key = "storage") {
-            SettingsGroup {
-                SettingsNavigationRow(
-                    icon = { Icon(Icons.Default.DownloadDone, contentDescription = null) },
-                    title = stringResource(R.string.settings_download_management_title),
-                    summary = stringResource(R.string.settings_download_management_summary),
-                    onClick = onOpenStored,
-                )
-                HorizontalDivider()
-                SettingsNavigationRow(
-                    icon = { Icon(Icons.Default.Tune, contentDescription = null) },
-                    title = stringResource(R.string.settings_concurrent_downloads),
-                    summary = stringResource(R.string.settings_concurrent_downloads_summary, downloadConcurrency),
-                    onClick = { choosingDownloadConcurrency = true },
-                )
-                HorizontalDivider()
-                SettingsNavigationRow(
-                    icon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
-                    title = stringResource(R.string.settings_clear_cache),
-                    summary = cacheLine,
-                    onClick = onOpenCache,
-                )
-            }
-        }
-        item(key = "subtitle-title") {
-            SettingsSectionTitle(
-                title = stringResource(R.string.settings_section_subtitles),
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-            )
-        }
-        item(key = "models") {
-            SettingsGroup {
-                SettingsNavigationRow(
-                    icon = { Icon(Icons.Default.Translate, contentDescription = null) },
-                    title = stringResource(R.string.settings_whisper_translate_title),
-                    summary = "${viewModel.whisperLabel()}，${viewModel.translateLabel()}",
-                    onClick = onOpenModels,
-                )
-                HorizontalDivider()
-                SettingsSwitchRow(
-                    icon = { Icon(Icons.Default.Subtitles, contentDescription = null) },
-                    title = stringResource(R.string.settings_desktop_subtitles_title),
-                    summary = stringResource(R.string.settings_desktop_subtitles_summary),
-                    checked = desktop.enabled,
-                    onCheckedChange = { enabled ->
-                        if (!enabled || Settings.canDrawOverlays(context)) {
-                            viewModel.subtitleDisplay.enableDesktop(enabled)
-                        } else {
-                            try {
-                                overlayPermission.launch(
-                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", context.packageName, null)),
-                                )
-                            } catch (_: ActivityNotFoundException) {
-                                viewModel.reportOverlaySettingsUnavailable()
-                            } catch (_: SecurityException) {
-                                viewModel.reportOverlaySettingsUnavailable()
-                            }
-                        }
-                    },
-                )
-                if (desktop.enabled || desktop.locked) {
-                    HorizontalDivider()
-                    SettingsSwitchRow(
-                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                        title = stringResource(R.string.settings_lock_desktop_subtitles),
-                        summary = stringResource(R.string.settings_lock_desktop_subtitles_summary),
-                        checked = desktop.locked,
-                        onCheckedChange = viewModel.subtitleDisplay::lockDesktop,
+            item(key = "appearance") {
+                SettingsGroup {
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                        title = stringResource(R.string.settings_theme_color_title),
+                        summary = appearanceSummary(appearance),
+                        onClick = onOpenAppearance,
                     )
                 }
-                HorizontalDivider()
-                SettingsSwitchRow(
-                    icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
-                    title = stringResource(R.string.settings_cross_source_subtitles_title),
-                    summary = stringResource(R.string.settings_cross_source_subtitles_summary),
-                    checked = crossSourceFallback,
-                    onCheckedChange = viewModel.subtitleDisplay::setCrossSourceFallback,
+            }
+            item(key = "storage-title") {
+                SettingsSectionTitle(
+                    title = stringResource(R.string.settings_section_storage),
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
                 )
             }
-        }
-        item(key = "app-title") {
-            SettingsSectionTitle(
-                title = stringResource(R.string.settings_section_app),
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-            )
-        }
-        item(key = "about") {
-            SettingsGroup {
-                SettingsNavigationRow(
-                    icon = { Icon(Icons.Default.Info, contentDescription = null) },
-                    title = stringResource(R.string.settings_about_title),
-                    summary = stringResource(
-                        R.string.settings_about_summary,
-                        viewModel.version.display.ifBlank { stringResource(R.string.about_unknown_version) },
-                    ),
-                    onClick = onOpenAbout,
+            item(key = "storage") {
+                SettingsGroup {
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.DownloadDone, contentDescription = null) },
+                        title = stringResource(R.string.settings_download_management_title),
+                        summary = stringResource(R.string.settings_download_management_summary),
+                        onClick = onOpenStored,
+                    )
+                    HorizontalDivider()
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                        title = stringResource(R.string.settings_concurrent_downloads),
+                        summary = stringResource(R.string.settings_concurrent_downloads_summary, downloadConcurrency),
+                        onClick = { choosingDownloadConcurrency = true },
+                    )
+                    HorizontalDivider()
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                        title = stringResource(R.string.settings_clear_cache),
+                        summary = cacheLine,
+                        onClick = onOpenCache,
+                    )
+                }
+            }
+            item(key = "subtitle-title") {
+                SettingsSectionTitle(
+                    title = stringResource(R.string.settings_section_subtitles),
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
                 )
+            }
+            item(key = "models") {
+                SettingsGroup {
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.Translate, contentDescription = null) },
+                        title = stringResource(R.string.settings_whisper_translate_title),
+                        summary = "${viewModel.whisperLabel()}，${viewModel.translateLabel()}",
+                        onClick = onOpenModels,
+                    )
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        icon = { Icon(Icons.Default.Subtitles, contentDescription = null) },
+                        title = stringResource(R.string.settings_desktop_subtitles_title),
+                        summary = stringResource(R.string.settings_desktop_subtitles_summary),
+                        checked = desktop.enabled,
+                        onCheckedChange = { enabled ->
+                            if (!enabled || Settings.canDrawOverlays(context)) {
+                                viewModel.subtitleDisplay.enableDesktop(enabled)
+                            } else {
+                                try {
+                                    overlayPermission.launch(
+                                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", context.packageName, null)),
+                                    )
+                                } catch (_: ActivityNotFoundException) {
+                                    viewModel.reportOverlaySettingsUnavailable()
+                                } catch (_: SecurityException) {
+                                    viewModel.reportOverlaySettingsUnavailable()
+                                }
+                            }
+                        },
+                    )
+                    if (desktop.enabled || desktop.locked) {
+                        HorizontalDivider()
+                        SettingsSwitchRow(
+                            icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            title = stringResource(R.string.settings_lock_desktop_subtitles),
+                            summary = stringResource(R.string.settings_lock_desktop_subtitles_summary),
+                            checked = desktop.locked,
+                            onCheckedChange = viewModel.subtitleDisplay::lockDesktop,
+                        )
+                    }
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                        title = stringResource(R.string.settings_cross_source_subtitles_title),
+                        summary = stringResource(R.string.settings_cross_source_subtitles_summary),
+                        checked = crossSourceFallback,
+                        onCheckedChange = viewModel.subtitleDisplay::setCrossSourceFallback,
+                    )
+                }
+            }
+            item(key = "app-title") {
+                SettingsSectionTitle(
+                    title = stringResource(R.string.settings_section_app),
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+                )
+            }
+            item(key = "about") {
+                SettingsGroup {
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.Info, contentDescription = null) },
+                        title = stringResource(R.string.settings_about_title),
+                        summary = stringResource(
+                            R.string.settings_about_summary,
+                            viewModel.version.display.ifBlank { stringResource(R.string.about_unknown_version) },
+                        ),
+                        onClick = onOpenAbout,
+                    )
+                }
             }
         }
     }

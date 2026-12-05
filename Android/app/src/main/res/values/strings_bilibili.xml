@@ -26,7 +26,6 @@
     <string name="bilibili_select_all_loaded">全选已加载</string>
     <string name="bilibili_play">播放</string>
     <string name="bilibili_add_queue">加入播放队列</string>
-    <string name="bilibili_video_actions">视频操作</string>
     <string name="bilibili_collection_actions">合集操作</string>
     <string name="bilibili_select_parts">选择分 P</string>
     <string name="bilibili_copy_playlist">复制为自建播放列表</string>
@@ -53,13 +52,11 @@
     <string name="bilibili_search_user_hint">UP 主昵称、UID 或主页链接</string>
     <string name="bilibili_search_video_hint">关键词、BV 号或视频链接</string>
     <string name="bilibili_back_results">返回搜索结果</string>
-    <string name="bilibili_uploader_latest">UID %1$d · 最新投稿</string>
     <string name="bilibili_submissions">投稿</string>
     <string name="bilibili_collections">合集·系列</string>
     <string name="bilibili_loading">正在读取…</string>
     <string name="bilibili_count_videos">%1$d 个视频</string>
     <string name="bilibili_count_uploaders">%1$d 位 UP 主</string>
-    <string name="bilibili_find">查找</string>
     <string name="bilibili_reading_parts">正在读取分 P…</string>
     <string name="bilibili_user_summary">UID %1$d · 粉丝 %2$s · 投稿 %3$s</string>
     <string name="bilibili_saved_parts">已加入 %1$d 个分 P</string>
@@ -180,15 +177,16 @@
     <string name="bilibili_error_collection_pagination">合集分页信息缺失</string>
     <string name="bilibili_error_collection_video_identity">合集视频身份缺失，请重试</string>
     <string name="bilibili_collection_series">B 站系列</string>
-    <string name="bilibili_collection_owner">%1$s · UID %2$d</string>
     <string name="bilibili_error_collection_removed">这个合集已不在播放列表中</string>
     <string name="bilibili_error_collection_obsolete">合集读取已过时，请重试</string>
     <string name="bilibili_error_collection_parts_offline">无法读取分 P；离线播放需要之前读取过的分 P 信息和本地音轨</string>
     <string name="bili_import_choice_pending">请先完成当前的入库选择</string>
     <string name="bilibili_collection_empty_season">这个合集暂时没有视频</string>
     <string name="bilibili_collection_empty_series">这个系列暂时没有视频</string>
-    <string name="bilibili_collection_empty_online">这个在线列表暂时没有视频</string>
     <string name="bilibili_refresh_catalogue">刷新目录</string>
     <string name="bilibili_parts_duration_summary">%1$d P · %2$s</string>
     <string name="a11y_search_uploader">搜索 UP 主：%1$s</string>
+    <string name="bilibili_uid_label">UID %1$d</string>
+    <string name="bilibili_play_all">播放全部</string>
+    <string name="bilibili_favorites_add_count">加入音频库 (%1$d)</string>
 </resources>

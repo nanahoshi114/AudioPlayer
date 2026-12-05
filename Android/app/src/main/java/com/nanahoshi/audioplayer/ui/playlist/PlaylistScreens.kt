@@ -16,12 +16,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,12 +31,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +56,9 @@ import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistTrack
 import com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionScreen
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
@@ -68,13 +71,20 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 @Composable
 fun PlaylistListScreen(
     onOpen: (Long) -> Unit,
+    onOpenBiliCollection: (Long) -> Unit = onOpen,
     viewModel: PlaylistViewModel = viewModel(),
 ) {
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
     val coverFolders by viewModel.coverFolders.collectAsStateWithLifecycle(null)
-    val sources by viewModel.collectionSources.collectAsStateWithLifecycle(emptyList())
-    val sourcesByPlaylist = remember(sources) { sources.associateBy { it.playlistId } }
+    val sources by viewModel.collectionSources.collectAsStateWithLifecycle(null)
+    val sourcesByPlaylist = remember(sources) { sources?.associateBy { it.playlistId }.orEmpty() }
     var creating by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<PlaylistEntity?>(null) }
+    var deleting by remember { mutableStateOf<PlaylistEntity?>(null) }
+    val listState = rememberLazyListState()
+    val fabExpanded by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 48 }
+    }
     Box(Modifier.fillMaxSize()) {
         if (playlists.isEmpty()) {
             EmptyState(
@@ -83,14 +93,33 @@ fun PlaylistListScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(bottom = 96.dp),
+            ) {
                 items(playlists, key = { it.id }) { playlist ->
+                    val collectionEntity = sourcesByPlaylist[playlist.id]
                     PlaylistSummaryRow(
                         playlist = playlist,
-                        collectionEntity = sourcesByPlaylist[playlist.id],
+                        collectionEntity = collectionEntity,
                         viewModel = viewModel,
                         folders = coverFolders,
-                        onClick = { onOpen(playlist.id) },
+                        onClick = if (sources != null) {
+                            {
+                                if (collectionEntity != null) onOpenBiliCollection(playlist.id) else onOpen(playlist.id)
+                            }
+                        } else null,
+                        trailingContent = if (sources != null && collectionEntity == null) {
+                            {
+                                PlaylistActionsMenu(
+                                    onRename = { renaming = playlist },
+                                    onDelete = { deleting = playlist },
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -99,6 +128,7 @@ fun PlaylistListScreen(
             text = { Text(stringResource(R.string.playlist_new)) },
             icon = { Icon(Icons.Default.Add, contentDescription = stringResource(R.string.playlist_new_title)) },
             onClick = { creating = true },
+            expanded = fabExpanded,
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         )
     }
@@ -112,6 +142,30 @@ fun PlaylistListScreen(
                 viewModel.create(it)
                 creating = false
             },
+        )
+    }
+    renaming?.let { playlist ->
+        NameDialog(
+            title = stringResource(R.string.playlist_rename),
+            confirmLabel = stringResource(R.string.playlist_save_name),
+            initial = playlist.name,
+            onDismiss = { renaming = null },
+            onConfirm = {
+                viewModel.rename(playlist.id, it)
+                renaming = null
+            },
+        )
+    }
+    deleting?.let { playlist ->
+        ConfirmActionDialog(
+            title = stringResource(R.string.playlist_delete),
+            message = stringResource(R.string.playlist_delete_message, playlist.name),
+            confirmLabel = stringResource(R.string.common_delete),
+            onConfirm = {
+                viewModel.delete(playlist.id)
+                deleting = null
+            },
+            onDismiss = { deleting = null },
         )
     }
 }
@@ -143,7 +197,7 @@ fun PlaylistDetailScreen(
     val rows by rowsFlow.collectAsStateWithLifecycle(emptyList())
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
+    var pendingRemove by remember(playlistId) { mutableStateOf<PlaylistTrack?>(null) }
     val listState = rememberLazyListState()
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
         viewModel.move(playlistId, from.index, to.index)
@@ -152,35 +206,34 @@ fun PlaylistDetailScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             AppTopBar(
-                title = "",
+                title = playlist?.name ?: stringResource(R.string.playlist_title),
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_playlist_actions))
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.playlist_rename)) }, onClick = { menu = false; renaming = true })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.playlist_delete)) }, onClick = { menu = false; confirmDelete = true })
-                    }
+                    PlaylistActionsMenu(
+                        onRename = { renaming = true },
+                        onDelete = { confirmDelete = true },
+                    )
                 },
             )
-            Text(
-                playlist?.name ?: stringResource(R.string.playlist_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            )
             val playDescription = stringResource(R.string.a11y_playlist_replace_queue)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AppPrimaryButton(
+                    stringResource(R.string.playlist_play),
                     onClick = { viewModel.playReplacing(playlistId) },
                     enabled = rows.isNotEmpty(),
-                    modifier = Modifier.weight(1f).semantics {
-                        contentDescription = playDescription
-                    },
-                ) { Text(stringResource(R.string.playlist_play)) }
-                OutlinedButton(onClick = { viewModel.appendToQueue(playlistId) }, enabled = rows.isNotEmpty(), modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.playlist_add_queue))
-                }
+                    leadingIcon = Icons.Default.PlayArrow,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = playDescription },
+                )
+                AppTonalButton(
+                    stringResource(R.string.playlist_add_queue),
+                    onClick = { viewModel.appendToQueue(playlistId) },
+                    enabled = rows.isNotEmpty(),
+                    leadingIcon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    modifier = Modifier.weight(1f),
+                )
             }
             if (rows.isEmpty()) {
                 EmptyState(
@@ -200,7 +253,7 @@ fun PlaylistDetailScreen(
                                 row = row,
                                 handleModifier = Modifier.draggableHandle(),
                                 onClick = { viewModel.playFrom(playlistId, index) },
-                                onDelete = { viewModel.removeItem(playlistId, row.itemId) },
+                                onDelete = { pendingRemove = row },
                             )
                         }
                     }
@@ -209,6 +262,18 @@ fun PlaylistDetailScreen(
         }
     }
 
+    pendingRemove?.let { track ->
+        ConfirmActionDialog(
+            title = stringResource(R.string.playlist_remove_track_title),
+            message = stringResource(R.string.playlist_remove_track_message, track.title),
+            confirmLabel = stringResource(R.string.common_remove),
+            onConfirm = {
+                viewModel.removeItem(playlistId, track.itemId)
+                pendingRemove = null
+            },
+            onDismiss = { pendingRemove = null },
+        )
+    }
     if (confirmDelete) {
         ConfirmActionDialog(
             title = stringResource(R.string.playlist_delete),
@@ -237,15 +302,42 @@ fun PlaylistDetailScreen(
 }
 
 @Composable
+private fun PlaylistActionsMenu(onRename: () -> Unit, onDelete: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_playlist_actions))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.playlist_rename)) },
+                onClick = {
+                    expanded = false
+                    onRename()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.playlist_delete)) },
+                onClick = {
+                    expanded = false
+                    onDelete()
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlaylistSummaryRow(
     playlist: PlaylistEntity,
     collectionEntity: BiliCollectionEntity?,
     viewModel: PlaylistViewModel,
     folders: Map<Long, FolderEntity>?,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
+    trailingContent: (@Composable () -> Unit)?,
 ) {
     val source = remember(collectionEntity) { collectionEntity?.let(viewModel::collection) }
-    if (source != null) {
+    if (source != null && onClick != null) {
         OnlinePlaylistSummary(playlist.name, source, onClick)
         return
     }
@@ -268,7 +360,8 @@ private fun PlaylistSummaryRow(
                 }
             }
         },
-        modifier = Modifier.clickable(onClick = onClick),
+        trailingContent = trailingContent,
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
     )
 }
 
@@ -312,8 +405,10 @@ private fun NameDialog(
         text = {
             OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
         },
-        confirmButton = { TextButton(onClick = { onConfirm(text.trim()) }, enabled = text.isNotBlank()) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        confirmButton = {
+            AppPrimaryButton(confirmLabel, onClick = { onConfirm(text.trim()) }, enabled = text.isNotBlank())
+        },
+        dismissButton = { AppTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
     )
 }
 

@@ -6,19 +6,36 @@ import com.nanahoshi.audioplayer.text.resolveUserError
 import androidx.compose.ui.res.stringResource
 import android.app.Application
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Button
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.EmptyState
@@ -26,6 +43,8 @@ import com.nanahoshi.audioplayer.ui.components.ErrorState
 import com.nanahoshi.audioplayer.ui.components.LoadMoreOnScrollEnd
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.SelectionState
+import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
+import com.nanahoshi.audioplayer.ui.theme.Motion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -142,6 +161,10 @@ class FavoriteViewModel(app: Application) : AndroidViewModel(app) {
         selection.toggle(bvid)
     }
 
+    fun toggleAll() {
+        selection.toggleAll(videos.value.map { it.bvid })
+    }
+
     fun importSelected(onDone: () -> Unit) {
         val bvids = selected.value.toList()
         if (bvids.isEmpty()) {
@@ -206,6 +229,19 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
         AppTopBar(
             title = folder?.title ?: stringResource(R.string.bilibili_favorites_title),
             onBack = { if (folder != null) viewModel.closeFolder() else onBack() },
+            actions = {
+                if (folder != null && videos.isNotEmpty()) {
+                    val allSelected = selected.size == videos.size
+                    IconButton(onClick = viewModel::toggleAll, enabled = !importing) {
+                        Icon(
+                            if (allSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                            contentDescription = stringResource(
+                                if (allSelected) R.string.bilibili_deselect_all else R.string.bilibili_select_all_loaded,
+                            ),
+                        )
+                    }
+                }
+            },
         )
         when {
             folder == null && loadError != null -> ErrorState(
@@ -222,7 +258,7 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
             )
             folder == null -> LazyColumn(
                 Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 items(folders, key = { it.id }) { item ->
                     ListItem(
@@ -245,16 +281,28 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 items(videos, key = { it.bvid }) { video ->
                     val checked = video.bvid in selected
+                    val reduce = LocalReduceMotion.current
+                    val containerColor by animateColorAsState(
+                        targetValue = if (checked) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        animationSpec = if (reduce) snap() else tween(Motion.short),
+                        label = "favoriteVideoSelected",
+                    )
                     ListItem(
-                        headlineContent = { Text(video.title) },
-                        supportingContent = { Text(video.author) },
+                        headlineContent = { Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(video.author, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingContent = { CoverImage(video.coverUrl) },
-                        trailingContent = { Checkbox(checked = checked, onCheckedChange = { viewModel.toggle(video.bvid) }) },
-                        modifier = Modifier.clickable { viewModel.toggle(video.bvid) },
+                        trailingContent = { Checkbox(checked = checked, onCheckedChange = null, enabled = !importing) },
+                        colors = ListItemDefaults.colors(containerColor = containerColor),
+                        modifier = Modifier.toggleable(
+                            value = checked,
+                            enabled = !importing,
+                            role = Role.Checkbox,
+                            onValueChange = { viewModel.toggle(video.bvid) },
+                        ),
                     )
                 }
                 if (loadError != null) {
@@ -266,11 +314,24 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
             LoadingState()
         }
         if (folder != null) {
-            Button(
-                onClick = { viewModel.importSelected(onBack) },
-                enabled = !importing && selected.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            ) { Text(stringResource(R.string.common_add_to_library)) }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 2.dp,
+            ) {
+                AppPrimaryButton(
+                    text = if (selected.isEmpty()) {
+                        stringResource(R.string.common_add_to_library)
+                    } else {
+                        stringResource(R.string.bilibili_favorites_add_count, selected.size)
+                    },
+                    onClick = { viewModel.importSelected(onBack) },
+                    enabled = !importing && selected.isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
         }
     }
 }

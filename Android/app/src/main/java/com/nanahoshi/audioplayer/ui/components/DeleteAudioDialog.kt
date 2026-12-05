@@ -3,16 +3,16 @@ package com.nanahoshi.audioplayer.ui.components
 import com.nanahoshi.audioplayer.R
 import androidx.annotation.StringRes
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 
 /** 删除确认框的纯逻辑决定，不依赖 Compose，便于 JVM 单测覆盖混合选择与仅字幕分支。 */
@@ -160,19 +160,16 @@ internal fun DeleteAudioDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(true) }) {
-                Text(stringResource(spec.confirmRes), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            Row {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (spec.showKeepSubtitles) {
-                    TextButton(onClick = { onConfirm(false) }) {
-                        Text(stringResource(R.string.delete_dialog_keep_subtitles))
-                    }
+                    AppOutlinedButton(stringResource(R.string.delete_dialog_keep_subtitles), onClick = { onConfirm(false) })
                 }
-                TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
+                AppTonalButton(stringResource(spec.confirmRes), onClick = { onConfirm(true) }, destructive = true)
             }
         },
+        dismissButton = { AppTextButton(stringResource(R.string.common_cancel), onClick = onCancel) },
     )
 }

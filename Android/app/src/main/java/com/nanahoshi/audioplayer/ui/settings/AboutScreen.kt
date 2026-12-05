@@ -26,6 +26,8 @@ import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.asString
 import com.nanahoshi.audioplayer.text.userTextOr
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import kotlinx.coroutines.CancellationException
@@ -107,9 +109,18 @@ internal fun AboutContent(current: InstalledAppVersion, status: UpdateStatus, on
                             Text(stringResource(R.string.about_latest_release, status.release.versionName ?: status.release.tag ?: ""))
                         }
                     }
-                    Button(onClick = onCheck, enabled = status != UpdateStatus.Checking, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.about_check_action)) }
+                    AppPrimaryButton(
+                        text = stringResource(R.string.about_check_action),
+                        onClick = onCheck,
+                        enabled = status != UpdateStatus.Checking,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     val page = (status as? UpdateStatus.Ready)?.release?.pageUrl ?: APP_RELEASES_URL
-                    OutlinedButton(onClick = { onOpenPage(page) }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.about_open_page)) }
+                    AppOutlinedButton(
+                        text = stringResource(R.string.about_open_page),
+                        onClick = { onOpenPage(page) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Text(stringResource(R.string.about_install_note), style = MaterialTheme.typography.bodySmall)
                 }
             }

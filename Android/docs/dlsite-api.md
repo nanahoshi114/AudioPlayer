@@ -106,7 +106,7 @@ Referer: https://www.dlsite.com/{站点}/
 
 重新登录验证失败或取消时，当前会话、缓存和正在处理的请求继续有效。成功提交新会话或退出登录会清空会话缓存并使旧请求失效。新的验证尝试会阻止上一次尚未完成的验证提交。
 
-登录后不会自动列已购作品。打开「查看已购买作品」时：
+登录后不会自动列已购作品。已购作品列表同步出错时，错误条与重试按钮在筛选区折叠后保持可见。打开「查看已购买作品」时：
 
 1. 先在 `Dispatchers.IO` 异步读取 `noBackupFilesDir/dlsite-cache/purchases-v1.json`（按 Cookie 指纹 `accountHash` 隔离，不落盘明文 Cookie，且不提前写入内存 `owned`），若存在缓存立即渲染列表，并在顶栏下方以非阻塞进度条同步后台刷新。
 2. 增量同步携带上次服务端 `Date` 游标（提前 60 秒重叠）请求 `GET /api/v3/content/count?last={lastSyncSec}`；若 `user == 0` 仅更新游标并发布缓存里的权威 `ownedWorknos`；若 `user > 0` 或用户触发「全量重新同步」，则请求 `GET /api/v3/content/sales?last={last}` 与按每批 100 个 RJ 号并发请求 `POST /api/v3/content/works`，全部批次成功后原子合并并覆盖落盘（退出或换号时同步清理缓存）。

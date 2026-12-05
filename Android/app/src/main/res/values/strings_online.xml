@@ -86,7 +86,6 @@
     <string name="online_root">根目录</string>
     <string name="online_refresh_ja">刷新JA篇目</string>
     <string name="online_reading_posts">正在读取篇目…</string>
-    <string name="online_download">下载</string>
     <string name="online_in_library">已在音频库</string>
     <string name="online_open_in_library">在音频库打开</string>
     <string name="online_folder">文件夹</string>
@@ -99,7 +98,6 @@
     <string name="ja_verify_action">在 App 内验证</string>
     <string name="ja_verify_hint">手动完成验证后，可以读取这篇的音轨。</string>
     <string name="ja_verify_browser_title">Japanese ASMR 需要验证</string>
-    <string name="online_load_images">加载图片（使用移动数据）</string>
     <string name="online_preview">内容试听</string>
     <string name="online_no_preview">暂无试听</string>
     <string name="online_preview_item">试听</string>
@@ -152,7 +150,8 @@
     <string name="mine_purchases_title">已购买作品</string>
     <string name="mine_purchases_loading">正在读取已购买作品</string>
     <string name="mine_dlsite_web_login">网页登录</string>
-    <string name="mine_dlsite_web_login_help">在应用内打开 DLsite 登录页，登录完成后点右上角「完成」。</string>
+    <string name="mine_dlsite_login_title">DLsite 登录说明</string>
+    <string name="mine_dlsite_web_login_help">在应用内打开 DLsite 登录页，登录完成后点下方「完成」。</string>
     <string name="mine_cookie_collapse">收起 Cookie</string>
     <string name="mine_cookie_use">改用 Cookie 登录</string>
     <string name="mine_cookie_login">保存并登录</string>
@@ -165,7 +164,7 @@
     <string name="dlsite_web_not_read">还没有读取到登录信息，请先在页面里完成登录</string>
     <string name="dlsite_web_verifying">校验中…</string>
     <string name="dlsite_web_done">完成</string>
-    <string name="dlsite_web_help">登录完成后点右上角「完成」。保存时会自动忽略网站验证用的 Cookie。</string>
+    <string name="dlsite_web_help">登录完成后点下方「完成」。保存时会自动忽略网站验证用的 Cookie。</string>
     <string name="asmr_error_work_missing">未找到该作品</string>
     <string name="asmr_error_invalid_rj">RJ 号不正确</string>
     <string name="asmr_error_work_id_missing">没有读到作品编号</string>
@@ -204,5 +203,11 @@
     <string name="a11y_current_edition">当前版本：%1$s</string>
     <string name="a11y_switch_language_edition">切换到 %1$s</string>
     <string name="a11y_switch_translator_edition">切换到译者版本：%1$s</string>
-    <string name="mine_login_before_favorites">登录后查看收藏夹</string>
+    <string name="online_load_images_count">加载 %1$d 张样图（使用移动数据）</string>
+    <string name="online_purchases_count">共 %1$d 部作品</string>
+    <string name="online_purchases_filtered_count">显示 %1$d / %2$d 部作品</string>
+    <string name="mine_section_app_settings">应用与设置</string>
+    <string name="mine_all_settings">全部设置</string>
+    <string name="mine_all_settings_summary">外观、存储、听写翻译、桌面字幕与关于</string>
+    <string name="mine_appearance_summary">主题模式、动态取色与封面强调色</string>
 </resources>

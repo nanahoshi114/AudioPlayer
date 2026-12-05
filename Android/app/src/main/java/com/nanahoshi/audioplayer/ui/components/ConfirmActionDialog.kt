@@ -4,9 +4,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -32,17 +30,19 @@ internal fun ConfirmActionDialog(
         title = title?.let { { Text(it) } },
         text = { Text(message) },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = enabled) {
-                Text(
-                    confirmLabel,
-                    color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-            }
+            AppTonalButton(
+                text = confirmLabel,
+                onClick = onConfirm,
+                enabled = enabled,
+                destructive = destructive,
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = enabled) {
-                Text(dismissLabel)
-            }
+            AppTextButton(
+                text = dismissLabel,
+                onClick = onDismiss,
+                enabled = enabled,
+            )
         },
     )
 }
@@ -74,10 +74,9 @@ internal fun InfoNoticeDialog(
                 },
             )
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(confirmLabel)
-            }
+        confirmButton = {},
+        dismissButton = {
+            AppTextButton(text = confirmLabel, onClick = onDismiss)
         },
     )
 }

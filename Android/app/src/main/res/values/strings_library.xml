@@ -100,8 +100,11 @@
     <string name="library_filter_local">本地</string>
     <string name="library_import">导入</string>
     <string name="library_import_files">选择文件导入</string>
+    <string name="library_import_files_desc">从手机选择一个音频文件加入当前目录</string>
     <string name="library_import_folder">选择文件夹导入</string>
+    <string name="library_import_folder_desc">批量导入文件夹内的音频与目录结构</string>
     <string name="library_import_online">导入在线音频</string>
+    <string name="library_import_online_desc">前往在线搜索查找作品、B 站或 YouTube 音频</string>
     <string name="library_asmr_result_title">找到 asmr.one 作品</string>
     <string name="library_asmr_add_confirm">要加入音频库吗？</string>
     <string name="library_recognize_title">关联为作品</string>

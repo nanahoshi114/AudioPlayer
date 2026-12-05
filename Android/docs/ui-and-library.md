@@ -2,15 +2,18 @@
 
 ## 1. 导航、播放列表与通用交互
 
-- 底栏包括音频库、播放列表、在线搜索、我的、设置。音频库作品页（`library/work/{folderId}`）、在线作品详情、自建播放列表详情（`playlist/{id}`）、B 站分 P 页（`library/bilibili/{folderId}`）及合集／系列详情（`bilibili/collection?ref={ref}`）保留底栏及播放条、隐藏主顶栏；其余独立功能页隐藏主顶栏和底栏。
+- 底栏精简为四个主 Tab：音频库（`library`）、播放列表（`playlists`）、在线搜索（`online`）、我的（`mine`），采用 Filled / Outlined 双态图标。设置页（`settings`）独立为二级页面，从「我的」主顶栏右上角设置图标或页面底部「应用与设置」卡片进入（底部卡片另提供「主题与颜色」与「已下载文件」直达入口）。音频库作品页（`library/work/{folderId}`）、在线作品详情（`online/work/{sourceId}`）、自建播放列表详情（`playlist/{id}`）、B 站分 P 页（`library/bilibili/{folderId}`）、在线 B 站合集／系列详情（`bilibili/collection?ref={ref}`）及已收藏 B 站合集／系列详情（`bilibili/collection/saved/{playlistId}`）保留底栏及播放条、隐藏主顶栏；其余独立功能页（含设置及其子页）隐藏主顶栏和底栏。
+- 上述作品／视频／合集详情页与播放页（`now`）均启用顶部 `edge-to-edge`（`isEdgeToEdgeTopRoute`）：其中详情页由 `ImmersiveWorkScaffold` + `ImmersiveTopBar` 随滚动渐显顶栏标题与底色，播放页则使用双径向光晕与透明顶栏／嵌入式 `SubtitleReader` 顶栏。
 - 未入库内容使用 `PlayerClient.playQueueItem`；仅对 `track.id > 0` 的已入库曲目使用 `playTrack` 追加逻辑。
-- 播放列表含自建列表及本地收藏的 B 站合集／系列：
-  - 在线列表成员独立于曲目，禁止本地改名、拖动改序和增删单项；支持正序、倒序、随机本地浏览与操作排序（不改远端目录缓存或当前队列，多 P 内部保持 P 序号）；多选时隐藏顶部整合集播放及追加按钮。
+- 播放列表含自建列表及本地收藏的 B 站合集／系列（首次读取来源后开放点击，分别进入 `playlist/{id}` 与 `bilibili/collection/saved/{playlistId}`）：
+  - 在线列表成员独立于曲目，禁止本地改名、拖动改序和增删单项，仓储层也会拦截通过自建列表入口删除收藏合集；支持正序、倒序、随机本地浏览与操作排序（不改远端目录缓存或当前队列，多 P 内部保持 P 序号）；多选时隐藏顶部整合集播放及追加按钮。
   - 刷新全部分页成功后事务替换目录；条数与总数不一致或分页空转时自动重读一次，仍不一致展示已读并标注可能不完整，不覆盖已保存完整目录；取消收藏不删曲目、下载或当前队列。
 - 自建播放列表卡片按曲目顺序选取最多 3 个不同作品封面（库内作品按作品根目录、B 站与 YouTube 按视频编号、无归属按曲目编号去重；封面地址与图片内容不参与去重）。
+- 播放页（`NowPlayingScreen`）采用边缘到边缘双径向环境光晕与透明顶栏；点击字幕区或底栏字幕按钮通过 `AnimatedContent` 在封面舞台与嵌入式 `SubtitleReader` 之间原地切换，短屏和横屏也固定显示底部进度条、响应式 5 键播控栏与单行 `PlayerDockAction` 动作栏。主舞台高度不足 `160.dp` 时将字幕语言切换收进字幕菜单；`SleepTimerDialog` 在定时生效时展示剩余倒计时并提供直接取消按钮。
+- 迷你播放条（`MiniPlayer`）支持左右滑动切歌（阈值 `72.dp`）与上滑打开播放页（阈值 `48.dp`），迷你播放条支持屏幕阅读器激活打开播放页。横向跟手位移、弹簧回弹与播放页的封面共享过渡遵循 `LocalReduceMotion`。
 - 队列弹层设置 `sheetGesturesEnabled = false`，隐藏默认把手，仅通过关闭按钮、遮罩或返回键关闭；保留列表滚动及拖动排序。
 - 主题与系统栏图标以应用实际主题状态为准，判断深浅使用 `LocalDarkTheme`；封面取色仅在选择该模式后执行，失败保留已有颜色。
-- 作品与搜索卡片（`WorkCard`）使用 `LazyRow` 横向展示标签，`LabelBadge` 保持单行；视觉与组件规范以根目录 [`DESIGN.md`](../../DESIGN.md) 为最高准则。
+- 作品与搜索卡片（`WorkCard`）使用 `LazyRow` 横向展示标签，`LabelBadge` 保持单行；音频库、B 站及 YouTube 搜索使用全胶囊填充 `SearchField`（在线页附提交按钮）与 `CollapsingTop` 折叠筛选栏（`AppFilterChip` / `DropdownFilterButton`），视觉与组件规范以根目录 [`DESIGN.md`](../../DESIGN.md) 为最高准则。
 
 ## 2. 音频库与作品页
 

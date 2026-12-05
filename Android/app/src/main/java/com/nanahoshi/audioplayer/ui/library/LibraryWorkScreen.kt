@@ -5,28 +5,28 @@ import androidx.compose.ui.res.stringResource
 import com.nanahoshi.audioplayer.ui.asmr.workLabel
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +49,9 @@ import com.nanahoshi.audioplayer.ui.asmr.SearchPiece
 import com.nanahoshi.audioplayer.ui.asmr.searchPieceForCircle
 import com.nanahoshi.audioplayer.ui.asmr.searchPieceForTag
 import com.nanahoshi.audioplayer.ui.asmr.searchPieceForVa
+import com.nanahoshi.audioplayer.ui.components.AppFilterChip
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ImmersiveTopBar
@@ -174,37 +177,40 @@ fun LibraryWorkScreen(
             },
             topBar = { containerAlpha ->
                 ImmersiveTopBar(
-                    title = title,
+                    title = facts.title.ifBlank { facts.sourceId.ifBlank { title } },
                     containerAlpha = containerAlpha,
+                    fadeTitleWithContainer = true,
                     onBack = { leaveOrUp() },
                     actions = {
-                        IconButton(onClick = { menu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_work_actions))
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (sourceId.isNotBlank()) {
+                        Box {
+                            IconButton(onClick = { menu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_work_actions))
+                            }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                if (sourceId.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.library_work_online_details)) },
+                                        onClick = {
+                                            menu = false
+                                            onOpenOnline(sourceId)
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.library_work_online_details)) },
+                                    text = { Text(stringResource(R.string.library_batch_bind_subtitles)) },
                                     onClick = {
                                         menu = false
-                                        onOpenOnline(sourceId)
+                                        batchBindingOpen = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.library_remove_from_library)) },
+                                    onClick = {
+                                        menu = false
+                                        confirmRemoveWork = true
                                     },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_batch_bind_subtitles)) },
-                                onClick = {
-                                    menu = false
-                                    batchBindingOpen = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_remove_from_library)) },
-                                onClick = {
-                                    menu = false
-                                    confirmRemoveWork = true
-                                },
-                            )
                         }
                     },
                 )
@@ -225,40 +231,38 @@ fun LibraryWorkScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        FilledTonalButton(onClick = { viewModel.cacheFolder(headerFolder.id) }) {
-                            Text(stringResource(R.string.library_download_whole_work))
-                        }
+                        AppPrimaryButton(
+                            text = stringResource(R.string.library_download_whole_work),
+                            onClick = { viewModel.cacheFolder(headerFolder.id) },
+                            leadingIcon = Icons.Default.Download,
+                        )
                         if (TrackSource.JAPANESE_ASMR in workSources) {
-                            OutlinedButton(onClick = { viewModel.refreshJapaneseArticles(headerFolder.id) }) {
-                                Text(stringResource(R.string.library_refresh_ja))
-                            }
+                            AppOutlinedButton(
+                                text = stringResource(R.string.library_refresh_ja),
+                                onClick = { viewModel.refreshJapaneseArticles(headerFolder.id) },
+                                leadingIcon = Icons.Default.Refresh,
+                            )
                         }
                         if (workFileSource != TrackSource.JAPANESE_ASMR) {
-                            OutlinedButton(onClick = { openTree.launch(null) }) {
-                                Text(stringResource(R.string.library_link_local_folder))
-                            }
+                            AppOutlinedButton(
+                                text = stringResource(R.string.library_link_local_folder),
+                                onClick = { openTree.launch(null) },
+                                leadingIcon = Icons.Default.FolderOpen,
+                            )
                         }
                     }
                 }
             },
             controls = {
                 val toggleSubDesc = stringResource(R.string.a11y_show_subtitle_files)
-                SectionHeader(stringResource(R.string.library_files_section)) {
-                    FilterChip(
+                SectionHeader(stringResource(R.string.library_files_section))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    AppFilterChip(
                         selected = showSubtitleFiles,
                         onClick = viewModel::toggleSubtitleFiles,
+                        label = stringResource(R.string.library_show_subtitle_files),
                         leadingIcon = { Icon(Icons.Default.Subtitles, contentDescription = null) },
-                        label = {
-                            Text(
-                                stringResource(R.string.library_show_subtitle_files),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .semantics { contentDescription = toggleSubDesc },
+                        modifier = Modifier.semantics { contentDescription = toggleSubDesc },
                     )
                 }
                 if (workSources.size > 1) {

@@ -31,7 +31,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +43,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 
 @Composable
 internal fun SettingsGroup(
@@ -221,15 +222,16 @@ internal fun <T> SettingsRadioDialog(
         },
         confirmButton = {
             if (confirmLabel != null && onConfirm != null) {
-                TextButton(onClick = onConfirm) { Text(confirmLabel) }
-            } else {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
+                AppTonalButton(text = confirmLabel, onClick = onConfirm)
             }
         },
-        dismissButton = if (confirmLabel != null && onConfirm != null) {
-            { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
-        } else {
-            null
+        dismissButton = {
+            AppTextButton(
+                text = stringResource(
+                    if (confirmLabel != null && onConfirm != null) R.string.common_cancel else R.string.common_close,
+                ),
+                onClick = onDismiss,
+            )
         },
     )
 }
@@ -295,8 +297,9 @@ internal fun SettingsHelpDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
+        confirmButton = {},
+        dismissButton = {
+            AppTextButton(text = stringResource(R.string.common_close), onClick = onDismiss)
         },
     )
 }

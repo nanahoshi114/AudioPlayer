@@ -3,10 +3,12 @@ package com.nanahoshi.audioplayer.ui.asmr
 import android.app.Application
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -14,8 +16,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -30,6 +32,7 @@ import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.japaneseasmr.JaArticle
 import com.nanahoshi.audioplayer.japaneseasmr.JaVisibleDownload
 import com.nanahoshi.audioplayer.japaneseasmr.isBuzzBrowserPage
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
@@ -46,7 +49,12 @@ internal fun JapaneseAsmrVerificationScreen(
     val buzzheavier = onDownload != null && isBuzzBrowserPage(url)
     if (!canLoadVerificationAddress(url, buzzheavier)) {
         Column(Modifier.fillMaxSize()) {
-            AppTopBar(title = "Japanese ASMR", onBack = onBack)
+            AppTopBar(
+                title = "Japanese ASMR",
+                onBack = onBack,
+                navigationIcon = Icons.Default.Close,
+                navigationContentDescription = stringResource(R.string.a11y_close),
+            )
             EmptyState(
                 title = stringResource(R.string.ja_verify_address_unavailable_title),
                 message = stringResource(R.string.ja_verify_address_unavailable_message),
@@ -70,45 +78,18 @@ internal fun JapaneseAsmrVerificationScreen(
     LaunchedEffect(controller.buzzLanding, autoRead) { controller.autoStartBuzzRead(autoRead) }
     BackHandler { controller.leave(onBack) }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    Column(Modifier.fillMaxSize()) {
         AppTopBar(
             title = if (buzzheavier) stringResource(R.string.ja_verify_hosting_title) else stringResource(R.string.ja_verify_web_title),
-            onBack = { controller.leave(onBack) },
+            onBack = onBack,
+            navigationIcon = Icons.Default.Close,
+            navigationContentDescription = stringResource(R.string.a11y_close),
             actions = {
                 IconButton(onClick = { controller.webView?.let(controller::reloadPage) }, enabled = controller.webView != null) {
                     Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.a11y_refresh))
                 }
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.a11y_close))
-                }
-                TextButton(enabled = controller.actionEnabled, onClick = controller::onActionClick) {
-                    Text(when {
-                        controller.hostingUnavailable -> stringResource(R.string.ja_verify_action_retry)
-                        onDownload == null -> stringResource(R.string.ja_verify_action_read_tracks)
-                        else -> stringResource(R.string.ja_verify_action_read_downloads)
-                    })
-                }
             },
         )
-        if (!controller.hostingUnavailable) Text(
-            when {
-                buzzheavier && (controller.buzzFile != null || controller.buzzDirect != null) ->
-                    stringResource(R.string.ja_verify_buzz_captured)
-                buzzheavier ->
-                    stringResource(R.string.ja_verify_buzz_help)
-                onDownload != null && initialPostId != null -> stringResource(R.string.ja_verify_post_help)
-                onDownload != null && (controller.downloadEntryVisible || controller.downloadRedirect != null) ->
-                    stringResource(R.string.ja_verify_entry_visible)
-                onDownload != null -> stringResource(R.string.ja_verify_entry_help)
-                initialPostId == null -> stringResource(R.string.ja_verify_open_post_help)
-                else -> stringResource(R.string.ja_verify_wait_player)
-            },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        controller.error?.let {
-            Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
-        }
         if (controller.loading || controller.reading) RoundedProgress(progress = null)
         AndroidView(
             factory = { host -> WebView(host).also(controller::configure) },
@@ -118,5 +99,40 @@ internal fun JapaneseAsmrVerificationScreen(
                 view.destroy()
             },
         )
+        Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!controller.hostingUnavailable) {
+                    Text(
+                        stringResource(when {
+                            buzzheavier && (controller.buzzFile != null || controller.buzzDirect != null) ->
+                                R.string.ja_verify_buzz_captured
+                            buzzheavier -> R.string.ja_verify_buzz_help
+                            onDownload != null && initialPostId != null -> R.string.ja_verify_post_help
+                            onDownload != null && (controller.downloadEntryVisible || controller.downloadRedirect != null) ->
+                                R.string.ja_verify_entry_visible
+                            onDownload != null -> R.string.ja_verify_entry_help
+                            initialPostId == null -> R.string.ja_verify_open_post_help
+                            else -> R.string.ja_verify_wait_player
+                        }),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                controller.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                AppPrimaryButton(
+                    stringResource(when {
+                        controller.hostingUnavailable -> R.string.ja_verify_action_retry
+                        onDownload == null -> R.string.ja_verify_action_read_tracks
+                        else -> R.string.ja_verify_action_read_downloads
+                    }),
+                    onClick = controller::onActionClick,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = controller.actionEnabled,
+                )
+            }
+        }
     }
 }

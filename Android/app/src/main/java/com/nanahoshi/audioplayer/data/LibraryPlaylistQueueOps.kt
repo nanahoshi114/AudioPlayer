@@ -43,7 +43,10 @@ internal class LibraryPlaylistQueueOps(private val repo: LibraryRepository) {
     }
 
     suspend fun deletePlaylist(id: Long) = withContext(Dispatchers.IO) {
-        db.playlists().delete(id)
+        db.withTransaction {
+            if (db.collections().get(id) != null) throw UserFacingException(TextRef.Res(R.string.library_online_playlist_readonly))
+            db.playlists().delete(id)
+        }
     }
 
     suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) = withContext(Dispatchers.IO) {

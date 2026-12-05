@@ -37,7 +37,13 @@ private val DarkColorScheme = darkColorScheme(
     onSurface = NightOnSurface,
     surfaceVariant = NightSurfaceContainer,
     onSurfaceVariant = NightOnSurfaceVariant,
+    outline = NightOutline,
+    outlineVariant = NightOutlineVariant,
+    surfaceContainerLowest = NightSurfaceContainerLowest,
+    surfaceContainerLow = NightSurfaceContainerLow,
     surfaceContainer = NightSurfaceContainer,
+    surfaceContainerHigh = NightSurfaceContainerHigh,
+    surfaceContainerHighest = NightSurfaceContainerHighest,
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -59,7 +65,13 @@ private val LightColorScheme = lightColorScheme(
     onSurface = DayOnSurface,
     surfaceVariant = DaySurfaceContainer,
     onSurfaceVariant = DayOnSurfaceVariant,
+    outline = DayOutline,
+    outlineVariant = DayOutlineVariant,
+    surfaceContainerLowest = DaySurfaceContainerLowest,
+    surfaceContainerLow = DaySurfaceContainerLow,
     surfaceContainer = DaySurfaceContainer,
+    surfaceContainerHigh = DaySurfaceContainerHigh,
+    surfaceContainerHighest = DaySurfaceContainerHighest,
 )
 
 val LocalSourceColors = staticCompositionLocalOf { LightSourcePalette }

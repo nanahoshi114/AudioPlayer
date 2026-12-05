@@ -13,8 +13,7 @@ class AppNavigationTest {
             TabGraphs.Library to listOf(Routes.Library, Routes.NowPlaying, Routes.BiliCollection),
             TabGraphs.Playlists to listOf(Routes.Playlists, Routes.Playlist),
             TabGraphs.Online to listOf(Routes.Online, Routes.BiliCollection),
-            TabGraphs.Mine to listOf(Routes.Mine, Routes.Purchases, Routes.OnlineWork),
-            TabGraphs.Settings to listOf(Routes.Settings, Routes.Stored, Routes.OnlineWork, Routes.LibraryWork),
+            TabGraphs.Mine to listOf(Routes.Mine, Routes.Purchases, Routes.OnlineWork, Routes.Settings, Routes.Stored),
         )
         routesByTab.forEach { (tab, pages) ->
             assertEquals(tab, activeTabGraph(listOf(null, tab) + pages))
@@ -25,6 +24,7 @@ class AppNavigationTest {
         )
         assertNull(activeTabGraph(emptyList()))
         assertNull(activeTabGraph(listOf(null, Routes.LibraryWork)))
+        assertNull(activeTabGraph(listOf(null, "tab/settings", Routes.Settings)))
     }
 
     @Test
@@ -54,12 +54,13 @@ class AppNavigationTest {
     @Test
     fun dockIncludesPlaylistAndCollectionAndExcludesStandalonePages() {
         val visible = listOf(
-            Routes.Library, Routes.Playlists, Routes.Online, Routes.Mine, Routes.Settings,
-            Routes.OnlineWork, Routes.LibraryWork, Routes.BiliVideo, Routes.Playlist, Routes.BiliCollection,
+            Routes.Library, Routes.Playlists, Routes.Online, Routes.Mine,
+            Routes.OnlineWork, Routes.LibraryWork, Routes.BiliVideo, Routes.Playlist,
+            Routes.BiliCollection, Routes.BiliCollectionPlaylist,
         )
         val hidden = listOf(
             Routes.Downloads, Routes.SubtitleTasks, Routes.Stored, Routes.YouTubeList, Routes.Favorites,
-            Routes.Purchases, Routes.ModelSettings, Routes.CacheSettings, Routes.Appearance, Routes.About,
+            Routes.Purchases, Routes.Settings, Routes.ModelSettings, Routes.CacheSettings, Routes.Appearance, Routes.About,
             Routes.Preview, Routes.RemotePreview, Routes.JapaneseAsmrVerification, Routes.JaDownloadVerification,
             Routes.NowPlaying, null,
         )
@@ -69,12 +70,12 @@ class AppNavigationTest {
 
     @Test
     fun systemBackSwitchesToLibraryOnlyFromOtherTabRoots() {
-        listOf(Routes.Playlists, Routes.Online, Routes.Mine, Routes.Settings).forEach {
+        listOf(Routes.Playlists, Routes.Online, Routes.Mine).forEach {
             assertTrue(it, returnsToLibraryOnBack(it))
         }
         val otherRoutes = listOf(
             Routes.Library, Routes.LibraryWork, Routes.Playlist, Routes.BiliCollection, Routes.OnlineWork,
-            Routes.NowPlaying, Routes.Downloads, null,
+            Routes.NowPlaying, Routes.Downloads, Routes.Settings, null,
         )
         otherRoutes.forEach { assertFalse(it, returnsToLibraryOnBack(it)) }
     }

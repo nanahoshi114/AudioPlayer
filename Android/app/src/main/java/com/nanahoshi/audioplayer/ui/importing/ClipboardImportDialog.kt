@@ -14,6 +14,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogProperties
 import com.nanahoshi.audioplayer.data.ClipboardImportState
+import com.nanahoshi.audioplayer.data.ClipboardSource
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.JAPANESE_ASMR_VERIFY_ACTION
 import com.nanahoshi.audioplayer.ui.components.JAPANESE_ASMR_VERIFY_HINT
@@ -27,6 +32,9 @@ internal fun ClipboardImportDialog(
     onOpenDetails: (String) -> Unit,
 ) {
     val preview = state.preview
+    val hasWorkDetails = preview.target.source == ClipboardSource.ASMR ||
+        preview.target.source == ClipboardSource.JAPANESE_ASMR || preview.dlsiteWork != null
+    val openDetails = { if (!state.busy) onOpenDetails(preview.target.id) }
     val sourceLabel = if (preview.dlsiteWork != null) "DLsite" else stringResource(preview.target.source.labelRes)
     val coverDescription = stringResource(R.string.a11y_import_cover)
     AlertDialog(
@@ -64,25 +72,32 @@ internal fun ClipboardImportDialog(
             state.error?.let { Text(it.asString(), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error) }
         } },
         confirmButton = {
-            if (preview.jaBrowserUrl != null) {
-                TextButton(onClick = { onOpenDetails(preview.target.id) }) {
-                    Text(if (preview.jaVerificationPage != null) stringResource(JAPANESE_ASMR_VERIFY_ACTION) else stringResource(R.string.download_open_article))
+            when {
+                preview.alreadyInLibrary -> if (hasWorkDetails) {
+                    AppTonalButton(stringResource(R.string.import_view_details), onClick = openDetails, enabled = !state.busy)
                 }
-            } else if (preview.detailsOnly || (preview.alreadySaved && preview.jaArticle != null)) {
-                TextButton(onClick = { onOpenDetails(preview.target.id) }) { Text(stringResource(R.string.import_view_details)) }
-            } else if (!preview.alreadyInLibrary) {
-                TextButton(onClick = onConfirm, enabled = state.canImport) {
-                    Text(when {
-                        preview.multiPartBili -> stringResource(R.string.import_choose_mode)
-                        else -> stringResource(R.string.import_action)
-                    })
+                preview.jaVerificationPage != null -> {
+                    AppPrimaryButton(stringResource(JAPANESE_ASMR_VERIFY_ACTION), onClick = openDetails, enabled = !state.busy)
                 }
+                preview.jaBrowserUrl != null -> {
+                    AppOutlinedButton(stringResource(R.string.download_open_article), onClick = openDetails, enabled = !state.busy)
+                }
+                preview.detailsOnly || (preview.alreadySaved && preview.jaArticle != null) -> {
+                    AppTonalButton(stringResource(R.string.import_view_details), onClick = openDetails, enabled = !state.busy)
+                }
+                else -> AppPrimaryButton(
+                    stringResource(if (preview.multiPartBili) R.string.import_choose_mode else R.string.import_action),
+                    onClick = onConfirm,
+                    enabled = state.canImport,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !state.busy) {
-                Text(stringResource(if (preview.alreadyInLibrary) R.string.common_close else R.string.common_cancel))
-            }
+            AppTextButton(
+                stringResource(if (preview.alreadyInLibrary) R.string.common_close else R.string.common_cancel),
+                onClick = onDismiss,
+                enabled = !state.busy,
+            )
         },
     )
 }

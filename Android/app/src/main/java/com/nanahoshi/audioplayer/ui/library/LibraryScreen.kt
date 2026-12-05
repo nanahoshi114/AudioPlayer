@@ -9,34 +9,42 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.key
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -46,14 +54,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.nanahoshi.audioplayer.ui.components.AppFilterChip
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DropdownFilterButton
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.LoadingState
+import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import com.nanahoshi.audioplayer.ui.components.SearchField
 import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
 import com.nanahoshi.audioplayer.ui.components.TopBarOverride
@@ -103,7 +117,7 @@ fun LibraryScreen(
     val removalSelection = LibraryViewModel.LocalRemovalSelection(selectedTracks, selectedFolders, selectedFiles, workFileSource)
     val removalPlan = selectedLocalRemoval?.takeIf { it.first == removalSelection }?.second
     val context = LocalContext.current
-    var menuOpen by remember { mutableStateOf(false) }
+    var importSheetOpen by remember { mutableStateOf(false) }
     var pickingPlaylist by remember { mutableStateOf(false) }
     var pendingTree by remember { mutableStateOf<Uri?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -177,13 +191,19 @@ fun LibraryScreen(
             listing == null || listState.canCollapseHeader(collapsedPx)
         },
         header = {
-            SearchField(
-                value = searchQuery,
-                onValueChange = viewModel::updateSearch,
-                placeholder = stringResource(if (folderId == null) R.string.library_search_hint_root else R.string.library_search_hint_folder),
-                trailing = if (folderId != null) ({ LibrarySortMenu(sort) { if (sort != it) viewModel.toggleSort() } }) else null,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SearchField(
+                    value = searchQuery,
+                    onValueChange = viewModel::updateSearch,
+                    placeholder = stringResource(if (folderId == null) R.string.library_search_hint_root else R.string.library_search_hint_folder),
+                    modifier = Modifier.weight(1f),
+                )
+                LibrarySortMenu(sort) { if (sort != it) viewModel.toggleSort() }
+            }
             if (folderId == null) {
                 val filters = listOf(
                     LibrarySourceFilter.ALL to stringResource(R.string.library_filter_all),
@@ -192,31 +212,18 @@ fun LibraryScreen(
                     LibrarySourceFilter.ASMR to stringResource(R.string.library_filter_online),
                     LibrarySourceFilter.LOCAL to stringResource(R.string.library_filter_local),
                 )
-                Row(
+                LazyRow(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    LazyRow(
-                        Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(filters, key = { it.first.name }) { (filter, label) ->
-                            FilterChip(
-                                selected = sourceFilter == filter,
-                                onClick = { viewModel.setSourceFilter(filter) },
-                                label = {
-                                    Text(
-                                        label,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                            )
-                        }
+                    items(filters, key = { it.first.name }) { (filter, label) ->
+                        AppFilterChip(
+                            selected = sourceFilter == filter,
+                            onClick = { viewModel.setSourceFilter(filter) },
+                            label = label,
+                        )
                     }
-                    LibrarySortMenu(sort) { if (sort != it) viewModel.toggleSort() }
                 }
             }
         },
@@ -311,36 +318,78 @@ fun LibraryScreen(
         }
     }
     if (!selecting) {
-        Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-            ExtendedFloatingActionButton(
-                onClick = { menuOpen = true },
-                expanded = fabExpanded,
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.library_import)) },
+        val importDescription = stringResource(R.string.a11y_import_library)
+        ExtendedFloatingActionButton(
+            onClick = { importSheetOpen = true },
+            expanded = fabExpanded,
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text(stringResource(R.string.library_import)) },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).then(
+                if (fabExpanded) Modifier else Modifier.semantics { contentDescription = importDescription },
+            ),
+        )
+    }
+    }
+
+    if (importSheetOpen) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { importSheetOpen = false },
+            sheetState = sheetState,
+        ) {
+            ModalSheetHeader(
+                title = stringResource(R.string.library_import),
+                onDismiss = { importSheetOpen = false },
             )
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.library_import_files)) },
-                    onClick = {
-                        menuOpen = false
-                        openFile.launch(arrayOf("audio/*"))
-                    },
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.library_import_files)) },
+                    supportingContent = { Text(stringResource(R.string.library_import_files_desc)) },
+                    leadingContent = { Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable {
+                            importSheetOpen = false
+                            openFile.launch(arrayOf("audio/*"))
+                        },
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.library_import_folder)) },
-                    onClick = {
-                        menuOpen = false
-                        importKeepStructure = true
-                        openFolder.launch(null)
-                    },
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.library_import_folder)) },
+                    supportingContent = { Text(stringResource(R.string.library_import_folder_desc)) },
+                    leadingContent = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable {
+                            importSheetOpen = false
+                            importKeepStructure = true
+                            openFolder.launch(null)
+                        },
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.library_import_online)) },
-                    onClick = { menuOpen = false; onImportOnline() },
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.library_import_online)) },
+                    supportingContent = { Text(stringResource(R.string.library_import_online_desc)) },
+                    leadingContent = { Icon(Icons.Default.TravelExplore, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable {
+                            importSheetOpen = false
+                            onImportOnline()
+                        },
                 )
             }
         }
-    }
     }
 
     LibrarySharedDialogs(
@@ -368,8 +417,18 @@ fun LibraryScreen(
                     Text(stringResource(R.string.library_asmr_add_confirm), modifier = Modifier.padding(top = 8.dp))
                 }
             },
-            confirmButton = { TextButton(onClick = viewModel::confirmAsmrPreview) { Text(stringResource(R.string.common_add_to_library)) } },
-            dismissButton = { TextButton(onClick = viewModel::dismissAsmrPreview) { Text(stringResource(R.string.common_cancel)) } },
+            confirmButton = {
+                AppPrimaryButton(
+                    text = stringResource(R.string.common_add_to_library),
+                    onClick = viewModel::confirmAsmrPreview,
+                )
+            },
+            dismissButton = {
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = viewModel::dismissAsmrPreview,
+                )
+            },
         )
     }
 
@@ -390,15 +449,21 @@ fun LibraryScreen(
                 }
             },
             confirmButton = {
-                TextButton(
+                AppPrimaryButton(
+                    text = stringResource(R.string.library_recognize_confirm),
                     onClick = {
                         recognizeFolder = null
                         viewModel.recognizeFolder(folderIdToRecognize, recognizeCode)
                     },
                     enabled = recognizeCode.isNotBlank(),
-                ) { Text(stringResource(R.string.library_recognize_confirm)) }
+                )
             },
-            dismissButton = { TextButton(onClick = { recognizeFolder = null }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = {
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { recognizeFolder = null },
+                )
+            },
         )
     }
 
@@ -424,13 +489,19 @@ fun LibraryScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    pendingTree = null
-                    viewModel.importFolder(uri, keepStructure = importKeepStructure)
-                }) { Text(stringResource(R.string.library_import)) }
+                AppPrimaryButton(
+                    text = stringResource(R.string.library_import),
+                    onClick = {
+                        pendingTree = null
+                        viewModel.importFolder(uri, keepStructure = importKeepStructure)
+                    },
+                )
             },
             dismissButton = {
-                TextButton(onClick = { pendingTree = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { pendingTree = null },
+                )
             },
         )
     }

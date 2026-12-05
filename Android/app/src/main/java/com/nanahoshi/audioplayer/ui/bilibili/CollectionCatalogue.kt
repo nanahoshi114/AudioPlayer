@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanahoshi.audioplayer.bilibili.BiliCollection
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ErrorState
@@ -33,7 +34,10 @@ internal fun CollectionCatalogue(model: BiliBrowserViewModel, open: (BiliCollect
     Column(modifier) {
         if (page.loading) Row(Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.bilibili_reading_collections), Modifier.weight(1f).padding(16.dp))
-            TextButton(onClick = page::cancel) { Text(stringResource(R.string.common_stop)) }
+            AppOutlinedButton(
+                text = stringResource(R.string.common_stop),
+                onClick = page::cancel,
+            )
         }
         if (page.items.isEmpty() && !page.loading && page.error == null) EmptyState(
             title = stringResource(R.string.bilibili_catalogue_empty_title),
@@ -57,7 +61,11 @@ internal fun CollectionCatalogue(model: BiliBrowserViewModel, open: (BiliCollect
                 }
             }
             if (page.hasMore && !page.loading && page.error == null) item(key = "more") {
-                TextButton(onClick = page::loadMore, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.bilibili_load_more)) }
+                AppOutlinedButton(
+                    text = stringResource(R.string.bilibili_load_more),
+                    onClick = page::loadMore,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
             }
         }
     }

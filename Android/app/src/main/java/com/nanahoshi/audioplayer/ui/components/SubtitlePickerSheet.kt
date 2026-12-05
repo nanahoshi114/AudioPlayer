@@ -32,17 +32,14 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -398,31 +395,17 @@ internal fun TrackSubtitlePickerSheet(
                             .padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FilterChip(
+                        AppFilterChip(
                             selected = sourceFilter == null,
                             onClick = { sourceFilter = null },
-                            label = {
-                                Text(
-                                    stringResource(R.string.subtitle_picker_source_all),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
+                            label = stringResource(R.string.subtitle_picker_source_all),
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                         )
                         availableSources.forEach { src ->
-                            FilterChip(
+                            AppFilterChip(
                                 selected = sourceFilter == src,
                                 onClick = { sourceFilter = if (sourceFilter == src) null else src },
-                                label = {
-                                    Text(
-                                        sourceDisplayLabel(src),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
+                                label = sourceDisplayLabel(src),
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             )
                         }
@@ -516,15 +499,15 @@ internal fun TrackSubtitlePickerSheet(
                 onDismissRequest = { if (!busy) pendingExternalChoice = null },
                 title = { Text(displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 text = { Text(stringResource(R.string.subtitle_picker_external_mode_message)) },
-                confirmButton = {},
-                dismissButton = {
+                confirmButton = {
                     Column(
                         Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TextButton(
+                        AppTonalButton(
+                            text = stringResource(R.string.subtitle_picker_link_original),
                             enabled = !busy,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 pendingExternalChoice = null
                                 runAction(closeAfter = true) {
@@ -537,10 +520,11 @@ internal fun TrackSubtitlePickerSheet(
                                     }
                                 }
                             },
-                        ) { Text(stringResource(R.string.subtitle_picker_link_original)) }
-                        TextButton(
+                        )
+                        AppOutlinedButton(
+                            text = stringResource(R.string.subtitle_picker_import_copy_to_app),
                             enabled = !busy,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 pendingExternalChoice = null
                                 runAction(closeAfter = true) {
@@ -549,13 +533,15 @@ internal fun TrackSubtitlePickerSheet(
                                     ok
                                 }
                             },
-                        ) { Text(stringResource(R.string.subtitle_picker_import_copy_to_app)) }
-                        TextButton(
-                            enabled = !busy,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            onClick = { pendingExternalChoice = null },
-                        ) { Text(stringResource(R.string.common_cancel)) }
+                        )
                     }
+                },
+                dismissButton = {
+                    AppTextButton(
+                        text = stringResource(R.string.common_cancel),
+                        enabled = !busy,
+                        onClick = { pendingExternalChoice = null },
+                    )
                 },
             )
         }
@@ -762,50 +748,26 @@ private fun SubtitleOffsetCard(
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
+                AppOutlinedButton(
+                    text = stringResource(R.string.subtitle_picker_offset_minus),
                     onClick = { onDelta(-500L) },
                     enabled = enabled,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = minusDesc },
-                ) {
-                    Text(
-                        stringResource(R.string.subtitle_picker_offset_minus),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                OutlinedButton(
+                    modifier = Modifier.semantics { contentDescription = minusDesc },
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.subtitle_picker_offset_plus),
                     onClick = { onDelta(500L) },
                     enabled = enabled,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = plusDesc },
-                ) {
-                    Text(
-                        stringResource(R.string.subtitle_picker_offset_plus),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                TextButton(
+                    modifier = Modifier.semantics { contentDescription = plusDesc },
+                )
+                AppTextButton(
+                    text = stringResource(R.string.subtitle_picker_offset_reset),
                     onClick = onReset,
                     enabled = enabled && offsetMs != 0L,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics { contentDescription = resetDesc },
-                ) {
-                    Text(
-                        stringResource(R.string.subtitle_picker_offset_reset),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    modifier = Modifier.semantics { contentDescription = resetDesc },
+                )
             }
         }
     }

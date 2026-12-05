@@ -125,4 +125,8 @@
     <string name="a11y_subtitle_offset_minus">字幕提前 0.5 秒</string>
     <string name="a11y_subtitle_offset_plus">字幕延后 0.5 秒</string>
     <string name="a11y_subtitle_offset_reset">字幕时间轴归零</string>
+    <string name="player_sleep_timer_active_remaining">当前定时剩余 %1$s</string>
+    <string name="a11y_show_subtitles">切换到字幕视图</string>
+    <string name="a11y_show_cover">返回封面视图</string>
+    <string name="a11y_open_player">打开播放页</string>
 </resources>

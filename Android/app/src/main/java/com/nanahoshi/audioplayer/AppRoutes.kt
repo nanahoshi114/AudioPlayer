@@ -19,6 +19,8 @@ internal object Routes {
         val value = com.nanahoshi.audioplayer.bilibili.biliLibraryJson.encodeToString(com.nanahoshi.audioplayer.bilibili.BiliCollection.serializer(), ref)
         return "bilibili/collection?ref=${android.net.Uri.encode(value)}"
     }
+    const val BiliCollectionPlaylist = "bilibili/collection/saved/{playlistId}"
+    fun biliCollectionPlaylist(playlistId: Long) = "bilibili/collection/saved/$playlistId"
     const val BiliVideo = "library/bilibili/{folderId}"
     fun biliVideo(id: Long) = "library/bilibili/$id"
     const val LibraryWork = "library/work/{folderId}"
@@ -63,23 +65,23 @@ internal object TabGraphs {
     const val Playlists = "tab/playlists"
     const val Online = "tab/online"
     const val Mine = "tab/mine"
-    const val Settings = "tab/settings"
 
-    val all = setOf(Library, Playlists, Online, Mine, Settings)
+    val all = setOf(Library, Playlists, Online, Mine)
 }
 
 internal fun activeTabGraph(backStackRoutes: List<String?>): String? =
     backStackRoutes.lastOrNull { it in TabGraphs.all }
 
 internal fun isTab(route: String?) = route == Routes.Library || route == Routes.Playlists ||
-    route == Routes.Online || route == Routes.Mine || route == Routes.Settings
+    route == Routes.Online || route == Routes.Mine
 
 internal fun showBottomDock(route: String?) = isTab(route) ||
     route == Routes.OnlineWork || route == Routes.LibraryWork || route == Routes.BiliVideo ||
-    route == Routes.Playlist || route == Routes.BiliCollection
+    route == Routes.Playlist || route == Routes.BiliCollection || route == Routes.BiliCollectionPlaylist
 
 internal fun isEdgeToEdgeTopRoute(route: String?) =
-    route == Routes.LibraryWork || route == Routes.OnlineWork || route == Routes.BiliVideo
+    route == Routes.LibraryWork || route == Routes.OnlineWork || route == Routes.BiliVideo ||
+        route == Routes.BiliCollection || route == Routes.BiliCollectionPlaylist || route == Routes.NowPlaying
 
 internal fun returnsToLibraryOnBack(route: String?) = isTab(route) && route != Routes.Library
 

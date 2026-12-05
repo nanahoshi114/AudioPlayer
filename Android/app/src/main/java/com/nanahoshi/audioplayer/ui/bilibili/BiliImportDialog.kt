@@ -14,6 +14,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nanahoshi.audioplayer.bilibili.BiliImportMode
 import com.nanahoshi.audioplayer.data.BiliImportPrompt
 import com.nanahoshi.audioplayer.data.BiliImportRequests
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 
 @Composable
@@ -57,17 +60,18 @@ internal fun BiliImportDialog(
                     if (!prompt.confirming && option.mode == BiliImportMode.SPLIT) {
                         item(key = "select-$index") {
                             val all = option.details.parts.map { it.cid }.toSet()
-                            TextButton(onClick = { requests.edit(prompt.id, index) {
-                                it.copy(selected = if (it.selected == all) emptySet() else all)
-                            } }) {
-                                Text(
-                                    stringResource(
-                                        if (option.selected.size == option.details.parts.size) R.string.bilibili_import_selected_deselect
-                                        else R.string.bilibili_import_selected_select,
-                                        option.selected.size,
-                                    ),
-                                )
-                            }
+                            AppOutlinedButton(
+                                stringResource(
+                                    if (option.selected.size == option.details.parts.size) R.string.bilibili_import_selected_deselect
+                                    else R.string.bilibili_import_selected_select,
+                                    option.selected.size,
+                                ),
+                                onClick = {
+                                    requests.edit(prompt.id, index) {
+                                        it.copy(selected = if (it.selected == all) emptySet() else all)
+                                    }
+                                },
+                            )
                         }
                         option.details.parts.forEach { part ->
                             item(key = "part-$index-${part.cid}") {
@@ -92,9 +96,13 @@ internal fun BiliImportDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { requests.confirm(prompt.id) }, enabled = prompt.ready) {
-            Text(stringResource(if (prompt.confirming) R.string.bilibili_import_confirm_change else R.string.bilibili_import_confirm))
-        } },
-        dismissButton = { TextButton(onClick = { requests.cancel(prompt.id) }) { Text(stringResource(R.string.common_cancel)) } },
+        confirmButton = {
+            AppPrimaryButton(
+                stringResource(if (prompt.confirming) R.string.bilibili_import_confirm_change else R.string.bilibili_import_confirm),
+                onClick = { requests.confirm(prompt.id) },
+                enabled = prompt.ready,
+            )
+        },
+        dismissButton = { AppTextButton(stringResource(R.string.common_cancel), onClick = { requests.cancel(prompt.id) }) },
     )
 }

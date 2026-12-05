@@ -3,9 +3,11 @@ package com.nanahoshi.audioplayer.ui.download
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +30,7 @@ import com.nanahoshi.audioplayer.data.fraction
 import com.nanahoshi.audioplayer.data.progressDuration
 import com.nanahoshi.audioplayer.data.progressPartLabel
 import com.nanahoshi.audioplayer.data.progressResultLabel
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 
 @Composable
@@ -83,7 +86,11 @@ internal fun TaskProgressContent(
             RoundedProgress(progress = it.fraction(), modifier = Modifier.padding(top = 4.dp))
         }
         if (visibleParts.isNotEmpty() || live != null) {
-            TextButton(onClick = { expanded = !expanded }) { Text(stringResource(if (expanded) R.string.progress_collapse else R.string.progress_details)) }
+            AppTextButton(
+                stringResource(if (expanded) R.string.progress_collapse else R.string.progress_details),
+                onClick = { expanded = !expanded },
+                trailingIcon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            )
             if (expanded) {
                 if (visibleParts.isEmpty()) Text(stringResource(R.string.progress_history), style = MaterialTheme.typography.bodySmall)
                 visibleParts.forEach { (part, summary) ->

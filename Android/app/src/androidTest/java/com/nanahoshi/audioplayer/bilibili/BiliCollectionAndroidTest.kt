@@ -6,12 +6,15 @@ import android.content.ContextWrapper
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.asmr.AsmrClient
 import com.nanahoshi.audioplayer.data.*
 import com.nanahoshi.audioplayer.data.db.*
 import com.nanahoshi.audioplayer.dlsite.DlsiteClient
 import com.nanahoshi.audioplayer.dlsite.RemotePlayable
 import com.nanahoshi.audioplayer.playback.QueuePlayable
+import com.nanahoshi.audioplayer.text.TextRef
+import com.nanahoshi.audioplayer.text.UserFacingException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
@@ -49,6 +52,9 @@ class BiliCollectionAndroidTest {
             assertTrue(db.tracks().observeAll().first().isEmpty())
             assertTrue(library.observePlaylists().first().isEmpty())
             assertTrue(runCatching { library.renamePlaylist(id, "new") }.isFailure)
+            val deleteError = runCatching { library.deletePlaylist(id) }.exceptionOrNull() as? UserFacingException
+            assertEquals(TextRef.Res(R.string.library_online_playlist_readonly), deleteError?.userText)
+            assertNotNull(db.collections().get(id))
             assertTrue(runCatching { library.addTracksToPlaylist(id, emptyList()) }.isFailure)
             assertTrue(runCatching { library.movePlaylistItem(id, 0, 1) }.isFailure)
             assertTrue(runCatching { library.removePlaylistItem(id, 1) }.isFailure)

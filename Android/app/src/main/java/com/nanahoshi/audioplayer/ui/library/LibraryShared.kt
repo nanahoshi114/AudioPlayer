@@ -6,9 +6,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -141,7 +142,7 @@ internal fun buildLibrarySelectionActions(
         add(
             SelectionAction(
                 context.getString(removalPlan.labelRes),
-                Icons.Default.Delete,
+                Icons.Outlined.DeleteSweep,
                 { onDeleteDownloaded(removalPlan) },
                 destructive = true,
             ),
@@ -151,7 +152,7 @@ internal fun buildLibrarySelectionActions(
         add(
             SelectionAction(
                 context.getString(R.string.library_remove_from_library),
-                Icons.Default.Delete,
+                Icons.Default.DeleteForever,
                 onRemoveFromLibrary,
                 destructive = true,
             ),

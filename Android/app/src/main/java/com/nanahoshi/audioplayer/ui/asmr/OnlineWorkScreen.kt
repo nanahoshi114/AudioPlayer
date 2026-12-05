@@ -39,7 +39,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -50,7 +50,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,31 +76,30 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -160,6 +161,13 @@ import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.playback.pickSubtitleName
 import com.nanahoshi.audioplayer.ui.CollapsingTop
 import com.nanahoshi.audioplayer.ui.canCollapseHeader
+import com.nanahoshi.audioplayer.ui.components.AppFilterChip
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedIconButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalIconButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.AccountCard
 import com.nanahoshi.audioplayer.ui.components.BadgeItem
@@ -262,7 +270,6 @@ fun OnlineWorkScreen(
 ) {
     val context = LocalContext.current
     var browserChoice by remember { mutableStateOf(false) }
-    var browserMenu by remember { mutableStateOf(false) }
     LaunchedEffect(sourceId, jaPost) {
         viewModel.load(sourceId, context.onMeteredNetwork(), jaPost = jaPost)
     }
@@ -290,37 +297,58 @@ fun OnlineWorkScreen(
     val canSave = facts != null && !viewModel.isTranslationParent &&
         (viewModel.work != null || viewModel.purchased || viewModel.jaPosts.isNotEmpty())
     if (browserChoice && facts != null) {
-        AlertDialog(
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { browserChoice = false },
-            title = { Text(stringResource(R.string.online_open_in_browser)) },
-            text = {
-                Column(Modifier.fillMaxWidth()) {
-                    TextButton(
-                        onClick = {
+            sheetState = sheetState,
+        ) {
+            ModalSheetHeader(
+                title = stringResource(R.string.online_open_in_browser),
+                onDismiss = { browserChoice = false },
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                ListItem(
+                    headlineContent = { Text("asmr.one") },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable {
                             browserChoice = false
                             context.openWorkSite(asmrWorkUrl(facts.sourceId))
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("asmr.one") }
-                    TextButton(
-                        onClick = {
+                )
+                ListItem(
+                    headlineContent = { Text("DLsite") },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable {
                             browserChoice = false
                             context.openWorkSite(dlsiteWorkUrl(facts.sourceId, viewModel.dlsiteSite, viewModel.isAnnounce))
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("DLsite") }
-                    (viewModel.jaSelected ?: viewModel.jaPosts.firstOrNull())?.let { article ->
-                        TextButton(onClick = {
-                            browserChoice = false
-                            context.openJapaneseAsmrInBrowser(article.url)
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Japanese ASMR") }
-                    }
+                )
+                (viewModel.jaSelected ?: viewModel.jaPosts.firstOrNull())?.let { article ->
+                    ListItem(
+                        headlineContent = { Text("Japanese ASMR") },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable {
+                                browserChoice = false
+                                context.openJapaneseAsmrInBrowser(article.url)
+                            },
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { browserChoice = false }) { Text(stringResource(R.string.common_cancel)) }
-            },
-        )
+            }
+        }
     }
     val title = stringResource(R.string.online_work_title)
     val navigateBack = { if (viewModel.canGoUp()) viewModel.up() else onBack() }
@@ -365,7 +393,7 @@ fun OnlineWorkScreen(
     ImmersiveWorkScaffold(
         listState = viewModel.browserListState(),
         pageState = pageState,
-        bottomPadding = PaddingValues(bottom = if (targetFolderId != null || canSave) 96.dp else 24.dp),
+        bottomPadding = PaddingValues(bottom = 24.dp),
         loading = when {
             viewModel.fileSource == WorkFileSource.JAPANESE_ASMR ->
                 viewModel.jaSelected == null && viewModel.jaPosts.isEmpty() &&
@@ -374,24 +402,13 @@ fun OnlineWorkScreen(
         },
         topBar = { containerAlpha ->
             ImmersiveTopBar(
-                title = title,
+                title = facts.title.ifBlank { facts.sourceId.ifBlank { title } },
                 containerAlpha = containerAlpha,
+                fadeTitleWithContainer = true,
                 onBack = navigateBack,
                 actions = {
                     if (viewModel.working || viewModel.busy) {
                         CircularProgressIndicator(Modifier.padding(end = 8.dp).size(20.dp))
-                    }
-                    IconButton(onClick = { browserMenu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_work_actions))
-                    }
-                    DropdownMenu(expanded = browserMenu, onDismissRequest = { browserMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.online_open_in_browser)) },
-                            onClick = {
-                                browserMenu = false
-                                browserChoice = true
-                            },
-                        )
                     }
                 },
             )
@@ -409,6 +426,44 @@ fun OnlineWorkScreen(
                 onSearchTag = { searchPieceForTag(it)?.let(onSearchWorkPiece) },
                 modifier = heroMeasureModifier,
             )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (targetFolderId != null) {
+                    AppTonalButton(
+                        text = stringResource(R.string.online_open_in_library),
+                        onClick = { onOpenLibraryWork(targetFolderId) },
+                        leadingIcon = Icons.Default.LibraryMusic,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppOutlinedIconButton(
+                        onClick = { browserChoice = true },
+                        icon = Icons.Default.OpenInBrowser,
+                        contentDescription = stringResource(R.string.a11y_open_in_browser),
+                    )
+                } else if (canSave) {
+                    AppPrimaryButton(
+                        text = stringResource(R.string.common_add_to_library),
+                        onClick = { if (!viewModel.working) viewModel.save() },
+                        enabled = !viewModel.working,
+                        leadingIcon = Icons.Default.Add,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AppOutlinedIconButton(
+                        onClick = { browserChoice = true },
+                        icon = Icons.Default.OpenInBrowser,
+                        contentDescription = stringResource(R.string.a11y_open_in_browser),
+                    )
+                } else {
+                    AppOutlinedButton(
+                        text = stringResource(R.string.online_open_in_browser),
+                        onClick = { browserChoice = true },
+                        leadingIcon = Icons.Default.OpenInBrowser,
+                    )
+                }
+            }
             if (!viewModel.busy) {
                 viewModel.error?.let { ErrorState(it, onRetry = retry) }
             }
@@ -439,7 +494,8 @@ fun OnlineWorkScreen(
             }
             if (!viewModel.isTranslationParent && viewModel.jaChecked && viewModel.jaPosts.isEmpty()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -451,13 +507,16 @@ fun OnlineWorkScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (viewModel.jaDiscoveryFailed) {
-                        TextButton(onClick = {
-                            if (jaVerificationPage != null) verifyJapaneseAsmr(jaVerificationPage)
-                            else viewModel.retryJaDiscovery()
-                        }) {
-                            Text(stringResource(
-                                if (jaVerificationPage != null) R.string.online_verify else R.string.common_retry,
-                            ))
+                        if (jaVerificationPage != null) {
+                            AppTonalButton(
+                                text = stringResource(R.string.online_verify),
+                                onClick = { verifyJapaneseAsmr(jaVerificationPage) },
+                            )
+                        } else {
+                            AppOutlinedButton(
+                                text = stringResource(R.string.common_retry),
+                                onClick = { viewModel.retryJaDiscovery() },
+                            )
                         }
                     }
                 }
@@ -471,27 +530,6 @@ fun OnlineWorkScreen(
                 revealCurrent = true,
             )
         },
-        floatingActionButton = {
-            if (targetFolderId != null) {
-                ExtendedFloatingActionButton(
-                    onClick = { onOpenLibraryWork(targetFolderId) },
-                    expanded = true,
-                    icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
-                    text = { Text(stringResource(R.string.online_open_in_library)) },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                )
-            } else if (canSave) {
-                ExtendedFloatingActionButton(
-                    onClick = { if (!viewModel.working) viewModel.save() },
-                    expanded = true,
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text(stringResource(R.string.common_add_to_library)) },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                )
-            }
-        },
     ) {
         if (viewModel.fileSource == WorkFileSource.JAPANESE_ASMR && !viewModel.usingLibrary) {
             val selected = viewModel.jaSelected
@@ -503,9 +541,17 @@ fun OnlineWorkScreen(
                 }
             } else {
                 item("ja-article") {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(listOfNotNull(selected.title, selected.publishedAt).joinToString(" · "), Modifier.weight(1f))
-                        TextButton(onClick = { viewModel.openJaPost(selected, refresh = true) }) { Text(stringResource(R.string.online_refresh_ja)) }
+                        AppOutlinedButton(
+                            text = stringResource(R.string.online_refresh_ja),
+                            onClick = { viewModel.openJaPost(selected, refresh = true) },
+                            leadingIcon = Icons.Default.Refresh,
+                        )
                     }
                 }
                 if (viewModel.jaLoading) item("ja-loading") { LoadingState(stringResource(R.string.online_reading_posts)) }
@@ -539,9 +585,11 @@ fun OnlineWorkScreen(
                         onClick = { viewModel.playJa(media) },
                         trailing = if (viewModel.saved) {
                             {
-                                TextButton(onClick = { viewModel.downloadJa(media) }) {
-                                    Text(stringResource(R.string.online_download))
-                                }
+                                AppTonalIconButton(
+                                    onClick = { viewModel.downloadJa(media) },
+                                    icon = Icons.Default.Download,
+                                    contentDescription = stringResource(R.string.a11y_download_track),
+                                )
                             }
                         } else {
                             null
@@ -672,6 +720,7 @@ private fun OnlineFolderRow(name: String, coverUrl: String?, work: Boolean, onCl
             if (work) CoverImage(coverUrl) else Icon(Icons.Default.Folder, contentDescription = null)
         },
         modifier = Modifier.clickable(onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
 
@@ -714,6 +763,7 @@ private fun OnlineFileRow(file: LibraryFileEntity, onClick: () -> Unit) {
         supportingContent = { Text(label) },
         leadingContent = { Icon(icon, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
 
@@ -735,6 +785,7 @@ private fun OnlineRemoteFileRow(name: String, onClick: () -> Unit) {
         supportingContent = { Text(label) },
         leadingContent = { Icon(icon, contentDescription = null) },
         modifier = Modifier.clickable(onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
 
@@ -766,11 +817,11 @@ private fun LanguageEditionsBlock(
                     } else {
                         stringResource(R.string.a11y_switch_language_edition, baseLabel)
                     }
-                    FilterChip(
+                    AppFilterChip(
                         selected = option.isCurrent,
                         onClick = { if (!option.isCurrent) onSwitchWork(option.workno) },
                         modifier = Modifier.semantics { contentDescription = a11yLabel },
-                        label = {
+                        labelContent = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -820,11 +871,11 @@ private fun LanguageEditionsBlock(
                     } else {
                         stringResource(R.string.a11y_switch_translator_edition, translator.makerName)
                     }
-                    FilterChip(
+                    AppFilterChip(
                         selected = translator.isCurrent,
                         onClick = { if (!translator.isCurrent) onSwitchWork(translator.workno) },
                         modifier = Modifier.semantics { contentDescription = a11yLabel },
-                        label = {
+                        labelContent = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -874,18 +925,14 @@ private fun WorkIntroBlock(shortIntro: String, fullIntro: String) {
             )
         }
         if (full.isNotEmpty()) {
-            TextButton(
+            AppTextButton(
+                text = stringResource(
+                    if (expanded) R.string.online_intro_collapse else R.string.online_intro_expand,
+                ),
                 onClick = { expanded = !expanded },
-                modifier = Modifier
-                    .padding(horizontal = 8.dp)
-                    .heightIn(min = 48.dp),
-            ) {
-                Text(
-                    stringResource(
-                        if (expanded) R.string.online_intro_collapse else R.string.online_intro_expand,
-                    ),
-                )
-            }
+                trailingIcon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
             AnimatedVisibility(
                 visible = expanded,
                 enter = if (reduceMotion) EnterTransition.None else expandVertically(enterSpec()) + fadeIn(enterSpec()),
@@ -916,7 +963,12 @@ private fun GalleryBlock(urls: List<String>, revealed: Boolean, onReveal: () -> 
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(stringResource(R.string.online_gallery))
         if (!revealed) {
-            TextButton(onClick = onReveal, modifier = Modifier.padding(horizontal = 8.dp)) { Text(stringResource(R.string.online_load_images)) }
+            AppTonalButton(
+                text = stringResource(R.string.online_load_images_count, urls.size),
+                onClick = onReveal,
+                leadingIcon = Icons.Default.Image,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         } else {
             val context = LocalContext.current
             LazyRow(
@@ -924,16 +976,22 @@ private fun GalleryBlock(urls: List<String>, revealed: Boolean, onReveal: () -> 
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
             ) {
                 itemsIndexed(urls, key = { index, url -> "$index-$url" }) { index, url ->
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(url.toHttps())
-                            .addHeader("Referer", DlsiteClient.STORE_REFERER)
-                            .addHeader("User-Agent", DlsiteClient.USER_AGENT)
-                            .build(),
-                        contentDescription = stringResource(R.string.a11y_sample_image, index + 1),
-                        modifier = Modifier.height(140.dp).width(186.dp).clip(RoundedCornerShape(12.dp)).clickable { onOpen(index) },
-                        contentScale = ContentScale.Fit,
-                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.height(140.dp).width(186.dp),
+                    ) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(url.toHttps())
+                                .addHeader("Referer", DlsiteClient.STORE_REFERER)
+                                .addHeader("User-Agent", DlsiteClient.USER_AGENT)
+                                .build(),
+                            contentDescription = stringResource(R.string.a11y_sample_image, index + 1),
+                            modifier = Modifier.fillMaxSize().clickable { onOpen(index) },
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
                 }
             }
         }
@@ -958,7 +1016,23 @@ private fun TrialBlock(
                 ListItem(
                     headlineContent = { Text(clip.title) },
                     supportingContent = { Text(stringResource(R.string.online_preview_item)) },
+                    leadingContent = {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier.clickable { onPlay(clip) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
         }

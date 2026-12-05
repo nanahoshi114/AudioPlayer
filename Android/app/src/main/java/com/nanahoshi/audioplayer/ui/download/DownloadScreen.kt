@@ -6,22 +6,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -55,7 +51,9 @@ import com.nanahoshi.audioplayer.japaneseasmr.JA_WORK_DOWNLOAD
 import com.nanahoshi.audioplayer.playback.StoredAudioRequest
 import com.nanahoshi.audioplayer.text.PersistedErrors
 import com.nanahoshi.audioplayer.text.asString
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
@@ -228,9 +226,11 @@ fun DownloadScreen(
             onBack = onBack,
             actions = {
                 if (clearableCount > 0) {
-                    TextButton(onClick = { confirmingClear = true }) {
-                        Text(stringResource(R.string.download_clear_completed))
-                    }
+                    AppOutlinedButton(
+                        stringResource(R.string.download_clear_completed),
+                        onClick = { confirmingClear = true },
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
                 }
             },
         )
@@ -420,41 +420,47 @@ private fun DownloadRow(
             runtime?.summary?.phase?.waiting == true -> stringResource(R.string.status_waiting)
         else -> stringResource(R.string.status_running)
     }
+    val failed = job.status == DownloadStatus.FAILED
+    val canDeleteRecord = isClearableCompletedDownload(job)
+    val hasActions = active || failed || canDeleteRecord || onOpenArticle != null
     TaskRowScaffold(
         title = job.title,
         badgeText = badgeStatus,
         badgeTone = toneFor(job.status),
         modifier = if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier,
-        trailing = {
-            when {
-                job.status in setOf(DownloadStatus.QUEUED, DownloadStatus.RUNNING) -> {
-                    TextButton(onClick = onCancel) { Text(stringResource(R.string.common_stop)) }
-                }
-                job.status == DownloadStatus.FAILED -> {
-                    Column(horizontalAlignment = Alignment.End) {
-                        FilledTonalButton(onClick = onRetry) {
-                            Text(stringResource(if (job.phase == JA_VERIFY_PHASE) R.string.download_verify_continue else R.string.common_retry))
-                        }
-                        TextButton(onClick = { confirming = true }) {
-                            Text(stringResource(if (job.phase == JA_VERIFY_PHASE) R.string.download_abandon_task else R.string.common_delete))
-                        }
+        actions = if (hasActions) {
+            {
+                when {
+                    active -> {
+                        AppOutlinedButton(stringResource(R.string.common_stop), onClick = onCancel)
                     }
+                    failed -> {
+                        AppTonalButton(
+                            stringResource(if (job.phase == JA_VERIFY_PHASE) R.string.download_verify_continue else R.string.common_retry),
+                            onClick = onRetry,
+                        )
+                        AppOutlinedButton(
+                            stringResource(if (job.phase == JA_VERIFY_PHASE) R.string.download_abandon_task else R.string.common_delete),
+                            onClick = { confirming = true },
+                            destructive = true,
+                        )
+                    }
+                    canDeleteRecord -> {
+                        AppOutlinedButton(stringResource(R.string.download_delete_record), onClick = onDelete, destructive = true)
+                    }
+                    else -> Unit
                 }
-                job.status == DownloadStatus.DONE && isClearableCompletedDownload(job) -> {
-                    TextButton(onClick = onDelete) { Text(stringResource(R.string.download_delete_record)) }
+                if (onOpenArticle != null) {
+                    AppOutlinedButton(stringResource(R.string.download_open_article), onClick = onOpenArticle)
                 }
-                else -> Unit
             }
-        },
+        } else null,
     ) {
         if (badgeStatus != status) {
             Text(status, style = MaterialTheme.typography.bodySmall)
         }
         if (job.kind == JA_WORK_DOWNLOAD && active) runtime?.detail?.let {
             Text(it.asString(), style = MaterialTheme.typography.bodySmall)
-        }
-        if (onOpenArticle != null) {
-            TextButton(onClick = onOpenArticle) { Text(stringResource(R.string.download_open_article)) }
         }
         if (job.status == DownloadStatus.FAILED && !failureText.isNullOrBlank()) {
             TaskFailureMessage(failureText) { showingError = true }
@@ -502,8 +508,12 @@ private fun DownloadRow(
                 },
             ),
             confirmLabel = stringResource(if (job.phase == JA_VERIFY_PHASE) R.string.download_abandon_task else R.string.common_delete),
-            onConfirm = { confirming = false; onDelete() },
+            onConfirm = {
+                confirming = false
+                onDelete()
+            },
             onDismiss = { confirming = false },
+            destructive = true,
         )
     }
     if (showingError && failureText != null) TaskReplyDialog(failureText) { showingError = false }
@@ -555,27 +565,32 @@ private fun WhisperJobRow(
     val errorDetailText = taskFailureText(errorDetail, R.string.whisper_error_failed)
     val canRetryTranslation = job.id !in publishedIds &&
         job.status == DownloadStatus.DONE && job.translateStatus == TranslateMark.FAILED
+    val failed = job.status == DownloadStatus.FAILED
+    val canDeleteRecord = isClearableCompletedWhisper(job, publishedIds)
+    val hasActions = canStop || failed || canRetryTranslation || canDeleteRecord
     TaskRowScaffold(
         title = job.title,
         badgeText = status,
         badgeTone = whisperTone(job, translating, stopped),
-        trailing = {
-            when {
-                canStop -> TextButton(onClick = onCancel) { Text(stringResource(R.string.common_stop)) }
-                job.status == DownloadStatus.FAILED -> Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
-                    if (job.id !in publishedIds) {
-                        TextButton(onClick = onDelete) { Text(stringResource(R.string.download_delete_record)) }
+        actions = if (hasActions) {
+            {
+                when {
+                    canStop -> AppOutlinedButton(stringResource(R.string.common_stop), onClick = onCancel)
+                    failed -> {
+                        AppTonalButton(stringResource(R.string.common_retry), onClick = onRetry)
+                        if (job.id !in publishedIds) {
+                            AppOutlinedButton(stringResource(R.string.download_delete_record), onClick = onDelete, destructive = true)
+                        }
                     }
+                    canRetryTranslation -> {
+                        AppTonalButton(stringResource(R.string.download_retry_translation), onClick = onRetryTranslation)
+                        AppOutlinedButton(stringResource(R.string.download_delete_record), onClick = onDelete, destructive = true)
+                    }
+                    canDeleteRecord ->
+                        AppOutlinedButton(stringResource(R.string.download_delete_record), onClick = onDelete, destructive = true)
                 }
-                canRetryTranslation -> Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = onRetryTranslation) { Text(stringResource(R.string.download_retry_translation)) }
-                    TextButton(onClick = onDelete) { Text(stringResource(R.string.download_delete_record)) }
-                }
-                isClearableCompletedWhisper(job, publishedIds) ->
-                    TextButton(onClick = onDelete) { Text(stringResource(R.string.download_delete_record)) }
             }
-        },
+        } else null,
     ) {
         errorDetailText?.let { detail ->
             TaskFailureMessage(detail) { shownReply = detail }
@@ -623,6 +638,9 @@ private fun TranslationJobRow(
         job.status == DownloadStatus.FAILED -> stringResource(taskFailedLabelRes(job.error, terminal))
         else -> stringResource(R.string.status_done)
     }
+    val failed = job.status == DownloadStatus.FAILED
+    val canDeleteRecord = isClearableCompletedTranslation(job, publishedIds)
+    val hasActions = running || failed || canDeleteRecord
     TaskRowScaffold(
         title = "${job.title} · ${stringResource(job.operation.labelRes)}",
         badgeText = status,
@@ -632,19 +650,21 @@ private fun TranslationJobRow(
             job.status == DownloadStatus.FAILED -> StatusTone.Error
             else -> StatusTone.Success
         },
-        trailing = {
-            when {
-                running -> TextButton(onClick = onCancel) { Text(stringResource(R.string.common_stop)) }
-                job.status == DownloadStatus.FAILED -> Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
-                    if (job.id !in publishedIds) {
-                        TextButton(onClick = onDelete) { Text(stringResource(R.string.download_delete_record)) }
+        actions = if (hasActions) {
+            {
+                when {
+                    running -> AppOutlinedButton(stringResource(R.string.common_stop), onClick = onCancel)
+                    failed -> {
+                        AppTonalButton(stringResource(R.string.common_retry), onClick = onRetry)
+                        if (job.id !in publishedIds) {
+                            AppOutlinedButton(stringResource(R.string.download_delete_record), onClick = onDelete, destructive = true)
+                        }
                     }
+                    canDeleteRecord ->
+                        AppOutlinedButton(stringResource(R.string.download_delete_record), onClick = onDelete, destructive = true)
                 }
-                isClearableCompletedTranslation(job, publishedIds) ->
-                    TextButton(onClick = onDelete) { Text(stringResource(R.string.download_delete_record)) }
             }
-        },
+        } else null,
     ) {
         replyText?.takeIf { it != status }?.let { detail -> TaskFailureMessage(detail) { shownReply = detail } }
         TaskProgressContent(

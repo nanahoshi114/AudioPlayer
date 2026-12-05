@@ -95,15 +95,16 @@ internal fun AppGlobalOverlays(
     if (!sleepFinished && biliImportPrompt == null) clipboardController.state?.takeUnless {
         it.stage == ClipboardImportStage.CHOOSING_BILI_PARTS
     }?.let { state ->
-        ClipboardImportDialog(state, clipboardController::dismiss, clipboardController::confirm) { workno ->
+        ClipboardImportDialog(state, clipboardController::dismiss, clipboardController::confirm) openDetails@{ workno ->
+            if (state.busy || clipboardController.state !== state) return@openDetails
             val article = state.preview.jaArticle?.post
             val external = state.preview.jaBrowserUrl
             val verification = state.preview.jaVerificationPage
-            if (verification != null) {
+            if (!state.preview.alreadyInLibrary && verification != null) {
                 clipboardController.beginJaVerification(state.preview)?.let { token ->
                     navController.navigate(Routes.japaneseAsmrVerification(verification, operation = "CLIPBOARD_IMPORT", token = token))
                 }
-            } else if (external != null) {
+            } else if (!state.preview.alreadyInLibrary && external != null) {
                 clipboardController.dismiss()
                 context.openJapaneseAsmrInBrowser(external)
             } else {

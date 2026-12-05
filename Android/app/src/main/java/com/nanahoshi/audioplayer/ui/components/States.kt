@@ -23,11 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.MusicOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -78,9 +78,11 @@ fun EmptyState(
             )
         }
         if (actionLabel != null && onAction != null) {
-            Button(onClick = onAction, modifier = Modifier.padding(top = 16.dp)) {
-                Text(actionLabel)
-            }
+            AppPrimaryButton(
+                text = actionLabel,
+                onClick = onAction,
+                modifier = Modifier.padding(top = 16.dp),
+            )
         }
     }
 }
@@ -169,19 +171,29 @@ fun SkeletonWorkList(rows: Int = 6, modifier: Modifier = Modifier) {
         )
         animated
     }
-    val color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha)
-    val shape = MaterialTheme.shapes.medium
+    val color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
+    val coverShape = MaterialTheme.shapes.medium
+    val textShape = MaterialTheme.shapes.extraSmall
     Column(modifier.fillMaxSize()) {
         repeat(rows) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
-                Box(Modifier.size(72.dp).clip(shape).background(color))
-                Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.fillMaxWidth(0.72f).height(16.dp).clip(shape).background(color))
-                    Box(Modifier.fillMaxWidth(0.46f).height(12.dp).clip(shape).background(color))
-                    Box(Modifier.width(72.dp).height(12.dp).clip(shape).background(color))
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(84.dp).clip(coverShape).background(color))
+                    Column(
+                        Modifier.padding(start = 12.dp).weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth(0.75f).height(16.dp).clip(textShape).background(color))
+                        Box(Modifier.fillMaxWidth(0.48f).height(12.dp).clip(textShape).background(color))
+                        Box(Modifier.width(72.dp).height(18.dp).clip(textShape).background(color))
+                    }
                 }
             }
         }

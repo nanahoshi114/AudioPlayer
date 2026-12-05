@@ -67,13 +67,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -81,12 +83,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +107,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -135,6 +136,9 @@ import com.nanahoshi.audioplayer.playback.line
 import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
+import com.nanahoshi.audioplayer.ui.components.AppAssistChip
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ChapterSplitConfirmDialog
 import com.nanahoshi.audioplayer.ui.components.ChapterSplitProgressDialog
@@ -258,28 +262,17 @@ fun NowPlayingScreen(
                 showDivider = false,
             )
             if (canSplitCurrent) {
-                FilledTonalButton(
+                AppTonalButton(
+                    text = stringResource(R.string.player_split_chapters),
+                    leadingIcon = Icons.Default.ContentCut,
                     onClick = {
                         chaptersOpen = false
                         viewModel.requestSplitCurrent()
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Icon(
-                        Icons.Default.ContentCut,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        stringResource(R.string.player_split_chapters),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                )
             }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp).navigationBarsPadding()) {
                 itemsIndexed(chapters, key = { _, entry -> entry.startMs }) { index, entry ->
@@ -400,21 +393,40 @@ fun NowPlayingScreen(
         )
     }
     val dark = LocalDarkTheme.current
+    val reduce = LocalReduceMotion.current
+    LaunchedEffect(state.hasMedia) {
+        if (!state.hasMedia) showSubtitles = false
+    }
+    val primaryGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (dark) 0.34f else 0.42f)
+    val tertiaryGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = if (dark) 0.22f else 0.26f)
     Box(
         Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (dark) 0.28f else 0.35f),
-                        Color.Transparent,
+            .background(MaterialTheme.colorScheme.background)
+            .drawBehind {
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(primaryGlow, Color.Transparent),
+                        center = Offset(size.width * 0.2f, size.height * 0.14f),
+                        radius = size.maxDimension * 0.62f,
                     ),
-                ),
-            ),
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(tertiaryGlow, Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.56f),
+                        radius = size.maxDimension * 0.52f,
+                    ),
+                )
+            },
     ) {
         if (!state.hasMedia) {
             Column(Modifier.fillMaxSize()) {
-                AppTopBar(title = stringResource(R.string.player_now_playing), onBack = onBack)
+                AppTopBar(
+                    title = stringResource(R.string.player_now_playing),
+                    onBack = onBack,
+                    containerColor = Color.Transparent,
+                )
                 EmptyState(
                     title = stringResource(R.string.player_empty_no_track_title),
                     message = stringResource(R.string.player_empty_no_track_message),
@@ -422,282 +434,392 @@ fun NowPlayingScreen(
                 )
             }
         } else {
-            Column(Modifier.fillMaxSize()) {
-                AppTopBar(
-                    title = stringResource(R.string.player_now_playing),
-                    onBack = onBack,
-                    actions = {
-                        current?.takeIf { it.source == TrackSource.JAPANESE_ASMR }?.let { row ->
-                            val postId = row.workno?.takeIf { id -> id.isNotEmpty() && id.all { it in '0'..'9' } }
-                                ?: return@let
-                            IconButton(onClick = {
-                                onVerifyJapaneseAsmr(JapaneseAsmrClient.postUrl(postId), row.queueItemId, row.fileKey)
-                            }) {
-                                Icon(Icons.Default.OpenInBrowser, contentDescription = stringResource(R.string.a11y_verify_current_post))
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val compactHeight = maxHeight < 400.dp
+                Column(Modifier.fillMaxSize()) {
+                    AnimatedContent(
+                        targetState = showSubtitles,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        transitionSpec = {
+                            if (reduce) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                fadeIn(tween(Motion.medium, easing = Motion.enter)) togetherWith
+                                    fadeOut(tween(Motion.short, easing = Motion.exit))
                             }
-                        }
-                        current?.let { SourceBadge(it.source, Modifier.padding(end = 12.dp)) }
-                    },
-                )
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val viewportHeight = maxHeight
-                    val compact = maxHeight < 480.dp || LocalDensity.current.fontScale >= 1.3f
-                    val cover = minOf(maxWidth * 0.72f, maxHeight * 0.4f, if (compact) 144.dp else 280.dp)
-                        .coerceAtLeast(48.dp)
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .heightIn(min = viewportHeight)
-                            .padding(horizontal = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        CoverImage(
-                            state.coverUri,
-                            modifier = Modifier
-                                .padding(top = 8.dp)
-                                .then(coverModifier)
-                                .size(cover)
-                                .shadow(12.dp, MaterialTheme.shapes.large),
-                            size = null,
-                            shape = MaterialTheme.shapes.large,
-                        )
-                        Text(
-                            state.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 16.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .clickable(onClickLabel = stringResource(R.string.player_view_full_title)) { fullTitle = true }
-                                .padding(vertical = 4.dp),
-                        )
-                        if (state.artist.isNotBlank()) {
-                            Text(
-                                state.artist,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .heightIn(min = 96.dp)
-                                .padding(vertical = 12.dp)
-                                .then(
-                                    if (cues.isNotEmpty()) {
-                                        Modifier.clickable(onClickLabel = stringResource(R.string.player_view_full_subtitle)) { showSubtitles = true }
-                                    } else {
-                                        Modifier
+                        },
+                        label = "playerStage",
+                    ) { subtitlesVisible ->
+                        if (!subtitlesVisible) {
+                            Column(Modifier.fillMaxSize()) {
+                                AppTopBar(
+                                    title = stringResource(R.string.player_now_playing),
+                                    onBack = onBack,
+                                    containerColor = Color.Transparent,
+                                    actions = {
+                                        current?.takeIf { it.source == TrackSource.JAPANESE_ASMR }?.let { row ->
+                                            val postId = row.workno?.takeIf { id -> id.isNotEmpty() && id.all { it in '0'..'9' } }
+                                                ?: return@let
+                                            IconButton(onClick = {
+                                                onVerifyJapaneseAsmr(JapaneseAsmrClient.postUrl(postId), row.queueItemId, row.fileKey)
+                                            }) {
+                                                Icon(Icons.Default.OpenInBrowser, contentDescription = stringResource(R.string.a11y_verify_current_post))
+                                            }
+                                        }
+                                        current?.let { SourceBadge(it.source, Modifier.padding(end = 12.dp)) }
                                     },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val activeJob = activeWhisperJob
-                            when {
-                                subtitle.isNotEmpty() -> CueLine(subtitle)
-                                cues.isNotEmpty() -> Text(
-                                    stringResource(R.string.player_tap_for_subtitles),
-                                    textAlign = TextAlign.Center,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 )
-                                activeJob != null -> WhisperProgress(
-                                    job = activeJob,
-                                    progress = taskProgress[TaskKey(TaskKind.WHISPER, activeJob.id)],
-                                    onStop = { viewModel.cancelWhisper(activeJob.id) },
-                                )
-                                loaded?.generatedEmpty == true -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        stringResource(R.string.player_no_voice),
-                                        textAlign = TextAlign.Center,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                                    val viewportHeight = maxHeight
+                                    val compact = maxHeight < 480.dp || LocalDensity.current.fontScale >= 1.3f
+                                    val cover = minOf(maxWidth * 0.74f, maxHeight * 0.42f, if (compact) 144.dp else 296.dp)
+                                        .coerceAtLeast(48.dp)
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .verticalScroll(rememberScrollState())
+                                            .heightIn(min = viewportHeight)
+                                            .padding(horizontal = 20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        TextButton(onClick = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) }) { Text(stringResource(R.string.player_delete_subtitle)) }
-                                        TextButton(onClick = { openSubtitlePicker() }) { Text(stringResource(R.string.player_choose_subtitle)) }
-                                    }
-                                }
-                                loaded != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    val disabled = loaded.disabledByUser
-                                    val notice = loaded.notice
-                                    when {
-                                        disabled -> Text(
-                                            stringResource(R.string.player_subtitle_disabled_notice),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        Box(Modifier.padding(top = 8.dp)) {
+                                            CoverImage(
+                                                state.coverUri,
+                                                modifier = coverModifier
+                                                    .size(cover)
+                                                    .shadow(16.dp, MaterialTheme.shapes.extraLarge),
+                                                size = null,
+                                                shape = MaterialTheme.shapes.extraLarge,
+                                            )
+                                        }
+                                        Text(
+                                            state.title,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center,
-                                            modifier = Modifier.padding(bottom = 8.dp),
+                                            modifier = Modifier.padding(top = 16.dp)
+                                                .clip(MaterialTheme.shapes.small)
+                                                .clickable(onClickLabel = stringResource(R.string.player_view_full_title)) { fullTitle = true }
+                                                .padding(vertical = 4.dp),
                                         )
-                                        notice != null -> Text(
-                                            notice,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.padding(bottom = 8.dp),
-                                        )
-                                        failedWhisperJob?.takeIf { !PersistedErrors.isCancelled(it.error) } != null -> Text(
-                                            stringResource(R.string.player_subtitle_failed_notice),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.padding(bottom = 8.dp),
-                                        )
-                                    }
-                                    FlowRow(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        // 用户明确关闭字幕时只保留「选择字幕」，避免误触重新生成。
-                                        if (!disabled) {
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
-                                                        viewModel.requestGenerate(translate = true, targetRow = current)
-                                                    }
-                                                },
+                                        if (state.artist.isNotBlank()) {
+                                            Text(
+                                                state.artist,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        val hasCollection = com.nanahoshi.audioplayer.playback.playingBiliCollection(current, collectionLink) != null
+                                        if (hasCollection || chapters.isNotEmpty()) {
+                                            FlowRow(
+                                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                Text(stringResource(R.string.player_generate_subtitle_translate), textAlign = TextAlign.Center)
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
-                                                        viewModel.requestGenerate(translate = false, targetRow = current)
-                                                    }
-                                                },
-                                            ) {
-                                                Text(stringResource(R.string.player_generate_subtitle), textAlign = TextAlign.Center)
+                                                PlayerCollectionAction(current, collectionLink, onOpenCollection)
+                                                if (chapters.isNotEmpty()) {
+                                                    AppAssistChip(
+                                                        label = chapter?.let { stringResource(R.string.player_chapter_label, it.title) }
+                                                            ?: stringResource(R.string.player_chapters),
+                                                        onClick = { chaptersOpen = true },
+                                                        leadingIcon = Icons.Default.CollectionsBookmark,
+                                                        modifier = Modifier.widthIn(max = 260.dp),
+                                                    )
+                                                }
                                             }
                                         }
-                                        OutlinedButton(onClick = { openSubtitlePicker() }) {
-                                            Text(stringResource(R.string.player_choose_subtitle), textAlign = TextAlign.Center)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 96.dp)
+                                                .padding(vertical = 10.dp)
+                                                .then(
+                                                    if (cues.isNotEmpty()) {
+                                                        Modifier.clickable(onClickLabel = stringResource(R.string.player_view_full_subtitle)) { showSubtitles = true }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val activeJob = activeWhisperJob
+                                            when {
+                                                subtitle.isNotEmpty() -> CueLine(subtitle)
+                                                cues.isNotEmpty() -> Text(
+                                                    stringResource(R.string.player_tap_for_subtitles),
+                                                    textAlign = TextAlign.Center,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                )
+                                                activeJob != null -> WhisperProgress(
+                                                    job = activeJob,
+                                                    progress = taskProgress[TaskKey(TaskKind.WHISPER, activeJob.id)],
+                                                    onStop = { viewModel.cancelWhisper(activeJob.id) },
+                                                )
+                                                loaded?.generatedEmpty == true -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    Text(
+                                                        stringResource(R.string.player_no_voice),
+                                                        textAlign = TextAlign.Center,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(bottom = 8.dp),
+                                                    )
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        AppOutlinedButton(
+                                                            text = stringResource(R.string.player_delete_subtitle),
+                                                            onClick = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) },
+                                                            destructive = true,
+                                                        )
+                                                        AppOutlinedButton(
+                                                            text = stringResource(R.string.player_choose_subtitle),
+                                                            onClick = { openSubtitlePicker() },
+                                                        )
+                                                    }
+                                                }
+                                                loaded != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    val disabled = loaded.disabledByUser
+                                                    val notice = loaded.notice
+                                                    when {
+                                                        disabled -> Text(
+                                                            stringResource(R.string.player_subtitle_disabled_notice),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            textAlign = TextAlign.Center,
+                                                            modifier = Modifier.padding(bottom = 8.dp),
+                                                        )
+                                                        notice != null -> Text(
+                                                            notice,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            textAlign = TextAlign.Center,
+                                                            modifier = Modifier.padding(bottom = 8.dp),
+                                                        )
+                                                        failedWhisperJob?.takeIf { !PersistedErrors.isCancelled(it.error) } != null -> Text(
+                                                            stringResource(R.string.player_subtitle_failed_notice),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.error,
+                                                            textAlign = TextAlign.Center,
+                                                            modifier = Modifier.padding(bottom = 8.dp),
+                                                        )
+                                                    }
+                                                    FlowRow(
+                                                        Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        // 用户明确关闭字幕时只保留「选择字幕」，避免误触重新生成。
+                                                        if (!disabled) {
+                                                            AppTonalButton(
+                                                                text = stringResource(R.string.player_generate_subtitle_translate),
+                                                                onClick = {
+                                                                    localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
+                                                                        viewModel.requestGenerate(translate = true, targetRow = current)
+                                                                    }
+                                                                },
+                                                            )
+                                                            AppOutlinedButton(
+                                                                text = stringResource(R.string.player_generate_subtitle),
+                                                                onClick = {
+                                                                    localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
+                                                                        viewModel.requestGenerate(translate = false, targetRow = current)
+                                                                    }
+                                                                },
+                                                            )
+                                                        }
+                                                        AppOutlinedButton(
+                                                            text = stringResource(R.string.player_choose_subtitle),
+                                                            onClick = { openSubtitlePicker() },
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                        } else {
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                SubtitleReader(
+                                    mediaId = state.queueItemId,
+                                    cues = cues,
+                                    positionMs = state.positionMs,
+                                    chinese = chinese,
+                                    translating = subtitleTask?.operation == SubtitleTask.TRANSLATE,
+                                    canDelete = loaded?.generated == true,
+                                    onChinese = { viewModel.showChinese(current?.queueItemId ?: state.queueItemId, true) },
+                                    onJapanese = { viewModel.showChinese(current?.queueItemId ?: state.queueItemId, false) },
+                                    onTranslate = { viewModel.requestTranslation(current) },
+                                    canTranslate = loaded?.canTranslate == true,
+                                    onStop = { subtitleTask?.id?.let(viewModel::cancelSubtitleOperation) },
+                                    polishing = subtitleTask?.operation == SubtitleTask.POLISH,
+                                    onPolish = { viewModel.requestPolish(current) },
+                                    onStopPolish = { subtitleTask?.id?.let(viewModel::cancelSubtitleOperation) },
+                                    whisperJob = activeWhisperJob,
+                                    whisperProgress = activeWhisperJob?.let { taskProgress[TaskKey(TaskKind.WHISPER, it.id)] },
+                                    onStopWhisper = { activeWhisperJob?.let { viewModel.cancelWhisper(it.id) } },
+                                    canSelectSubtitle = current != null,
+                                    hasManualBinding = loaded?.hasManualBinding == true,
+                                    disabledByUser = loaded?.disabledByUser == true,
+                                    canRegenerate = current != null && activeWhisperJob == null && loaded?.disabledByUser != true,
+                                    onSelectSubtitle = { openSubtitlePicker() },
+                                    onRegenerate = {
+                                        localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
+                                            viewModel.requestGenerate(
+                                                translate = cues.hasTranslation(), forceRegenerate = true, targetRow = current,
+                                            )
+                                        }
+                                    },
+                                    // 解除关联同样以点击时的曲目为准。
+                                    onClearBinding = {
+                                        current?.trackId?.takeIf { it > 0L }?.let(viewModel::clearSubtitleBinding)
+                                    },
+                                    canDeleteChinese = !subtitleBusy && cues.hasTranslation() &&
+                                        (loaded?.generated == true || loaded?.overlayOutputName != null),
+                                    canDeleteOriginal = !subtitleBusy && cues.hasTranslation() && loaded?.generated == true,
+                                    onDeleteChinese = { requestSubtitleDelete(SubtitleDeleteMode.CHINESE_ONLY) },
+                                    onDeleteOriginal = { requestSubtitleDelete(SubtitleDeleteMode.ORIGINAL_ONLY) },
+                                    onDelete = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) },
+                                    onSeek = viewModel.client::seekTo,
+                                    onBack = { showSubtitles = false },
+                                    embedded = true,
+                                    compactEmbedded = maxHeight < 160.dp,
+                                    trackTitle = state.title,
+                                    coverUri = state.coverUri,
+                                )
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = if (compactHeight) 0.dp else 4.dp, bottom = if (compactHeight) 4.dp else 10.dp),
+                    ) {
+                        SeekBar(state, onSeek = viewModel.client::seekTo)
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = if (compactHeight) 0.dp else 4.dp)) {
+                            val wrapControls = maxWidth < 268.dp
+                            val ultraTight = maxWidth < 284.dp
+                            val tight = maxWidth < 340.dp
+                            val playHPadding = when {
+                                ultraTight -> 0.dp
+                                tight -> 4.dp
+                                else -> 10.dp
+                            }
+                            val transportGap = when {
+                                ultraTight -> 0.dp
+                                tight -> 2.dp
+                                else -> 6.dp
+                            }
+                            if (wrapControls) {
+                                FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                                ) {
+                                    IconButton(onClick = viewModel.client::previous, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.SkipPrevious, contentDescription = stringResource(R.string.a11y_previous), modifier = Modifier.size(32.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.seekBack() },
+                                        enabled = state.canSeekBack,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
+                                    }
+                                    PlayButton(
+                                        playing = state.isPlaying,
+                                        onClick = viewModel.client::toggle,
+                                        horizontalPadding = 0.dp,
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.seekForward() },
+                                        enabled = state.canSeekForward,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Default.Forward10, contentDescription = stringResource(R.string.a11y_seek_forward_10s), modifier = Modifier.size(28.dp))
+                                    }
+                                    IconButton(onClick = viewModel.client::next, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.a11y_next), modifier = Modifier.size(32.dp))
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(transportGap, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(onClick = viewModel.client::previous, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.SkipPrevious, contentDescription = stringResource(R.string.a11y_previous), modifier = Modifier.size(32.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.seekBack() },
+                                        enabled = state.canSeekBack,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
+                                    }
+                                    PlayButton(
+                                        playing = state.isPlaying,
+                                        onClick = viewModel.client::toggle,
+                                        horizontalPadding = playHPadding,
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.seekForward() },
+                                        enabled = state.canSeekForward,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Default.Forward10, contentDescription = stringResource(R.string.a11y_seek_forward_10s), modifier = Modifier.size(28.dp))
+                                    }
+                                    IconButton(onClick = viewModel.client::next, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.a11y_next), modifier = Modifier.size(32.dp))
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = if (compactHeight) 4.dp else 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PlayerDockAction(
+                                icon = if (remaining != null) Icons.Filled.Timer else Icons.Outlined.Timer,
+                                label = remaining?.let { formatDuration(it) } ?: stringResource(R.string.player_sleep_timer),
+                                active = remaining != null,
+                                onClick = { sleepDialog = true },
+                                modifier = Modifier.weight(1f),
+                            )
+                            PlayerDockAction(
+                                icon = if (showSubtitles) Icons.Filled.Subtitles else Icons.Outlined.Subtitles,
+                                label = stringResource(R.string.player_subtitles),
+                                active = showSubtitles,
+                                contentDescription = stringResource(
+                                    if (showSubtitles) R.string.a11y_show_cover else R.string.a11y_show_subtitles,
+                                ),
+                                onClick = { showSubtitles = !showSubtitles },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (chapters.isNotEmpty()) {
+                                PlayerDockAction(
+                                    icon = Icons.Outlined.CollectionsBookmark,
+                                    label = stringResource(R.string.player_chapters),
+                                    active = chaptersOpen,
+                                    onClick = { chaptersOpen = true },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            PlayerDockAction(
+                                icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                label = stringResource(R.string.player_queue),
+                                active = queueExpanded,
+                                onClick = { queueExpanded = true },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
-                Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-                    SeekBar(state, onSeek = viewModel.client::seekTo)
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = viewModel.client::previous, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Default.SkipPrevious, contentDescription = stringResource(R.string.a11y_previous), modifier = Modifier.size(32.dp))
-                        }
-                        IconButton(
-                            onClick = { viewModel.seekBack() },
-                            enabled = state.canSeekBack,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
-                        }
-                        PlayButton(playing = state.isPlaying, onClick = viewModel.client::toggle)
-                        IconButton(
-                            onClick = { viewModel.seekForward() },
-                            enabled = state.canSeekForward,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(Icons.Default.Forward10, contentDescription = stringResource(R.string.a11y_seek_forward_10s), modifier = Modifier.size(28.dp))
-                        }
-                        IconButton(onClick = viewModel.client::next, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.a11y_next), modifier = Modifier.size(32.dp))
-                        }
-                    }
-                    FlowRow(
-                        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        SecondaryAction(
-                            icon = { Icon(Icons.Outlined.Timer, contentDescription = null) },
-                            label = remaining?.let { formatDuration(it) } ?: stringResource(R.string.player_sleep_timer),
-                            onClick = { sleepDialog = true },
-                        )
-                        if (remaining != null) {
-                            SecondaryAction(
-                                icon = { Icon(Icons.Default.Close, contentDescription = null) },
-                                label = stringResource(R.string.player_cancel_timer),
-                                onClick = viewModel.client::cancelSleepTimer,
-                            )
-                        }
-                        SecondaryAction(
-                            icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
-                            label = stringResource(R.string.player_queue),
-                            onClick = { queueExpanded = true },
-                        )
-                        PlayerCollectionAction(current, collectionLink, onOpenCollection)
-                        if (chapters.isNotEmpty()) SecondaryAction(
-                            icon = { Icon(Icons.Default.CollectionsBookmark, contentDescription = null) },
-                            label = chapter?.let { stringResource(R.string.player_chapter_label, it.title) } ?: stringResource(R.string.player_chapters),
-                            onClick = { chaptersOpen = true },
-                            modifier = Modifier.widthIn(max = 240.dp),
-                            maxLines = 2,
-                        )
-                    }
-                }
-            }
-        }
-        val reduce = LocalReduceMotion.current
-        AnimatedVisibility(
-            visible = showSubtitles,
-            modifier = Modifier.fillMaxSize(),
-            enter = if (reduce) EnterTransition.None else slideInVertically(tween(Motion.medium, easing = Motion.enter)) { it } + fadeIn(tween(Motion.medium)),
-            exit = if (reduce) ExitTransition.None else slideOutVertically(tween(Motion.medium, easing = Motion.exit)) { it } + fadeOut(tween(Motion.short)),
-        ) {
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                SubtitleReader(
-                    mediaId = state.queueItemId,
-                    cues = cues,
-                    positionMs = state.positionMs,
-                    chinese = chinese,
-                    translating = subtitleTask?.operation == SubtitleTask.TRANSLATE,
-                    canDelete = loaded?.generated == true,
-                    onChinese = { viewModel.showChinese(current?.queueItemId ?: state.queueItemId, true) },
-                    onJapanese = { viewModel.showChinese(current?.queueItemId ?: state.queueItemId, false) },
-                    onTranslate = { viewModel.requestTranslation(current) },
-                    canTranslate = loaded?.canTranslate == true,
-                    onStop = { subtitleTask?.id?.let(viewModel::cancelSubtitleOperation) },
-                    polishing = subtitleTask?.operation == SubtitleTask.POLISH,
-                    onPolish = { viewModel.requestPolish(current) },
-                    onStopPolish = { subtitleTask?.id?.let(viewModel::cancelSubtitleOperation) },
-                    whisperJob = activeWhisperJob,
-                    whisperProgress = activeWhisperJob?.let { taskProgress[TaskKey(TaskKind.WHISPER, it.id)] },
-                    onStopWhisper = { activeWhisperJob?.let { viewModel.cancelWhisper(it.id) } },
-                    canSelectSubtitle = current != null,
-                    hasManualBinding = loaded?.hasManualBinding == true,
-                    disabledByUser = loaded?.disabledByUser == true,
-                    canRegenerate = current != null && activeWhisperJob == null && loaded?.disabledByUser != true,
-                    onSelectSubtitle = { openSubtitlePicker() },
-                    onRegenerate = {
-                        localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
-                            viewModel.requestGenerate(
-                                translate = cues.hasTranslation(), forceRegenerate = true, targetRow = current,
-                            )
-                        }
-                    },
-                    // 解除关联同样以点击时的曲目为准。
-                    onClearBinding = {
-                        current?.trackId?.takeIf { it > 0L }?.let(viewModel::clearSubtitleBinding)
-                    },
-                    canDeleteChinese = !subtitleBusy && cues.hasTranslation() &&
-                        (loaded?.generated == true || loaded?.overlayOutputName != null),
-                    canDeleteOriginal = !subtitleBusy && cues.hasTranslation() && loaded?.generated == true,
-                    onDeleteChinese = { requestSubtitleDelete(SubtitleDeleteMode.CHINESE_ONLY) },
-                    onDeleteOriginal = { requestSubtitleDelete(SubtitleDeleteMode.ORIGINAL_ONLY) },
-                    onDelete = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) },
-                    onSeek = viewModel.client::seekTo,
-                    onBack = { showSubtitles = false },
-                )
             }
         }
     }
@@ -708,6 +830,8 @@ fun NowPlayingScreen(
                 viewModel.client.startSleepTimer(totalMs)
                 sleepDialog = false
             },
+            remainingMs = remaining,
+            onCancelTimer = viewModel.client::cancelSleepTimer,
         )
     }
     if (queueExpanded) {
@@ -722,9 +846,13 @@ fun NowPlayingScreen(
                 onDismiss = { closeQueue() },
                 showDivider = false,
                 trailing = {
-                    TextButton(onClick = { confirmClear = true }, enabled = queue.isNotEmpty()) {
-                        Text(stringResource(R.string.player_clear_queue))
-                    }
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_clear_queue),
+                        onClick = { confirmClear = true },
+                        enabled = queue.isNotEmpty(),
+                        destructive = true,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    )
                 },
             )
             if (queue.isEmpty()) {

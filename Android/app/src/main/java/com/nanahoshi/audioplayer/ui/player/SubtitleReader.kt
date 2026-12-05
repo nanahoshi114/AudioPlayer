@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
@@ -68,11 +72,9 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,12 +82,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,7 +106,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -134,6 +137,8 @@ import com.nanahoshi.audioplayer.playback.line
 import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
@@ -191,6 +196,10 @@ internal fun SubtitleReader(
     canDeleteOriginal: Boolean = false,
     onDeleteChinese: () -> Unit = {},
     onDeleteOriginal: () -> Unit = {},
+    embedded: Boolean = false,
+    trackTitle: String = "",
+    coverUri: String? = null,
+    compactEmbedded: Boolean = false,
 ) {
     BackHandler(onBack = onBack)
     val listState = key(mediaId) { rememberLazyListState() }
@@ -214,85 +223,124 @@ internal fun SubtitleReader(
         listState.centerOn(anchor, animated = placed && !reduce)
         placed = true
     }
+    val regenerateAllowed = canRegenerate && !disabledByUser
+    val hasTranslation = cues.hasTranslation()
+    val languageInMenu = embedded && compactEmbedded && hasTranslation
+    val hasMenu = languageInMenu || canSelectSubtitle || regenerateAllowed || hasManualBinding ||
+        canDeleteChinese || canDeleteOriginal || canDelete
     Column(Modifier.fillMaxSize()) {
-        AppTopBar(
-            title = stringResource(R.string.player_subtitles),
-            onBack = onBack,
-            actions = {
-                when {
-                    polishing -> TextButton(onClick = onStopPolish) { Text(stringResource(R.string.common_stop)) }
-                    translating -> TextButton(onClick = onStop) { Text(stringResource(R.string.common_stop)) }
-                    whisperJob != null || autoTranslating -> TextButton(onClick = onStopWhisper) { Text(stringResource(R.string.common_stop)) }
-                    cues.hasTranslation() -> TextButton(onClick = onPolish) { Text(stringResource(R.string.player_polish)) }
-                    cues.isNotEmpty() && canTranslate -> TextButton(onClick = onTranslate) { Text(stringResource(R.string.player_translate)) }
+        if (embedded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = if (compactEmbedded) 0.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.a11y_show_cover),
+                    )
                 }
-                val regenerateAllowed = canRegenerate && !disabledByUser
-                val hasMenu = canSelectSubtitle || regenerateAllowed || hasManualBinding ||
-                    canDeleteChinese || canDeleteOriginal || canDelete
-                if (hasMenu) {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_subtitle_actions))
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        if (canSelectSubtitle) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.player_switch_subtitle)) },
-                                onClick = {
-                                    menu = false
-                                    onSelectSubtitle()
-                                },
-                            )
-                        }
-                        if (regenerateAllowed) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.player_regenerate_subtitle)) },
-                                onClick = {
-                                    menu = false
-                                    onRegenerate()
-                                },
-                            )
-                        }
-                        if (hasManualBinding) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.player_clear_subtitle_binding)) },
-                                onClick = {
-                                    menu = false
-                                    onClearBinding()
-                                },
-                            )
-                        }
-                        if (canDeleteChinese) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.player_delete_chinese_subtitle), color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    menu = false
-                                    onDeleteChinese()
-                                },
-                            )
-                        }
-                        if (canDeleteOriginal) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.player_delete_original_subtitle), color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    menu = false
-                                    onDeleteOriginal()
-                                },
-                            )
-                        }
-                        if (canDelete) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.player_delete_generated_subtitle), color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    menu = false
-                                    onDelete()
-                                },
-                            )
-                        }
-                    }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable(onClickLabel = stringResource(R.string.a11y_show_cover), onClick = onBack)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CoverImage(
+                        coverUri,
+                        size = 40.dp,
+                        shape = MaterialTheme.shapes.small,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = trackTitle.ifBlank { stringResource(R.string.player_subtitles) },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            },
-        )
-        if (cues.hasTranslation()) {
+                SubtitleActionCluster(
+                    polishing = polishing,
+                    translating = translating,
+                    whisperActive = whisperJob != null || autoTranslating,
+                    hasTranslation = hasTranslation,
+                    canStartTranslation = cues.isNotEmpty() && canTranslate,
+                    onStopPolish = onStopPolish,
+                    onStop = onStop,
+                    onStopWhisper = onStopWhisper,
+                    onPolish = onPolish,
+                    onTranslate = onTranslate,
+                    hasMenu = hasMenu,
+                    menuExpanded = menu,
+                    onOpenMenu = { menu = true },
+                    onDismissMenu = { menu = false },
+                    canSelectSubtitle = canSelectSubtitle,
+                    regenerateAllowed = regenerateAllowed,
+                    hasManualBinding = hasManualBinding,
+                    canDeleteChinese = canDeleteChinese,
+                    canDeleteOriginal = canDeleteOriginal,
+                    canDelete = canDelete,
+                    onSelectSubtitle = onSelectSubtitle,
+                    onRegenerate = onRegenerate,
+                    onClearBinding = onClearBinding,
+                    onDeleteChinese = onDeleteChinese,
+                    onDeleteOriginal = onDeleteOriginal,
+                    onDelete = onDelete,
+                    languageOption = if (languageInMenu) {
+                        {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(if (chinese) R.string.player_japanese else R.string.player_chinese)) },
+                                onClick = {
+                                    menu = false
+                                    if (chinese) onJapanese() else onChinese()
+                                },
+                            )
+                        }
+                    } else null,
+                )
+            }
+        } else {
+            AppTopBar(
+                title = stringResource(R.string.player_subtitles),
+                onBack = onBack,
+                actions = {
+                    SubtitleActionCluster(
+                        polishing = polishing,
+                        translating = translating,
+                        whisperActive = whisperJob != null || autoTranslating,
+                        hasTranslation = hasTranslation,
+                        canStartTranslation = cues.isNotEmpty() && canTranslate,
+                        onStopPolish = onStopPolish,
+                        onStop = onStop,
+                        onStopWhisper = onStopWhisper,
+                        onPolish = onPolish,
+                        onTranslate = onTranslate,
+                        hasMenu = hasMenu,
+                        menuExpanded = menu,
+                        onOpenMenu = { menu = true },
+                        onDismissMenu = { menu = false },
+                        canSelectSubtitle = canSelectSubtitle,
+                        regenerateAllowed = regenerateAllowed,
+                        hasManualBinding = hasManualBinding,
+                        canDeleteChinese = canDeleteChinese,
+                        canDeleteOriginal = canDeleteOriginal,
+                        canDelete = canDelete,
+                        onSelectSubtitle = onSelectSubtitle,
+                        onRegenerate = onRegenerate,
+                        onClearBinding = onClearBinding,
+                        onDeleteChinese = onDeleteChinese,
+                        onDeleteOriginal = onDeleteOriginal,
+                        onDelete = onDelete,
+                    )
+                },
+            )
+        }
+        if (hasTranslation && !languageInMenu) {
             val chineseLabel = stringResource(R.string.player_chinese)
             val japaneseLabel = stringResource(R.string.player_japanese)
             SegmentedTabBar(
@@ -316,46 +364,204 @@ internal fun SubtitleReader(
                 EmptyState(
                     title = stringResource(R.string.player_subtitles),
                     message = stringResource(R.string.player_subtitle_disabled_notice),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
                 EmptyState(
                     title = stringResource(R.string.player_subtitle_empty_title),
                     message = stringResource(R.string.player_subtitle_empty_message),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
         } else {
+            val featherModifier = if (embedded) {
+                Modifier
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        val edgePx = 24.dp.toPx().coerceAtMost(size.height / 4f)
+                        if (edgePx > 0f && size.height > edgePx * 2f) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    (edgePx / size.height) to Color.Black,
+                                    (1f - edgePx / size.height) to Color.Black,
+                                    1f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    }
+            } else {
+                Modifier
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().nestedScroll(scrolling),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 72.dp),
-            ) {
-                itemsIndexed(cues, key = { index, cue -> "$index-${cue.startMs}" }) { index, cue ->
-                    val current = index == active
-                    val color by animateColorAsState(
-                        targetValue = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        animationSpec = if (reduce) snap() else tween(Motion.medium, easing = Motion.enter),
-                        label = "cueColor",
-                    )
-                    Text(
-                        cue.line(chinese),
-                        color = color,
-                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-                        style = SubtitleReader,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSeek(cue.startMs) }
-                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(featherModifier)
+                        .nestedScroll(scrolling),
+                    contentPadding = PaddingValues(
+                        top = if (embedded && !compactEmbedded) 24.dp else 8.dp,
+                        bottom = if (compactEmbedded) 48.dp else 72.dp,
+                    ),
+                ) {
+                    itemsIndexed(cues, key = { index, cue -> "$index-${cue.startMs}" }) { index, cue ->
+                        val current = index == active
+                        val color by animateColorAsState(
+                            targetValue = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            animationSpec = if (reduce) snap() else tween(Motion.medium, easing = Motion.enter),
+                            label = "cueColor",
+                        )
+                        Text(
+                            cue.line(chinese),
+                            color = color,
+                            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                            style = SubtitleReader,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSeek(cue.startMs) }
+                                .padding(horizontal = 24.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+                if (!follow.following) {
+                    AppTonalButton(
+                        text = stringResource(R.string.player_back_to_current),
+                        onClick = follow::resume,
+                        modifier = if (compactEmbedded) {
+                            Modifier.align(Alignment.BottomEnd).padding(horizontal = 12.dp)
+                        } else {
+                            Modifier.align(Alignment.BottomCenter).padding(12.dp)
+                        },
                     )
                 }
             }
-            if (!follow.following) {
-                FilledTonalButton(
-                    onClick = follow::resume,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
-                ) { Text(stringResource(R.string.player_back_to_current)) }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleActionCluster(
+    polishing: Boolean,
+    translating: Boolean,
+    whisperActive: Boolean,
+    hasTranslation: Boolean,
+    canStartTranslation: Boolean,
+    onStopPolish: () -> Unit,
+    onStop: () -> Unit,
+    onStopWhisper: () -> Unit,
+    onPolish: () -> Unit,
+    onTranslate: () -> Unit,
+    hasMenu: Boolean,
+    menuExpanded: Boolean,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    canSelectSubtitle: Boolean,
+    regenerateAllowed: Boolean,
+    hasManualBinding: Boolean,
+    canDeleteChinese: Boolean,
+    canDeleteOriginal: Boolean,
+    canDelete: Boolean,
+    onSelectSubtitle: () -> Unit,
+    onRegenerate: () -> Unit,
+    onClearBinding: () -> Unit,
+    onDeleteChinese: () -> Unit,
+    onDeleteOriginal: () -> Unit,
+    onDelete: () -> Unit,
+    languageOption: (@Composable () -> Unit)? = null,
+) {
+    val compactPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+    when {
+        polishing -> AppOutlinedButton(
+            text = stringResource(R.string.common_stop),
+            onClick = onStopPolish,
+            contentPadding = compactPadding,
+        )
+        translating -> AppOutlinedButton(
+            text = stringResource(R.string.common_stop),
+            onClick = onStop,
+            contentPadding = compactPadding,
+        )
+        whisperActive -> AppOutlinedButton(
+            text = stringResource(R.string.common_stop),
+            onClick = onStopWhisper,
+            contentPadding = compactPadding,
+        )
+        hasTranslation -> AppTonalButton(
+            text = stringResource(R.string.player_polish),
+            onClick = onPolish,
+            contentPadding = compactPadding,
+        )
+        canStartTranslation -> AppTonalButton(
+            text = stringResource(R.string.player_translate),
+            onClick = onTranslate,
+            contentPadding = compactPadding,
+        )
+    }
+    if (hasMenu) {
+        Box {
+            IconButton(onClick = onOpenMenu) {
+                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_subtitle_actions))
             }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
+                languageOption?.invoke()
+                if (canSelectSubtitle) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_switch_subtitle)) },
+                        onClick = {
+                            onDismissMenu()
+                            onSelectSubtitle()
+                        },
+                    )
+                }
+                if (regenerateAllowed) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_regenerate_subtitle)) },
+                        onClick = {
+                            onDismissMenu()
+                            onRegenerate()
+                        },
+                    )
+                }
+                if (hasManualBinding) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_clear_subtitle_binding)) },
+                        onClick = {
+                            onDismissMenu()
+                            onClearBinding()
+                        },
+                    )
+                }
+                if (canDeleteChinese) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_delete_chinese_subtitle), color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            onDismissMenu()
+                            onDeleteChinese()
+                        },
+                    )
+                }
+                if (canDeleteOriginal) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_delete_original_subtitle), color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            onDismissMenu()
+                            onDeleteOriginal()
+                        },
+                    )
+                }
+                if (canDelete) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_delete_generated_subtitle), color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            onDismissMenu()
+                            onDelete()
+                        },
+                    )
+                }
             }
         }
     }

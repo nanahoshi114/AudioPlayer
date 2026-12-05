@@ -17,14 +17,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,12 +30,13 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
@@ -382,23 +381,15 @@ internal fun BatchSubtitleMatchSheet(
                         }
 
                         item(key = "pick-ext") {
-                            OutlinedButton(
+                            AppOutlinedButton(
+                                text = stringResource(R.string.subtitle_batch_pick_external_folder),
                                 onClick = { openTree.launch(null) },
                                 enabled = !busy,
+                                leadingIcon = Icons.Default.FolderOpen,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = null)
-                                Spacer(Modifier.size(8.dp))
-                                Text(
-                                    stringResource(R.string.subtitle_batch_pick_external_folder),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
                         }
                     }
 
@@ -409,15 +400,13 @@ internal fun BatchSubtitleMatchSheet(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        Button(
+                        AppPrimaryButton(
+                            text = stringResource(R.string.subtitle_batch_next_preview),
                             onClick = {
                                 applySuggestedPairs(pairMode) { stepPreview = true }
                             },
                             enabled = !busy && audioFolder != null && activeSubCandidates.isNotEmpty(),
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Text(stringResource(R.string.subtitle_batch_next_preview))
-                        }
+                        )
                     }
                 }
                 else -> {
@@ -502,21 +491,19 @@ internal fun BatchSubtitleMatchSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(
+                        AppOutlinedButton(
+                            text = stringResource(R.string.subtitle_batch_prev_step),
                             onClick = { stepPreview = false },
                             enabled = !busy,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Text(stringResource(R.string.subtitle_batch_prev_step))
-                        }
-                        Button(
+                        )
+                        AppPrimaryButton(
+                            text = stringResource(R.string.subtitle_batch_confirm, matchedCount),
                             enabled = !busy && matchedCount > 0,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                             onClick = {
                                 val pairs = tracks.mapNotNull { track ->
                                     assignedByTrack[track.id]?.let { track to it }
                                 }
-                                if (pairs.isEmpty()) return@Button
+                                if (pairs.isEmpty()) return@AppPrimaryButton
                                 busy = true
                                 scope.launch {
                                     try {
@@ -552,9 +539,7 @@ internal fun BatchSubtitleMatchSheet(
                                     }
                                 }
                             },
-                        ) {
-                            Text(stringResource(R.string.subtitle_batch_confirm, matchedCount))
-                        }
+                        )
                     }
                 }
             }
@@ -650,7 +635,10 @@ internal fun BatchSubtitleMatchSheet(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { pickerTrack = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { pickerTrack = null },
+                )
             },
         )
     }

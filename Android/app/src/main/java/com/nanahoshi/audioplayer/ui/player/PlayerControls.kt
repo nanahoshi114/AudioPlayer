@@ -16,14 +16,17 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -68,11 +71,9 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,12 +81,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,16 +101,22 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -134,6 +139,7 @@ import com.nanahoshi.audioplayer.playback.line
 import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
@@ -202,31 +208,51 @@ internal fun WhisperProgress(
             progress = progress?.fraction(),
             modifier = Modifier.padding(top = 8.dp),
         )
-        TextButton(onClick = onStop, modifier = Modifier.padding(top = 4.dp)) {
-            Text(stringResource(R.string.common_stop))
-        }
+        AppOutlinedButton(
+            text = stringResource(R.string.common_stop),
+            onClick = onStop,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 
 @Composable
-internal fun PlayButton(playing: Boolean, onClick: () -> Unit) {
+internal fun PlayButton(
+    playing: Boolean,
+    onClick: () -> Unit,
+    horizontalPadding: Dp = 10.dp,
+) {
     val interaction = remember { MutableInteractionSource() }
-    Box(
-        Modifier
-            .padding(horizontal = 10.dp)
-            .pressScale(interaction)
+    val reduce = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val corner by animateDpAsState(
+        targetValue = if (playing) 24.dp else 36.dp,
+        animationSpec = if (reduce) snap() else spring(dampingRatio = 0.7f, stiffness = 420f),
+        label = "playButtonCorner",
+    )
+    Surface(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        interactionSource = interaction,
+        shape = RoundedCornerShape(corner),
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shadowElevation = 4.dp,
+        modifier = Modifier
+            .padding(horizontal = horizontalPadding)
             .size(72.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
-            .clickable(interactionSource = interaction, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .pressScale(interaction)
+            .semantics { role = Role.Button },
     ) {
-        Icon(
-            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-            contentDescription = stringResource(if (playing) R.string.a11y_pause else R.string.a11y_play),
-            tint = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier.size(36.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = stringResource(if (playing) R.string.a11y_pause else R.string.a11y_play),
+                modifier = Modifier.size(36.dp),
+            )
+        }
     }
 }
 
@@ -237,37 +263,94 @@ internal fun PlayerCollectionAction(
     onOpen: (com.nanahoshi.audioplayer.bilibili.BiliCollection) -> Unit,
 ) {
     val collection = com.nanahoshi.audioplayer.playback.playingBiliCollection(row, link) ?: return
-    SecondaryAction(
-        icon = { Icon(Icons.Default.CollectionsBookmark, contentDescription = null) },
-        label = stringResource(R.string.player_collection_label, collection.title),
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
         onClick = { onOpen(collection) },
-        modifier = Modifier.widthIn(max = 240.dp),
-        maxLines = 2,
-    )
+        interactionSource = interaction,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .widthIn(max = 260.dp)
+            .heightIn(min = 48.dp)
+            .pressScale(interaction)
+            .semantics { role = Role.Button },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Default.CollectionsBookmark,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.player_collection_label, collection.title),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 @Composable
-internal fun SecondaryAction(
-    icon: @Composable () -> Unit,
+internal fun PlayerDockAction(
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    maxLines: Int = Int.MAX_VALUE,
+    active: Boolean = false,
+    contentDescription: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    Column(
-        modifier
-            .widthIn(min = 48.dp)
+    Surface(
+        onClick = onClick,
+        interactionSource = interaction,
+        shape = CircleShape,
+        color = if (active) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        },
+        contentColor = if (active) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        border = if (active) {
+            null
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        },
+        modifier = modifier
+            .heightIn(min = 52.dp)
             .pressScale(interaction)
-            .clip(MaterialTheme.shapes.medium)
-            .heightIn(min = 48.dp)
-            .clickable(interactionSource = interaction, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .semantics { role = Role.Button },
     ) {
-        icon()
-        Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 2.dp),
-            maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

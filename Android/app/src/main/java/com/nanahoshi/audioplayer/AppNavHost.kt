@@ -163,20 +163,45 @@ internal fun SharedTransitionScope.AppNavHost(
                 onSearchUploader = { name -> openOnlineSearch { PendingOnlineSearch.BiliUploader(it, name) } },
             )
         }
-        composable(Routes.BiliCollection, arguments = listOf(navArgument("ref") { type = NavType.StringType })) { entry ->
+        composable(
+            route = Routes.BiliCollection,
+            arguments = listOf(navArgument("ref") { type = NavType.StringType }),
+        ) { entry ->
             val ref = runCatching {
                 com.nanahoshi.audioplayer.bilibili.biliLibraryJson.decodeFromString(
-                    com.nanahoshi.audioplayer.bilibili.BiliCollection.serializer(), entry.arguments?.getString("ref").orEmpty())
+                    com.nanahoshi.audioplayer.bilibili.BiliCollection.serializer(),
+                    entry.arguments?.getString("ref").orEmpty(),
+                )
             }.getOrNull()
-            if (ref != null) com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionScreen(
-                initial = ref,
-                onBack = { if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack() },
-            )
-            else com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionRouteError(onBack = { navController.popBackStack() })
+            if (ref != null) {
+                com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionScreen(
+                    initial = ref,
+                    onBack = { if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack() },
+                )
+            } else {
+                com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionRouteError(onBack = { navController.popBackStack() })
+            }
+        }
+        composable(
+            route = Routes.BiliCollectionPlaylist,
+            arguments = listOf(navArgument("playlistId") { type = NavType.LongType }),
+        ) { entry ->
+            val playlistId = entry.arguments?.getLong("playlistId")?.takeIf { it > 0L }
+            if (playlistId != null) {
+                com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionScreen(
+                    playlistId = playlistId,
+                    onBack = { if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack() },
+                )
+            } else {
+                com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionRouteError(onBack = { navController.popBackStack() })
+            }
         }
         navigation(route = TabGraphs.Playlists, startDestination = Routes.Playlists) {
             composable(Routes.Playlists) {
-                PlaylistListScreen(onOpen = { id -> navController.navigate(Routes.playlist(id)) })
+                PlaylistListScreen(
+                    onOpen = { id -> navController.navigate(Routes.playlist(id)) },
+                    onOpenBiliCollection = { id -> navController.navigate(Routes.biliCollectionPlaylist(id)) },
+                )
             }
         }
         navigation(route = TabGraphs.Online, startDestination = Routes.Online) {
@@ -291,17 +316,9 @@ internal fun SharedTransitionScope.AppNavHost(
                     onOpenPurchases = { navController.navigate(Routes.Purchases) },
                     onOpenFavorites = { navController.navigate(Routes.favorites(null)) },
                     onOpenYouTubeList = { navController.navigate("youtube/list/$it") },
-                )
-            }
-        }
-        navigation(route = TabGraphs.Settings, startDestination = Routes.Settings) {
-            composable(Routes.Settings) {
-                SettingsScreen(
-                    onOpenStored = { navController.navigate(Routes.Stored) },
-                    onOpenModels = { navController.navigate(Routes.ModelSettings) },
-                    onOpenCache = { navController.navigate(Routes.CacheSettings) },
-                    onOpenAppearance = { navController.navigate(Routes.Appearance) },
-                    onOpenAbout = { navController.navigate(Routes.About) },
+                    onOpenSettings = { navController.navigate(Routes.Settings) { launchSingleTop = true } },
+                    onOpenAppearance = { navController.navigate(Routes.Appearance) { launchSingleTop = true } },
+                    onOpenStored = { navController.navigate(Routes.Stored) { launchSingleTop = true } },
                 )
             }
         }
@@ -328,7 +345,7 @@ internal fun SharedTransitionScope.AppNavHost(
                     }
                 },
                 onOpenCollection = { ref -> navController.navigate(Routes.biliCollection(ref)) { launchSingleTop = true } },
-                coverModifier = with(shared) {
+                coverModifier = if (reduceMotion) Modifier else with(shared) {
                     Modifier.sharedElement(
                         rememberSharedContentState(key = "player-cover"),
                         animatedVisibilityScope = playingScope,
@@ -380,6 +397,16 @@ internal fun SharedTransitionScope.AppNavHost(
             StoredFilesScreen(
                 onBack = { navController.popBackStack() },
                 onOpenWork = { sourceId -> navController.navigate(Routes.onlineWork(sourceId)) },
+            )
+        }
+        composable(Routes.Settings) {
+            SettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenStored = { navController.navigate(Routes.Stored) },
+                onOpenModels = { navController.navigate(Routes.ModelSettings) },
+                onOpenCache = { navController.navigate(Routes.CacheSettings) },
+                onOpenAppearance = { navController.navigate(Routes.Appearance) },
+                onOpenAbout = { navController.navigate(Routes.About) },
             )
         }
         composable(Routes.ModelSettings) {

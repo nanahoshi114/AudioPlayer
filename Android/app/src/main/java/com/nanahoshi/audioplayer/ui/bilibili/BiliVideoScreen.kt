@@ -61,6 +61,7 @@ class BiliVideoViewModel(app: Application) : AndroidViewModel(app) {
     fun all() { selected = if (selected.size == tracks.size) emptySet() else tracks.map { it.id }.toSet() }
     private fun chosen() = tracks.filter { it.id in selected }
     fun play(track: TrackEntity) { graph.player.replaceAndPlay(tracks, tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) }
+    fun playAll() { if (tracks.isNotEmpty()) graph.player.replaceAndPlay(tracks, 0) }
     fun playSelection() { graph.player.replaceAndPlay(chosen()); clear() }
     fun next(items: List<TrackEntity> = chosen()) { graph.player.playNext(items); clear() }
     fun append(items: List<TrackEntity> = chosen()) { graph.player.append(items); clear() }
@@ -173,21 +174,24 @@ fun BiliVideoScreen(
             },
             topBar = { containerAlpha ->
                 ImmersiveTopBar(
-                    title = title,
+                    title = folder.name,
                     containerAlpha = containerAlpha,
+                    fadeTitleWithContainer = true,
                     onBack = onBack,
                     actions = {
-                        IconButton(onClick = { menu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_video_actions))
-                        }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_remove_from_library)) },
-                                onClick = {
-                                    menu = false
-                                    removing = true
-                                },
-                            )
+                        Box {
+                            IconButton(onClick = { menu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_video_actions))
+                            }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.library_remove_from_library)) },
+                                    onClick = {
+                                        menu = false
+                                        removing = true
+                                    },
+                                )
+                            }
                         }
                     },
                 )
@@ -204,19 +208,41 @@ fun BiliVideoScreen(
                     onSearchUploader = onSearchUploader,
                     modifier = heroMeasureModifier,
                 )
-                FilledTonalButton(
-                    onClick = { viewModel.download(viewModel.tracks) },
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                ) {
-                    Text(stringResource(R.string.bilibili_download_all_tracks))
+                if (!selecting) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppPrimaryButton(
+                            stringResource(R.string.bilibili_play_all),
+                            onClick = viewModel::playAll,
+                            enabled = viewModel.tracks.isNotEmpty(),
+                            leadingIcon = Icons.Default.PlayArrow,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AppTonalButton(
+                            stringResource(R.string.bilibili_download_all_tracks),
+                            onClick = { viewModel.download(viewModel.tracks) },
+                            enabled = viewModel.tracks.isNotEmpty(),
+                            leadingIcon = Icons.Default.Download,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             },
             controls = {
-                SectionHeader(stringResource(R.string.bilibili_parts)) {
+                SectionHeader(stringResource(R.string.bilibili_parts))
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     val allSelected = selecting && viewModel.selected.size == viewModel.tracks.size
-                    TextButton(onClick = viewModel::all) {
-                        Text(stringResource(if (allSelected) R.string.bilibili_deselect_all else R.string.bilibili_select_all))
-                    }
+                    AppOutlinedButton(
+                        text = stringResource(if (allSelected) R.string.bilibili_deselect_all else R.string.bilibili_select_all),
+                        onClick = viewModel::all,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    )
                 }
             },
         ) {

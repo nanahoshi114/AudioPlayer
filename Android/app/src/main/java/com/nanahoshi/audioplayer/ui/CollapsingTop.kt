@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -161,7 +162,7 @@ fun CollapsingTop(
             if (expand) connection.expand()
         }
     }
-    Box(Modifier.fillMaxSize().nestedScroll(connection)) {
+    Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(connection)) {
         // offset 只在布局阶段读取：顶部移动时只重新布局，不再重组整个列表页。
         content(
             Modifier.layout { measurable, constraints ->

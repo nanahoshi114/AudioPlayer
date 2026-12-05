@@ -12,7 +12,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -269,21 +268,17 @@ internal fun ChapterSplitConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppPrimaryButton(
+                text = stringResource(R.string.ja_split_confirm_button),
                 onClick = onConfirm,
                 enabled = canConfirm,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.ja_split_confirm_button))
-            }
+            )
         },
         dismissButton = {
-            TextButton(
+            AppTextButton(
+                text = stringResource(R.string.common_cancel),
                 onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            )
         },
     )
 }
@@ -350,13 +345,11 @@ internal fun ChapterSplitProgressDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(
+            AppTextButton(
+                text = stringResource(R.string.common_cancel),
                 onClick = { onCancel(state.taskId) },
                 enabled = state.phase != SplitTaskPhase.COMMITTING,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.common_cancel))
-            }
+            )
         },
     )
 }

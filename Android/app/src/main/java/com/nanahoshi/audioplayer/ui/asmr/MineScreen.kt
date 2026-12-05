@@ -70,20 +70,25 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -98,7 +103,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -160,11 +164,18 @@ import com.nanahoshi.audioplayer.ui.CollapsingTop
 import com.nanahoshi.audioplayer.ui.canCollapseHeader
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.AccountCard
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.BadgeItem
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DropdownFilterButton
 import com.nanahoshi.audioplayer.ui.components.ErrorState
+import com.nanahoshi.audioplayer.ui.settings.SettingsGroup
+import com.nanahoshi.audioplayer.ui.settings.SettingsNavigationRow
+import com.nanahoshi.audioplayer.ui.settings.SettingsSectionTitle
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ImmersiveTopBar
 import com.nanahoshi.audioplayer.ui.components.ImmersiveWorkScaffold
@@ -179,6 +190,7 @@ import com.nanahoshi.audioplayer.ui.components.WorkCard
 import com.nanahoshi.audioplayer.ui.components.SkeletonWorkList
 import com.nanahoshi.audioplayer.ui.components.toWorkFacts
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
+import com.nanahoshi.audioplayer.ui.theme.LocalSourceColors
 import com.nanahoshi.audioplayer.ui.theme.Motion
 import com.nanahoshi.audioplayer.ui.theme.enterSpec
 import com.nanahoshi.audioplayer.ui.theme.exitSpec
@@ -385,8 +397,12 @@ fun MineScreen(
     onOpenPurchases: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenYouTubeList: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenAppearance: () -> Unit = {},
+    onOpenStored: () -> Unit = {},
     viewModel: MineViewModel = viewModel(),
 ) {
+    var dlsiteHelp by remember { mutableStateOf(false) }
     var biliHelp by remember { mutableStateOf(false) }
     var sessdataLogin by remember { mutableStateOf(false) }
     var confirmDlsiteLogout by remember { mutableStateOf(false) }
@@ -404,6 +420,14 @@ fun MineScreen(
     }
     if (biliHelp) {
         BiliLoginHelpDialog(onDismiss = { biliHelp = false })
+    }
+    if (dlsiteHelp) {
+        InfoNoticeDialog(
+            title = stringResource(R.string.mine_dlsite_login_title),
+            message = stringResource(R.string.dlsite_web_help),
+            scrollable = true,
+            onDismiss = { dlsiteHelp = false },
+        )
     }
     if (sessdataLogin) {
         BiliSessdataDialog(
@@ -432,51 +456,72 @@ fun MineScreen(
         contentPadding = PaddingValues(bottom = 24.dp),
     ) {
         item(key = "dlsite") {
-            AccountCard(title = "DLsite", loggedIn = viewModel.loggedIn) {
-                if (!viewModel.loggedIn) {
-                    Button(
-                        onClick = viewModel::openWebLogin,
-                        enabled = !viewModel.loading,
-                        modifier = Modifier.padding(top = 12.dp),
-                    ) { Text(stringResource(R.string.mine_dlsite_web_login)) }
-                    Text(
-                        stringResource(R.string.mine_dlsite_web_login_help),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                    TextButton(onClick = { cookieOpen = !cookieOpen }) {
-                        Text(stringResource(if (cookieOpen) R.string.mine_cookie_collapse else R.string.mine_cookie_use))
-                    }
-                    AnimatedVisibility(
-                        visible = cookieOpen,
-                        enter = fadeIn(enterSpec()) + expandVertically(enterSpec()),
-                        exit = fadeOut(exitSpec()) + shrinkVertically(exitSpec()),
-                    ) {
-                        Column {
-                            SecretTextField(
-                                value = viewModel.cookie,
-                                onValueChange = { viewModel.cookie = it },
-                                label = stringResource(R.string.mine_dlsite_cookie_label),
-                                visible = showCookie,
-                                onToggleVisible = { showCookie = !showCookie },
-                                singleLine = false,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            TextButton(
-                                onClick = viewModel::loginCookie,
-                                enabled = !viewModel.loading,
-                            ) { Text(stringResource(R.string.mine_cookie_login)) }
+            AccountCard(
+                title = "DLsite",
+                loggedIn = viewModel.loggedIn,
+                icon = Icons.Default.ShoppingBag,
+                accentColor = LocalSourceColors.current.dlsite,
+                helpDescription = stringResource(R.string.a11y_dlsite_login_help),
+                onHelp = { dlsiteHelp = true },
+            ) {
+                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (viewModel.loggedIn) {
+                        AppTonalButton(
+                            stringResource(R.string.mine_view_purchases),
+                            onClick = onOpenPurchases,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !viewModel.loading,
+                        )
+                        AppOutlinedButton(
+                            stringResource(R.string.mine_relogin),
+                            onClick = viewModel::openWebLogin,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AppTextButton(
+                            stringResource(R.string.mine_logout),
+                            onClick = { confirmDlsiteLogout = true },
+                            destructive = true,
+                        )
+                    } else {
+                        Text(
+                            stringResource(R.string.mine_dlsite_web_login_help),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        AppPrimaryButton(
+                            stringResource(R.string.mine_dlsite_web_login),
+                            onClick = viewModel::openWebLogin,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !viewModel.loading,
+                        )
+                        AppTextButton(
+                            stringResource(if (cookieOpen) R.string.mine_cookie_collapse else R.string.mine_cookie_use),
+                            onClick = { cookieOpen = !cookieOpen },
+                            trailingIcon = if (cookieOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        )
+                        AnimatedVisibility(
+                            visible = cookieOpen,
+                            enter = if (reduceCookieMotion) EnterTransition.None else fadeIn(enterSpec()) + expandVertically(enterSpec()),
+                            exit = if (reduceCookieMotion) ExitTransition.None else fadeOut(exitSpec()) + shrinkVertically(exitSpec()),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecretTextField(
+                                    value = viewModel.cookie,
+                                    onValueChange = { viewModel.cookie = it },
+                                    label = stringResource(R.string.mine_dlsite_cookie_label),
+                                    visible = showCookie,
+                                    onToggleVisible = { showCookie = !showCookie },
+                                    singleLine = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                AppTonalButton(
+                                    stringResource(R.string.mine_cookie_login),
+                                    onClick = viewModel::loginCookie,
+                                    enabled = !viewModel.loading,
+                                )
+                            }
                         }
                     }
-                } else {
-                    Button(
-                        onClick = onOpenPurchases,
-                        enabled = !viewModel.loading,
-                        modifier = Modifier.padding(top = 12.dp),
-                    ) { Text(stringResource(R.string.mine_view_purchases)) }
-                    TextButton(onClick = viewModel::openWebLogin) { Text(stringResource(R.string.mine_relogin)) }
-                    TextButton(onClick = { confirmDlsiteLogout = true }) { Text(stringResource(R.string.mine_logout)) }
                 }
             }
         }
@@ -489,36 +534,93 @@ fun MineScreen(
             com.nanahoshi.audioplayer.ui.youtube.YouTubeAccountCard(onOpenYouTubeList)
         }
         item(key = "bilibili") {
+            val loggedIn = viewModel.biliReady
             val biliBadge = when {
-                !viewModel.biliReady -> stringResource(R.string.mine_bili_not_logged_in)
+                !loggedIn -> stringResource(R.string.mine_bili_not_logged_in)
                 viewModel.biliCanRefresh -> stringResource(R.string.mine_bili_badge_logged_in)
                 else -> stringResource(R.string.mine_bili_badge_saved)
             }
-            AccountCard(title = stringResource(R.string.library_badge_bilibili), loggedIn = viewModel.biliReady, badgeText = biliBadge) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            AccountCard(
+                title = stringResource(R.string.library_badge_bilibili),
+                loggedIn = loggedIn,
+                badgeText = biliBadge,
+                icon = Icons.Default.SmartDisplay,
+                accentColor = LocalSourceColors.current.bilibili,
+                helpDescription = stringResource(R.string.a11y_bili_login_help),
+                onHelp = { biliHelp = true },
+            ) {
+                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         when {
-                            !viewModel.biliReady -> stringResource(R.string.mine_bili_not_logged_in_message)
+                            !loggedIn -> stringResource(R.string.mine_bili_not_logged_in_message)
                             viewModel.biliCanRefresh && biliRefreshFailed -> stringResource(R.string.mine_bili_refresh_failed)
                             viewModel.biliCanRefresh -> stringResource(R.string.mine_bili_qr_logged_in)
                             else -> stringResource(R.string.mine_bili_saved)
                         },
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    IconButton(onClick = { biliHelp = true }) {
-                        Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = stringResource(R.string.a11y_bili_login_help))
+                    if (loggedIn) {
+                        AppTonalButton(
+                            stringResource(R.string.mine_view_favorites),
+                            onClick = onOpenFavorites,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AppOutlinedButton(
+                            stringResource(R.string.mine_qr_login),
+                            onClick = viewModel::startBiliQr,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        AppPrimaryButton(
+                            stringResource(R.string.mine_qr_login),
+                            onClick = viewModel::startBiliQr,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    AppOutlinedButton(
+                        stringResource(R.string.mine_paste_login),
+                        onClick = { sessdataLogin = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (loggedIn) {
+                        AppTextButton(
+                            stringResource(R.string.mine_logout),
+                            onClick = { confirmBiliClear = true },
+                            destructive = true,
+                        )
                     }
                 }
-                if (viewModel.biliReady) {
-                    Button(onClick = onOpenFavorites, modifier = Modifier.padding(top = 8.dp)) { Text(stringResource(R.string.mine_view_favorites)) }
-                    TextButton(onClick = viewModel::startBiliQr) { Text(stringResource(R.string.mine_qr_login)) }
-                } else {
-                    Button(onClick = viewModel::startBiliQr, modifier = Modifier.padding(top = 8.dp)) { Text(stringResource(R.string.mine_qr_login)) }
-                    TextButton(onClick = onOpenFavorites, enabled = false) { Text(stringResource(R.string.mine_login_before_favorites)) }
-                }
-                TextButton(onClick = { sessdataLogin = true }) { Text(stringResource(R.string.mine_paste_login)) }
-                TextButton(onClick = { confirmBiliClear = true }) { Text(stringResource(R.string.mine_logout)) }
+            }
+        }
+        item(key = "app-settings-title") {
+            SettingsSectionTitle(
+                title = stringResource(R.string.mine_section_app_settings),
+                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+            )
+        }
+        item(key = "app-settings-group") {
+            SettingsGroup {
+                SettingsNavigationRow(
+                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                    title = stringResource(R.string.mine_all_settings),
+                    summary = stringResource(R.string.mine_all_settings_summary),
+                    onClick = onOpenSettings,
+                )
+                HorizontalDivider()
+                SettingsNavigationRow(
+                    icon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                    title = stringResource(R.string.settings_theme_color_title),
+                    summary = stringResource(R.string.mine_appearance_summary),
+                    onClick = onOpenAppearance,
+                )
+                HorizontalDivider()
+                SettingsNavigationRow(
+                    icon = { Icon(Icons.Default.DownloadDone, contentDescription = null) },
+                    title = stringResource(R.string.settings_download_management_title),
+                    summary = stringResource(R.string.settings_download_management_summary),
+                    onClick = onOpenStored,
+                )
             }
         }
     }
@@ -527,8 +629,12 @@ fun MineScreen(
             title = stringResource(R.string.mine_dlsite_logout_title),
             message = stringResource(R.string.mine_dlsite_logout_message),
             confirmLabel = stringResource(R.string.mine_logout),
-            onConfirm = { confirmDlsiteLogout = false; viewModel.logout() },
+            onConfirm = {
+                confirmDlsiteLogout = false
+                viewModel.logout()
+            },
             onDismiss = { confirmDlsiteLogout = false },
+            destructive = true,
         )
     }
     if (confirmBiliClear) {
@@ -539,8 +645,12 @@ fun MineScreen(
                 else R.string.mine_bili_logout_message_cookie,
             ),
             confirmLabel = stringResource(R.string.mine_logout),
-            onConfirm = { confirmBiliClear = false; viewModel.clearBili() },
+            onConfirm = {
+                confirmBiliClear = false
+                viewModel.clearBili()
+            },
             onDismiss = { confirmBiliClear = false },
+            destructive = true,
         )
     }
 }
@@ -550,8 +660,8 @@ private fun BiliLoginHelpDialog(onDismiss: () -> Unit) {
     InfoNoticeDialog(
         title = stringResource(R.string.mine_bili_login_title),
         message = "${stringResource(R.string.mine_bili_login_help)}\n\n${stringResource(R.string.mine_bili_login_help_qr)}",
-        onDismiss = onDismiss,
         scrollable = true,
+        onDismiss = onDismiss,
     )
 }
 
@@ -590,10 +700,10 @@ private fun BiliSessdataDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = ::submit, enabled = text.isNotBlank()) { Text(stringResource(R.string.common_save)) }
+            AppPrimaryButton(stringResource(R.string.common_save), onClick = ::submit, enabled = text.isNotBlank())
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(stringResource(R.string.common_cancel), onClick = onDismiss)
         },
     )
     if (confirming) {
@@ -622,25 +732,29 @@ private fun BiliQrDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.mine_qr_title)) },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (image != null) {
-                    // 白色底与静区保证二维码在深色主题下仍可被 B 站 App 识别。
-                    Surface(
-                        color = Color.White,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.padding(top = 4.dp),
-                    ) {
-                        Box(Modifier.padding(12.dp)) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    color = if (image != null) Color.White else MaterialTheme.colorScheme.surfaceContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.padding(top = 4.dp).size(244.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (image != null) {
+                            // 白色底与静区保证二维码在深色主题下仍可被 B 站 App 识别。
                             Image(
                                 bitmap = image.asImageBitmap(),
-                                contentDescription = stringResource(R.string.a11y_bili_qr),
-                                modifier = Modifier.size(220.dp),
+                                contentDescription = if (canRetry) null else stringResource(R.string.a11y_bili_qr),
+                                modifier = Modifier.fillMaxSize().padding(12.dp),
                             )
                         }
-                    }
-                } else if (!canRetry) {
-                    Box(Modifier.size(244.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(48.dp))
+                        if (canRetry) {
+                            if (image != null) {
+                                Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f)))
+                            }
+                            AppPrimaryButton(stringResource(R.string.mine_qr_refresh), onClick = onRefresh)
+                        } else if (image == null) {
+                            CircularProgressIndicator(Modifier.size(48.dp))
+                        }
                     }
                 }
                 if (message.isNotBlank()) {
@@ -648,13 +762,9 @@ private fun BiliQrDialog(
                 }
             }
         },
-        confirmButton = {
-            if (canRetry) {
-                TextButton(onClick = onRefresh) { Text(stringResource(R.string.mine_qr_refresh)) }
-            }
-        },
+        confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(stringResource(R.string.common_cancel), onClick = onDismiss)
         },
     )
 }

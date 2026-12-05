@@ -5,10 +5,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +33,7 @@ import com.nanahoshi.audioplayer.data.CACHE_LIMIT_OPTIONS
 import com.nanahoshi.audioplayer.data.cacheLimitLabel
 import com.nanahoshi.audioplayer.data.formatCacheBytes
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,11 +62,12 @@ fun CacheScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp),
         ) {
-            Text(
-                usageText,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
-            SettingsGroup(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            SettingsGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                ListItem(
+                    headlineContent = { Text(usageText) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                HorizontalDivider()
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.cache_limit_title)) },
                     supportingContent = { Text(stringResource(R.string.cache_limit_summary, cacheLimitLabel(limit))) },
@@ -72,11 +75,12 @@ fun CacheScreen(
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp).clickable { picking = true },
                 )
             }
-            Button(
+            AppPrimaryButton(
+                text = stringResource(R.string.settings_clear_cache),
                 onClick = viewModel::clear,
                 enabled = !viewModel.clearing,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            ) { Text(stringResource(R.string.settings_clear_cache)) }
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
             if (viewModel.cleared) {
                 Text(stringResource(R.string.cache_cleared), modifier = Modifier.padding(horizontal = 16.dp))
             }

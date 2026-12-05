@@ -20,11 +20,15 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,7 +108,7 @@ internal fun PlayerApp(
     clipboardImport: ClipboardImportViewModel,
     openTaskPage: MutableStateFlow<String?>,
 ) {
-    val navController = rememberNavController()
+    val navController = key("nav-4tab") { rememberNavController() }
     val backStack by navController.backStackEntries().collectAsStateWithLifecycle()
     val currentEntry = backStack.lastOrNull()
     val route = currentEntry?.destination?.route
@@ -120,9 +124,13 @@ internal fun PlayerApp(
     val tabInBackStack = activeTabGraph(backStack.map { it.destination.route })
     var lastTabGraph by rememberSaveable { mutableStateOf(TabGraphs.Library) }
     SideEffect {
-        if (tabInBackStack != null) lastTabGraph = tabInBackStack
+        if (tabInBackStack != null) {
+            lastTabGraph = tabInBackStack
+        } else if (lastTabGraph !in TabGraphs.all) {
+            lastTabGraph = TabGraphs.Library
+        }
     }
-    val activeGraph = tabInBackStack ?: lastTabGraph
+    val activeGraph = tabInBackStack ?: lastTabGraph.takeIf { it in TabGraphs.all } ?: TabGraphs.Library
     val showTopBar = isTab(route)
     val showBottomDock = showBottomDock(route)
     BackHandler(enabled = returnsToLibraryOnBack(route)) {
@@ -166,7 +174,6 @@ internal fun PlayerApp(
             Routes.Playlists -> R.string.nav_playlists
             Routes.Online -> R.string.nav_online
             Routes.Mine -> R.string.nav_mine
-            Routes.Settings -> R.string.nav_settings
             else -> R.string.nav_library
         },
     )
@@ -181,6 +188,7 @@ internal fun PlayerApp(
         topBar = {
             MainTopBar(
                 visible = showTopBar,
+                showSettingsAction = route == Routes.Mine,
                 motion = motion,
                 title = title,
                 topBarOverride = topBarOverride,
@@ -228,6 +236,7 @@ internal fun PlayerApp(
 @Composable
 private fun MainTopBar(
     visible: Boolean,
+    showSettingsAction: Boolean,
     motion: ShellMotion,
     title: String,
     topBarOverride: TopBarOverrideController,
@@ -284,6 +293,14 @@ private fun MainTopBar(
                             )
                         }
                     }
+                    if (showSettingsAction) {
+                        IconButton(onClick = { navController.navigate(Routes.Settings) { launchSingleTop = true } }) {
+                            Icon(
+                                Icons.Outlined.Settings,
+                                contentDescription = stringResource(R.string.a11y_open_settings),
+                            )
+                        }
+                    }
                 },
             )
         }
@@ -298,12 +315,13 @@ private fun SharedTransitionScope.MainBottomDock(
     activeGraph: String,
 ) {
     val shared = this
+    val reduceMotion = LocalReduceMotion.current
     AnimatedVisibility(visible = visible, enter = motion.dockEnter, exit = motion.dockExit) {
         val dockScope = this
         Column {
             MiniPlayer(
                 onOpen = { navController.navigate(Routes.NowPlaying) },
-                coverModifier = with(shared) {
+                coverModifier = if (reduceMotion) Modifier else with(shared) {
                     Modifier.sharedElement(
                         rememberSharedContentState(key = "player-cover"),
                         animatedVisibilityScope = dockScope,
@@ -314,32 +332,50 @@ private fun SharedTransitionScope.MainBottomDock(
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Library,
                     onClick = { navController.navigateTab(TabGraphs.Library, Routes.Library) },
-                    icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
+                    icon = {
+                        Icon(
+                            if (activeGraph == TabGraphs.Library) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic,
+                            contentDescription = null,
+                        )
+                    },
                     label = { Text(stringResource(R.string.nav_library)) },
                 )
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Playlists,
                     onClick = { navController.navigateTab(TabGraphs.Playlists, Routes.Playlists) },
-                    icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                    icon = {
+                        Icon(
+                            if (activeGraph == TabGraphs.Playlists) {
+                                Icons.AutoMirrored.Filled.QueueMusic
+                            } else {
+                                Icons.AutoMirrored.Outlined.QueueMusic
+                            },
+                            contentDescription = null,
+                        )
+                    },
                     label = { Text(stringResource(R.string.nav_playlists)) },
                 )
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Online,
                     onClick = { navController.navigateTab(TabGraphs.Online, Routes.Online) },
-                    icon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    icon = {
+                        Icon(
+                            if (activeGraph == TabGraphs.Online) Icons.Filled.Search else Icons.Outlined.Search,
+                            contentDescription = null,
+                        )
+                    },
                     label = { Text(stringResource(R.string.nav_online)) },
                 )
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Mine,
                     onClick = { navController.navigateTab(TabGraphs.Mine, Routes.Mine) },
-                    icon = { Icon(Icons.Default.Person, contentDescription = null) },
+                    icon = {
+                        Icon(
+                            if (activeGraph == TabGraphs.Mine) Icons.Filled.Person else Icons.Outlined.Person,
+                            contentDescription = null,
+                        )
+                    },
                     label = { Text(stringResource(R.string.nav_mine)) },
-                )
-                NavigationBarItem(
-                    selected = activeGraph == TabGraphs.Settings,
-                    onClick = { navController.navigateTab(TabGraphs.Settings, Routes.Settings) },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text(stringResource(R.string.nav_settings)) },
                 )
             }
         }

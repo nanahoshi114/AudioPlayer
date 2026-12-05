@@ -36,7 +36,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +73,8 @@ import com.nanahoshi.audioplayer.playback.SubtitleLanguageDeleteResult
 import com.nanahoshi.audioplayer.playback.hasTranslation
 import com.nanahoshi.audioplayer.playback.parseGeneratedSubtitles
 import com.nanahoshi.audioplayer.text.resolveUserError
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.DeleteAudioDialog
 import com.nanahoshi.audioplayer.ui.components.DeleteSubtitleLanguageDialog
@@ -481,31 +482,23 @@ private fun SubtitlePreviewDialog(
                         FlowRow(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (showDeleteChinese) {
-                                TextButton(
-                                    enabled = !busy,
+                                AppOutlinedButton(
+                                    text = stringResource(R.string.player_delete_chinese_subtitle),
                                     onClick = { confirmTarget = SubtitleLanguageDelete.CHINESE },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.player_delete_chinese_subtitle),
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
+                                    enabled = !busy,
+                                    destructive = true,
+                                )
                             }
                             if (showDeleteOriginal) {
-                                TextButton(
-                                    enabled = !busy,
+                                AppOutlinedButton(
+                                    text = stringResource(R.string.player_delete_original_subtitle),
                                     onClick = { confirmTarget = SubtitleLanguageDelete.ORIGINAL },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                ) {
-                                    Text(
-                                        stringResource(R.string.player_delete_original_subtitle),
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                }
+                                    enabled = !busy,
+                                    destructive = true,
+                                )
                             }
                         }
                     }
@@ -555,8 +548,13 @@ private fun SubtitlePreviewDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
+        confirmButton = {},
+        dismissButton = {
+            AppTextButton(
+                text = stringResource(R.string.common_close),
+                onClick = onDismiss,
+                enabled = !busy,
+            )
         },
     )
 }

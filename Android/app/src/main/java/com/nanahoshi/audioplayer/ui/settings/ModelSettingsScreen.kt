@@ -18,16 +18,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyColumn
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SecretTextField
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,10 +106,11 @@ fun ModelSettingsScreen(
                             onCancel = manager::cancelDownload,
                             onDelete = { viewModel.deleteOfflineModel(offlineModel) },
                         )
-                        Button(
+                        AppPrimaryButton(
+                            text = stringResource(R.string.common_save),
                             onClick = viewModel::saveWhisper,
                             modifier = Modifier.padding(top = 8.dp),
-                        ) { Text(stringResource(R.string.common_save)) }
+                        )
                         SaveStatus(viewModel.whisperModified, state == OfflineWhisperModelState.Ready)
                     } else {
                         if (!isCloudWhisperModel(viewModel.whisperModel)) {
@@ -133,9 +134,14 @@ fun ModelSettingsScreen(
                         FlowRow(
                             Modifier.fillMaxWidth().padding(top = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(onClick = viewModel::saveWhisper) { Text(stringResource(R.string.common_save)) }
-                            TextButton(onClick = { confirmClearWhisper = true }) { Text(stringResource(R.string.settings_clear)) }
+                            AppPrimaryButton(text = stringResource(R.string.common_save), onClick = viewModel::saveWhisper)
+                            AppOutlinedButton(
+                                text = stringResource(R.string.settings_clear),
+                                onClick = { confirmClearWhisper = true },
+                                destructive = true,
+                            )
                         }
                         SaveStatus(viewModel.whisperModified, viewModel.whisperSaved)
                     }
@@ -170,9 +176,14 @@ fun ModelSettingsScreen(
                     FlowRow(
                         Modifier.fillMaxWidth().padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(onClick = viewModel::saveTranslate) { Text(stringResource(R.string.common_save)) }
-                        TextButton(onClick = { confirmClearTranslate = true }) { Text(stringResource(R.string.settings_clear)) }
+                        AppPrimaryButton(text = stringResource(R.string.common_save), onClick = viewModel::saveTranslate)
+                        AppOutlinedButton(
+                            text = stringResource(R.string.settings_clear),
+                            onClick = { confirmClearTranslate = true },
+                            destructive = true,
+                        )
                     }
                     SaveStatus(viewModel.translateModified, viewModel.translateSaved)
                 }
@@ -526,9 +537,11 @@ private fun OfflineModelPanel(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(onClick = { sourceDialog = true }, modifier = Modifier.padding(top = 8.dp)) {
-                Text(stringResource(R.string.settings_download_model))
-            }
+            AppPrimaryButton(
+                text = stringResource(R.string.settings_download_model),
+                onClick = { sourceDialog = true },
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
         is OfflineWhisperModelState.Downloading -> Column {
             val fraction = if (state.bytesTotal > 0L) {
@@ -546,14 +559,17 @@ private fun OfflineModelPanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
-            TextButton(onClick = onCancel, modifier = Modifier.padding(top = 4.dp)) {
-                Text(stringResource(R.string.settings_cancel_download))
-            }
+            AppOutlinedButton(
+                text = stringResource(R.string.settings_cancel_download),
+                onClick = onCancel,
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
         OfflineWhisperModelState.Ready -> {
             var confirmDelete by rememberSaveable(model.id) { mutableStateOf(false) }
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -562,7 +578,11 @@ private fun OfflineModelPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { confirmDelete = true }) { Text(stringResource(R.string.settings_delete_model)) }
+                AppOutlinedButton(
+                    text = stringResource(R.string.settings_delete_model),
+                    onClick = { confirmDelete = true },
+                    destructive = true,
+                )
             }
             if (confirmDelete) {
                 ConfirmActionDialog(
@@ -580,9 +600,11 @@ private fun OfflineModelPanel(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
-            Button(onClick = { sourceDialog = true }, modifier = Modifier.padding(top = 8.dp)) {
-                Text(stringResource(R.string.common_retry))
-            }
+            AppPrimaryButton(
+                text = stringResource(R.string.common_retry),
+                onClick = { sourceDialog = true },
+                modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
 }

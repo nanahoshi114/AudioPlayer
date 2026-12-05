@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,11 +69,9 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,12 +79,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -134,6 +131,10 @@ import com.nanahoshi.audioplayer.playback.line
 import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
+import com.nanahoshi.audioplayer.ui.components.AppFilterChip
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
@@ -159,7 +160,12 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SleepTimerDialog(onDismiss: () -> Unit, onStart: (Long) -> Unit) {
+internal fun SleepTimerDialog(
+    onDismiss: () -> Unit,
+    onStart: (Long) -> Unit,
+    remainingMs: Long? = null,
+    onCancelTimer: (() -> Unit)? = null,
+) {
     var minutes by remember { mutableStateOf("") }
     var seconds by remember { mutableStateOf("") }
     val input = validateSleepTimerInput(minutes, seconds)
@@ -168,17 +174,58 @@ internal fun SleepTimerDialog(onDismiss: () -> Unit, onStart: (Long) -> Unit) {
         title = { Text(stringResource(R.string.player_sleep_timer)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if (remainingMs != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = if (onCancelTimer != null) 0.dp else 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Timer,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.player_sleep_timer_active_remaining,
+                                    formatDuration(remainingMs),
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                    if (onCancelTimer != null) {
+                        AppTonalButton(
+                            text = stringResource(R.string.player_cancel_timer),
+                            onClick = {
+                                onCancelTimer()
+                                onDismiss()
+                            },
+                            destructive = true,
+                            leadingIcon = Icons.Default.Close,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+                        )
+                    }
+                }
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     sleepTimerPresets.forEach { preset ->
-                        AssistChip(
+                        AppFilterChip(
+                            selected = minutes == preset.toString() && seconds.isEmpty(),
                             onClick = {
                                 minutes = preset.toString()
                                 seconds = ""
                             },
-                            label = { Text(stringResource(R.string.player_timer_preset_minutes, preset)) },
+                            label = stringResource(R.string.player_timer_preset_minutes, preset),
                         )
                     }
                 }
@@ -212,12 +259,18 @@ internal fun SleepTimerDialog(onDismiss: () -> Unit, onStart: (Long) -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = input.valid,
+            AppPrimaryButton(
+                text = stringResource(R.string.player_start_timer),
                 onClick = { onStart(input.totalMs) },
-            ) { Text(stringResource(R.string.player_start_timer)) }
+                enabled = input.valid,
+            )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        dismissButton = {
+            AppTextButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = onDismiss,
+            )
+        },
     )
 }
 

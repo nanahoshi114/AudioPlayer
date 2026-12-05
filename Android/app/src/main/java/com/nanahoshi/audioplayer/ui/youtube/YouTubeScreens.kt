@@ -2,10 +2,16 @@ package com.nanahoshi.audioplayer.ui.youtube
 
 import android.app.Application
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,20 +21,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.LibraryAdd
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,23 +58,37 @@ import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.dlsite.RemotePlayable
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.text.TextRef
-import com.nanahoshi.audioplayer.text.resolve
+import com.nanahoshi.audioplayer.text.asString
+import com.nanahoshi.audioplayer.text.resIdOrNull
 import com.nanahoshi.audioplayer.text.resolveUserError
+import com.nanahoshi.audioplayer.ui.CollapsingTop
+import com.nanahoshi.audioplayer.ui.canCollapseHeader
 import com.nanahoshi.audioplayer.ui.components.AccountCard
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalIconButton
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ErrorState
+import com.nanahoshi.audioplayer.ui.components.InfoNoticeDialog
+import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.ResetOnNewSearch
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SearchField
 import com.nanahoshi.audioplayer.ui.components.SecretTextField
+import com.nanahoshi.audioplayer.ui.components.SelectableLeading
 import com.nanahoshi.audioplayer.ui.components.SelectionAction
 import com.nanahoshi.audioplayer.ui.components.SelectionState
 import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
 import com.nanahoshi.audioplayer.ui.components.TopBarOverride
 import com.nanahoshi.audioplayer.ui.components.formatDuration
+import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
+import com.nanahoshi.audioplayer.ui.theme.LocalSourceColors
+import com.nanahoshi.audioplayer.ui.theme.Motion
 import com.nanahoshi.audioplayer.youtube.YouTubeVideo
 import com.nanahoshi.audioplayer.youtube.normalizeYouTubeCookie
 import kotlinx.coroutines.CancellationException
@@ -204,7 +224,7 @@ class YouTubeViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun YouTubeBrowser(
     playlistId: String? = null,
@@ -241,114 +261,170 @@ fun YouTubeBrowser(
     if (overrideOwner != null && selectionBar != null) TopBarOverride(overrideOwner, selectionBar)
     Column(Modifier.fillMaxSize()) {
         if (overrideOwner == null) {
-            if (selectionBar != null) selectionBar()
-            else if (onBack != null) AppTopBar(
-                title = stringResource(if (playlistId == "LL") R.string.youtube_liked_title else R.string.youtube_watch_later_title),
-                onBack = onBack,
-            )
-        }
-        if (playlistId == null) {
-            SearchField(
-                value = viewModel.query,
-                onValueChange = { viewModel.query = it },
-                placeholder = stringResource(R.string.youtube_search_hint),
-                onSearch = { viewModel.search() },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (viewModel.loading) {
-                Text(stringResource(R.string.youtube_loading), Modifier.weight(1f))
-                TextButton(onClick = { viewModel.cancelSearch() }) { Text(stringResource(R.string.common_stop)) }
-            } else {
-                Text(stringResource(R.string.youtube_video_count, viewModel.videos.size), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { viewModel.search(playlistId) }) {
-                    Text(stringResource(if (playlistId == null) R.string.youtube_action_search else R.string.youtube_action_refresh))
-                }
-            }
-            if (!selecting && viewModel.videos.isNotEmpty()) TextButton(onClick = viewModel::selectAll) {
-                Text(stringResource(R.string.youtube_select_all_loaded))
+            if (selectionBar != null) {
+                selectionBar()
+            } else if (onBack != null) {
+                AppTopBar(
+                    title = stringResource(if (playlistId == "LL") R.string.youtube_liked_title else R.string.youtube_watch_later_title),
+                    onBack = onBack,
+                    actions = {
+                        IconButton(onClick = { viewModel.search(playlistId) }, enabled = !viewModel.loading) {
+                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.a11y_refresh))
+                        }
+                    },
+                )
             }
         }
-        if (viewModel.loading) RoundedProgress(progress = null)
-        val errorText = viewModel.error
-        if (viewModel.partial) Text(stringResource(R.string.youtube_partial), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-        when {
-            !viewModel.loading && viewModel.videos.isEmpty() && errorText != null -> ErrorState(
-                message = errorText,
-                onRetry = { viewModel.search(playlistId) },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-            !viewModel.loading && viewModel.videos.isEmpty() -> EmptyState(
-                title = stringResource(
-                    if (playlistId == null) R.string.youtube_empty_search_title
-                    else R.string.youtube_empty_playlist_title,
-                ),
-                message = stringResource(
-                    if (playlistId == null) R.string.youtube_empty_search_message
-                    else R.string.youtube_empty_playlist_message,
-                ),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-            else -> LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                if (errorText != null) {
-                    item(key = "error") {
-                        ErrorState(errorText, onRetry = { viewModel.search(playlistId) })
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            CollapsingTop(
+                resetKey = viewModel.searchRevision,
+                isEmpty = viewModel.videos.isEmpty(),
+                canCollapse = listState::canCollapseHeader,
+                header = {
+                    if (playlistId == null) {
+                        SearchField(
+                            value = viewModel.query,
+                            onValueChange = { viewModel.query = it },
+                            placeholder = stringResource(R.string.youtube_search_hint),
+                            onSearch = { viewModel.search() },
+                            showSubmitButton = true,
+                            submitEnabled = !viewModel.loading,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
                     }
-                }
-                items(viewModel.videos, key = { it.id }) { video ->
-                    val status = videoStates[video.id]
-                    val track = status?.track
-                    val downloaded = status?.downloaded == true
-                    val downloading = status?.downloading == true
-                    var menu by remember { mutableStateOf(false) }
-                    ListItem(
-                        headlineContent = { Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = {
-                            Column {
-                                Text(listOf(video.author, formatDuration(video.durationMs)).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    stringResource(
-                                        when {
-                                            downloaded -> R.string.youtube_downloaded
-                                            downloading -> R.string.youtube_downloading
-                                            track != null -> R.string.youtube_in_library
-                                            else -> R.string.youtube_not_in_library
-                                        },
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                        },
-                        leadingContent = {
-                            if (viewModel.selected.isNotEmpty()) Checkbox(video.id in viewModel.selected, { viewModel.toggle(video.id) })
-                            else CoverImage(video.coverUrl, shape = MaterialTheme.shapes.small)
-                        },
-                        trailingContent = {
-                            if (viewModel.selected.isEmpty()) {
-                                Box {
-                                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_video_actions)) }
-                                    DropdownMenu(menu, { menu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(if (track != null) R.string.youtube_in_library else R.string.youtube_add_to_library)) },
-                                            enabled = track == null,
-                                            onClick = { menu = false; viewModel.save(video) },
-                                        )
-                                    }
-                                }
-                            }
-                        },
-                        modifier = Modifier.combinedClickable(
-                            onClick = { if (viewModel.selected.isNotEmpty()) viewModel.toggle(video.id) else viewModel.play(video) },
-                            onLongClick = { viewModel.toggle(video.id) },
-                        ),
+                },
+                pinned = {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (viewModel.loading) {
+                            Text(
+                                stringResource(R.string.youtube_loading),
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            AppOutlinedButton(stringResource(R.string.common_stop), onClick = { viewModel.cancelSearch() })
+                        } else {
+                            Text(
+                                stringResource(R.string.youtube_video_count, viewModel.videos.size),
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (!selecting && viewModel.videos.isNotEmpty()) {
+                            AppOutlinedButton(stringResource(R.string.youtube_select_all_loaded), onClick = viewModel::selectAll)
+                        }
+                    }
+                    if (viewModel.loading) RoundedProgress(progress = null)
+                    if (viewModel.partial) {
+                        Text(
+                            stringResource(R.string.youtube_partial),
+                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                },
+            ) { topInset ->
+                val errorText = viewModel.error
+                when {
+                    !viewModel.loading && viewModel.videos.isEmpty() && errorText != null -> ErrorState(
+                        message = errorText,
+                        onRetry = { viewModel.search(playlistId) },
+                        modifier = topInset.fillMaxSize(),
                     )
+                    !viewModel.loading && viewModel.videos.isEmpty() -> EmptyState(
+                        title = stringResource(
+                            if (playlistId == null) R.string.youtube_empty_search_title
+                            else R.string.youtube_empty_playlist_title,
+                        ),
+                        message = stringResource(
+                            if (playlistId == null) R.string.youtube_empty_search_message
+                            else R.string.youtube_empty_playlist_message,
+                        ),
+                        modifier = topInset.fillMaxSize(),
+                    )
+                    else -> LazyColumn(
+                        state = listState,
+                        modifier = topInset.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        if (errorText != null) {
+                            item(key = "error") {
+                                ErrorState(errorText, onRetry = { viewModel.search(playlistId) })
+                            }
+                        }
+                        items(viewModel.videos, key = { it.id }) { video ->
+                            val status = videoStates[video.id]
+                            val track = status?.track
+                            val downloaded = status?.downloaded == true
+                            val downloading = status?.downloading == true
+                            val selected = video.id in viewModel.selected
+                            val reduce = LocalReduceMotion.current
+                            val containerColor by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                animationSpec = if (reduce) snap() else tween(Motion.short),
+                                label = "youtubeVideoSelection",
+                            )
+                            ListItem(
+                                headlineContent = { Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        val metadata = listOf(video.author, formatDuration(video.durationMs))
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · ")
+                                        if (metadata.isNotEmpty()) {
+                                            Text(metadata, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        val (statusRes, statusColor) = when {
+                                            downloaded -> R.string.youtube_downloaded to MaterialTheme.colorScheme.tertiary
+                                            downloading -> R.string.youtube_downloading to MaterialTheme.colorScheme.primary
+                                            track != null -> R.string.youtube_in_library to MaterialTheme.colorScheme.tertiary
+                                            else -> R.string.youtube_not_in_library to MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        LabelBadge(stringResource(statusRes), statusColor)
+                                    }
+                                },
+                                leadingContent = {
+                                    SelectableLeading(
+                                        selecting = selecting,
+                                        selected = selected,
+                                        onToggle = { viewModel.toggle(video.id) },
+                                        label = "youtubeVideoLead",
+                                    ) {
+                                        CoverImage(video.coverUrl, shape = MaterialTheme.shapes.small)
+                                    }
+                                },
+                                trailingContent = if (selecting) null else {
+                                    {
+                                        if (track == null) {
+                                            AppTonalIconButton(
+                                                onClick = { viewModel.save(video) },
+                                                icon = Icons.Default.LibraryAdd,
+                                                contentDescription = stringResource(R.string.a11y_add_to_library),
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.padding(12.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = containerColor),
+                                modifier = Modifier.combinedClickable(
+                                    onClick = { if (selecting) viewModel.toggle(video.id) else viewModel.play(video) },
+                                    onLongClick = { viewModel.toggle(video.id) },
+                                ),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -358,55 +434,108 @@ fun YouTubeBrowser(
 class YouTubeAccountViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
     var saved by mutableStateOf(!graph.credentials.youtubeCookie().isNullOrBlank()); private set
-    var status by mutableStateOf(
-        app.getString(if (saved) R.string.youtube_saved_login else R.string.youtube_no_login),
+    var status by mutableStateOf<TextRef>(
+        TextRef.Res(if (saved) R.string.youtube_saved_login else R.string.youtube_no_login),
     ); private set
+    val loggedIn get() = status.resIdOrNull() == R.string.youtube_status_logged_in
     private var job: Job? = null
+
+    init {
+        if (saved) verifyLogin()
+    }
+
     fun savedCookie(): String = graph.credentials.youtubeCookie().orEmpty()
     fun save(raw: String): Boolean {
         val cookie = normalizeYouTubeCookie(raw)
-        if (cookie.isBlank() || !cookie.contains('=')) {
-            status = getApplication<Application>().getString(R.string.youtube_cookie_hint)
-            return false
-        }
+        if (cookie.isBlank() || !cookie.contains('=')) return false
         job?.cancel()
-        graph.credentials.saveYouTubeCookie(cookie); graph.youtube.resetSession(); saved = true
-        status = getApplication<Application>().getString(R.string.youtube_saved_confirming)
-        job = viewModelScope.launch {
-            try { status = getApplication<Application>().resolve(graph.youtube.accountStatus()) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { status = getApplication<Application>().getString(R.string.youtube_saved_offline) }
-        }
+        graph.credentials.saveYouTubeCookie(cookie)
+        graph.youtube.resetSession()
+        saved = true
+        status = TextRef.Res(R.string.youtube_saved_confirming)
+        verifyLogin()
         return true
     }
+
+    private fun verifyLogin() {
+        job = viewModelScope.launch {
+            try {
+                status = graph.youtube.accountStatus()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                status = TextRef.Res(R.string.youtube_saved_offline)
+            }
+        }
+    }
+
     fun clear() {
-        job?.cancel(); graph.credentials.saveYouTubeCookie(""); graph.youtube.resetSession()
-        saved = false; status = getApplication<Application>().getString(R.string.youtube_logged_out)
+        job?.cancel()
+        graph.credentials.saveYouTubeCookie("")
+        graph.youtube.resetSession()
+        saved = false
+        status = TextRef.Res(R.string.youtube_logged_out)
     }
 }
 
 @Composable
 fun YouTubeAccountCard(onOpenList: (String) -> Unit, viewModel: YouTubeAccountViewModel = viewModel()) {
     var editing by rememberSaveable { mutableStateOf(false) }
+    var help by rememberSaveable { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    AccountCard(title = "YouTube", loggedIn = viewModel.saved) {
-        if (viewModel.status.isNotBlank()) {
+    val loggedIn = viewModel.loggedIn
+    val cookieLabel = stringResource(if (viewModel.saved) R.string.youtube_update_cookie else R.string.youtube_save_cookie)
+    AccountCard(
+        title = "YouTube",
+        loggedIn = loggedIn,
+        badgeText = stringResource(when {
+            loggedIn -> R.string.youtube_status_logged_in
+            viewModel.saved -> R.string.mine_bili_badge_saved
+            else -> R.string.mine_bili_not_logged_in
+        }),
+        icon = Icons.Default.PlayCircle,
+        accentColor = LocalSourceColors.current.youtube,
+        helpDescription = stringResource(R.string.a11y_youtube_login_help),
+        onHelp = { help = true },
+    ) {
+        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                viewModel.status,
+                viewModel.status.asString(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
             )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppTonalButton(
+                    stringResource(R.string.youtube_liked_title),
+                    onClick = { onOpenList("LL") },
+                    modifier = Modifier.weight(1f),
+                )
+                AppTonalButton(
+                    stringResource(R.string.youtube_watch_later_title),
+                    onClick = { onOpenList("WL") },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (loggedIn) {
+                AppOutlinedButton(cookieLabel, onClick = { editing = true }, modifier = Modifier.fillMaxWidth())
+            } else {
+                AppPrimaryButton(cookieLabel, onClick = { editing = true }, modifier = Modifier.fillMaxWidth())
+            }
+            if (viewModel.saved) {
+                AppTextButton(
+                    stringResource(R.string.youtube_logout),
+                    onClick = { confirmClear = true },
+                    destructive = true,
+                )
+            }
         }
-        Row {
-            TextButton(onClick = { editing = true }) { Text(stringResource(if (viewModel.saved) R.string.youtube_update_cookie else R.string.youtube_save_cookie)) }
-            TextButton(onClick = { confirmClear = true }, enabled = viewModel.saved) { Text(stringResource(R.string.youtube_logout)) }
-        }
-        Row {
-            TextButton(onClick = { onOpenList("LL") }) { Text(stringResource(R.string.youtube_liked_title)) }
-            TextButton(onClick = { onOpenList("WL") }) { Text(stringResource(R.string.youtube_watch_later_title)) }
-        }
-        Text(stringResource(R.string.youtube_cookie_help), style = MaterialTheme.typography.bodySmall)
+    }
+    if (help) {
+        InfoNoticeDialog(
+            title = stringResource(R.string.youtube_login_help_title),
+            message = stringResource(R.string.youtube_cookie_help),
+            onDismiss = { help = false },
+        )
     }
     if (editing) {
         var draft by remember { mutableStateOf(viewModel.savedCookie()) }
@@ -435,12 +564,13 @@ fun YouTubeAccountCard(onOpenList: (String) -> Unit, viewModel: YouTubeAccountVi
                 )
             },
             confirmButton = {
-                TextButton(
+                AppPrimaryButton(
+                    stringResource(R.string.common_save),
                     onClick = { if (viewModel.save(draft)) editing = false },
                     enabled = draft.isNotBlank() && !invalid,
-                ) { Text(stringResource(R.string.common_save)) }
+                )
             },
-            dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { AppTextButton(stringResource(R.string.common_cancel), onClick = { editing = false }) },
         )
     }
     if (confirmClear) {
@@ -448,7 +578,10 @@ fun YouTubeAccountCard(onOpenList: (String) -> Unit, viewModel: YouTubeAccountVi
             title = stringResource(R.string.youtube_logout_title),
             message = stringResource(R.string.youtube_logout_message),
             confirmLabel = stringResource(R.string.youtube_logout),
-            onConfirm = { confirmClear = false; viewModel.clear() },
+            onConfirm = {
+                confirmClear = false
+                viewModel.clear()
+            },
             onDismiss = { confirmClear = false },
         )
     }

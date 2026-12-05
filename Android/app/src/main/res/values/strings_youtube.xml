@@ -16,7 +16,6 @@
     <string name="youtube_search_hint">关键词、视频编号或播放列表链接</string>
     <string name="youtube_loading">正在读取…</string>
     <string name="youtube_video_count">%1$d 个视频</string>
-    <string name="youtube_action_search">查找</string>
     <string name="youtube_action_refresh">刷新</string>
     <string name="youtube_deselect_all">取消全选</string>
     <string name="youtube_select_all_loaded">全选已加载</string>
@@ -38,6 +37,7 @@
     <string name="youtube_save_cookie">保存 Cookie</string>
     <string name="youtube_logout">退出登录</string>
     <string name="youtube_cookie_help">使用浏览器里 youtube.com 的整段 Cookie。登录信息加密保存在本机，不会自动更新。</string>
+    <string name="youtube_login_help_title">YouTube 登录说明</string>
     <string name="youtube_login_info_title">YouTube 登录信息</string>
     <string name="youtube_cookie_label">整段 Cookie</string>
     <string name="youtube_logout_title">退出 YouTube 登录</string>

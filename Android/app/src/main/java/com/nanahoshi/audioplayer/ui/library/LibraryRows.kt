@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,13 +36,15 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -68,11 +74,13 @@ import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.BadgeItem
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.MediaPreviewCard
+import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SelectableLeading
 import com.nanahoshi.audioplayer.ui.components.SourceBadge
@@ -169,17 +177,27 @@ internal fun LibraryBreadcrumb(
         Modifier.fillMaxWidth().horizontalScroll(scroll, reverseScrolling = revealCurrent).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onRoot) { Text(rootLabel) }
+        AppTextButton(
+            text = rootLabel,
+            onClick = onRoot,
+            modifier = Modifier.widthIn(max = 184.dp),
+        )
         trail.forEachIndexed { index, crumb ->
             Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
             val last = index == trail.lastIndex
-            TextButton(onClick = { if (!last) onCrumb(index) }, enabled = !last) {
+            if (last) {
                 Text(
                     crumb.name,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    fontWeight = if (last) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.widthIn(max = 160.dp),
+                    modifier = Modifier.widthIn(max = 160.dp).padding(horizontal = 12.dp, vertical = 12.dp),
+                )
+            } else {
+                AppTextButton(
+                    text = crumb.name,
+                    onClick = { onCrumb(index) },
+                    modifier = Modifier.widthIn(max = 184.dp),
                 )
             }
         }
@@ -200,34 +218,41 @@ internal fun LazyItemScope.libraryMotionModifier(): Modifier {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaylistPickDialog(
     playlists: List<PlaylistEntity>,
     onPick: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.library_add_playlist)) },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(playlists, key = { it.id }) { playlist ->
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable { onPick(playlist.id) }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(playlist.name)
-                    }
-                }
+        sheetState = sheetState,
+    ) {
+        ModalSheetHeader(
+            title = stringResource(R.string.library_add_playlist),
+            onDismiss = onDismiss,
+        )
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            items(playlists, key = { it.id }) { playlist ->
+                ListItem(
+                    headlineContent = { Text(playlist.name) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { onPick(playlist.id) },
+                )
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
-    )
+        }
+    }
 }
 
 @Composable
@@ -311,21 +336,26 @@ internal fun FolderRow(
         },
         trailingContent = {
             if (!selecting && (onCache != null || onRecognize != null || onDelete != null)) {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_folder_actions))
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (onCache != null) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.library_download_whole_work)) }, onClick = { menu = false; onCache() })
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_folder_actions))
                     }
-                    if (onRecognize != null) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.library_recognize_work)) }, onClick = { menu = false; onRecognize() })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (onCache != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_download_whole_work)) }, onClick = { menu = false; onCache() })
+                        }
+                        if (onRecognize != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_recognize_work)) }, onClick = { menu = false; onRecognize() })
+                        }
+                        if (onDelete != null) DropdownMenuItem(text = { Text(stringResource(R.string.library_remove_from_library)) }, onClick = { menu = false; onDelete() })
                     }
-                    if (onDelete != null) DropdownMenuItem(text = { Text(stringResource(R.string.library_remove_from_library)) }, onClick = { menu = false; onDelete() })
                 }
             }
         },
-        modifier = modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        modifier = modifier
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         colors = ListItemDefaults.colors(containerColor = container),
     )
 }
@@ -496,6 +526,12 @@ internal fun TrackRow(
     onSplitChapters: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
+    val reduce = LocalReduceMotion.current
+    val container by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        animationSpec = if (reduce) snap() else tween(Motion.short),
+        label = "trackSelected",
+    )
     val downloaded by produceState(initialValue = false, key1 = track.id, key2 = track.localUri, key3 = track.source) {
         value = withContext(Dispatchers.IO) {
             when (track.source) {
@@ -531,36 +567,39 @@ internal fun TrackRow(
         },
         trailingContent = {
             if (!selecting) {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_track_actions))
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.library_play_next)) }, onClick = { menu = false; onPlayNext() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.library_add_queue)) }, onClick = { menu = false; onAppend() })
-                    if (onBindSubtitle != null) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.library_track_bind_subtitle)) }, onClick = { menu = false; onBindSubtitle() })
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_track_actions))
                     }
-                    if (onSplitChapters != null) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.library_split_chapters)) }, onClick = { menu = false; onSplitChapters() })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.library_play_next)) }, onClick = { menu = false; onPlayNext() })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.library_add_queue)) }, onClick = { menu = false; onAppend() })
+                        if (onBindSubtitle != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_track_bind_subtitle)) }, onClick = { menu = false; onBindSubtitle() })
+                        }
+                        if (onSplitChapters != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_split_chapters)) }, onClick = { menu = false; onSplitChapters() })
+                        }
+                        if (!downloaded && onDownload != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_download_track)) }, onClick = { menu = false; onDownload() })
+                        }
+                        if (downloaded && onDeleteDownloaded != null) {
+                            val label = stringResource(if (!appCopy) R.string.library_action_unlink else R.string.library_action_delete_downloads)
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = { menu = false; onDeleteDownloaded() },
+                            )
+                        }
+                        if (onDelete != null) DropdownMenuItem(text = { Text(stringResource(R.string.library_remove_from_library)) }, onClick = { menu = false; onDelete() })
                     }
-                    if (!downloaded && onDownload != null) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.library_download_track)) }, onClick = { menu = false; onDownload() })
-                    }
-                    if (downloaded && onDeleteDownloaded != null) {
-                        val label = stringResource(if (!appCopy) R.string.library_action_unlink else R.string.library_action_delete_downloads)
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            onClick = { menu = false; onDeleteDownloaded() },
-                        )
-                    }
-                    if (onDelete != null) DropdownMenuItem(text = { Text(stringResource(R.string.library_remove_from_library)) }, onClick = { menu = false; onDelete() })
                 }
             }
         },
-        modifier = modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        colors = ListItemDefaults.colors(
-            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        ),
+        modifier = modifier
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        colors = ListItemDefaults.colors(containerColor = container),
     )
 }
 
@@ -599,6 +638,11 @@ internal fun FileRow(
     val hasMenuActions = (subtitleFile && onBindSubtitle != null) ||
         (downloaded && onDeleteDownloaded != null) ||
         onDelete != null
+    val container by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        animationSpec = if (reduce) snap() else tween(Motion.short),
+        label = "fileSelected",
+    )
     ListItem(
         headlineContent = { ItemName(file.name, selected) },
         supportingContent = {
@@ -624,35 +668,38 @@ internal fun FileRow(
         },
         trailingContent = {
             if (!selecting && hasMenuActions) {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_file_actions))
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (subtitleFile && onBindSubtitle != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_bind_subtitle_to_audio)) },
-                            onClick = { menu = false; onBindSubtitle() },
-                        )
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_file_actions))
                     }
-                    if (downloaded && onDeleteDownloaded != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_action_delete_downloads)) },
-                            onClick = { menu = false; onDeleteDownloaded() },
-                        )
-                    }
-                    if (onDelete != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_remove_from_library)) },
-                            onClick = { menu = false; onDelete() },
-                        )
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (subtitleFile && onBindSubtitle != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_bind_subtitle_to_audio)) },
+                                onClick = { menu = false; onBindSubtitle() },
+                            )
+                        }
+                        if (downloaded && onDeleteDownloaded != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_action_delete_downloads)) },
+                                onClick = { menu = false; onDeleteDownloaded() },
+                            )
+                        }
+                        if (onDelete != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_remove_from_library)) },
+                                onClick = { menu = false; onDelete() },
+                            )
+                        }
                     }
                 }
             }
         },
-        modifier = modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        colors = ListItemDefaults.colors(
-            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        ),
+        modifier = modifier
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        colors = ListItemDefaults.colors(containerColor = container),
     )
 }
 
@@ -713,7 +760,13 @@ internal fun CachePromptDialog(
             onDismissRequest = { onCancelWaiting(prompt) },
             title = { Text(prompt.title) },
             text = { RoundedProgress(progress = null) },
-            confirmButton = { TextButton(onClick = { onCancelWaiting(prompt) }) { Text(stringResource(R.string.common_cancel)) } },
+            confirmButton = {},
+            dismissButton = {
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { onCancelWaiting(prompt) },
+                )
+            },
         )
         is CachePrompt.Format -> CachePickDialog(
             title = stringResource(R.string.library_format_title),
@@ -728,6 +781,7 @@ internal fun CachePromptDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CachePickDialog(
     title: String,
@@ -736,30 +790,43 @@ private fun CachePickDialog(
     onPick: (Any) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                Text(message)
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(options) { option ->
-                        val (value, label) = option
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable { onPick(value) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Text(label, style = MaterialTheme.typography.titleMedium)
-                        }
-                    }
+        sheetState = sheetState,
+    ) {
+        ModalSheetHeader(
+            title = title,
+            onDismiss = onDismiss,
+        )
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            if (message.isNotBlank()) {
+                item(key = "message") {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
                 }
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
-    )
+            items(options) { option ->
+                val (value, label) = option
+                ListItem(
+                    headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { onPick(value) },
+                )
+            }
+        }
+    }
 }

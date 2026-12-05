@@ -14,11 +14,17 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -27,7 +33,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nanahoshi.audioplayer.dlsite.DLSITE_PLAY_SIGN_URL
 import com.nanahoshi.audioplayer.dlsite.mergeDlsiteCookies
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 
 private const val LOGIN_URL = "https://login.dlsite.com/login?user=self"
@@ -132,18 +138,40 @@ internal fun DlsiteWebLoginDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 AppTopBar(
                     title = stringResource(R.string.dlsite_web_login_title),
+                    onBack = onDismiss,
+                    navigationIcon = Icons.Default.Close,
+                    navigationContentDescription = stringResource(R.string.a11y_close),
                     actions = {
                         IconButton(onClick = { webView.reload() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.dlsite_web_refresh))
+                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.a11y_refresh))
                         }
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.a11y_close))
+                    },
+                )
+                if (pageLoading || loading) {
+                    RoundedProgress(progress = null)
+                }
+                AndroidView(
+                    factory = { webView },
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.dlsite_web_help),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        (error ?: localError)?.let { message ->
+                            Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
-                        TextButton(
-                            enabled = !loading,
+                        AppPrimaryButton(
+                            stringResource(if (loading) R.string.dlsite_web_verifying else R.string.dlsite_web_done),
                             onClick = {
                                 localError = null
                                 val cookiesByUrl = readDlsiteWebCookies()
@@ -153,31 +181,11 @@ internal fun DlsiteWebLoginDialog(
                                     onComplete(cookiesByUrl)
                                 }
                             },
-                        ) { Text(stringResource(if (loading) R.string.dlsite_web_verifying else R.string.dlsite_web_done)) }
-                    },
-                )
-                Text(
-                    stringResource(R.string.dlsite_web_help),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                if (pageLoading || loading) {
-                    RoundedProgress(progress = null)
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !loading,
+                        )
+                    }
                 }
-                val message = error ?: localError
-                if (message != null) {
-                    Text(
-                        message,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-                AndroidView(
-                    factory = { webView },
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
             }
         }
     }
