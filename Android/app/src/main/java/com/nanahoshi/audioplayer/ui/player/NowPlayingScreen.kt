@@ -102,6 +102,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
@@ -114,6 +115,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -474,12 +477,12 @@ fun NowPlayingScreen(
                                     val compact = maxHeight < 480.dp || LocalDensity.current.fontScale >= 1.3f
                                     val cover = minOf(maxWidth * 0.74f, maxHeight * 0.42f, if (compact) 144.dp else 296.dp)
                                         .coerceAtLeast(48.dp)
-                                    Column(
-                                        Modifier.fillMaxWidth()
+                                    FillTailScrollColumn(
+                                        minHeight = viewportHeight,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
                                             .verticalScroll(rememberScrollState())
-                                            .heightIn(min = viewportHeight)
                                             .padding(horizontal = 20.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         Box(Modifier.padding(top = 8.dp)) {
                                             CoverImage(
@@ -534,14 +537,15 @@ fun NowPlayingScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 96.dp)
-                                                .padding(vertical = 10.dp)
+                                                .clip(MaterialTheme.shapes.medium)
                                                 .then(
                                                     if (cues.isNotEmpty()) {
                                                         Modifier.clickable(onClickLabel = stringResource(R.string.player_view_full_subtitle)) { showSubtitles = true }
                                                     } else {
                                                         Modifier
                                                     },
-                                                ),
+                                                )
+                                                .padding(vertical = 10.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             val activeJob = activeWhisperJob
@@ -922,5 +926,54 @@ fun NowPlayingScreen(
             state = task,
             onCancel = viewModel::cancelSplit,
         )
+    }
+}
+
+/**
+ * 垂直可滚动舞台布局：保证总高不低于 [minHeight]，并把剩余高度分给最后一个子项。
+ * 在竖屏下让字幕区填满到底部进度条之间；在横屏或分屏等高度不足时仍按内容自然高度滚动。
+ */
+@Composable
+private fun FillTailScrollColumn(
+    minHeight: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val minHeightPx = with(LocalDensity.current) { minHeight.roundToPx().coerceAtLeast(0) }
+    Layout(
+        content = content,
+        modifier = modifier,
+    ) { measurables, constraints ->
+        if (measurables.isEmpty()) {
+            val h = minHeightPx.coerceIn(constraints.minHeight, constraints.maxHeight)
+            return@Layout layout(constraints.minWidth, h) {}
+        }
+        // 滚动容器会给出 Infinity 最大高度；先把除最后一项外的内容按自然高度测量，再计算余量。
+        val childConstraints = constraints.copy(
+            minWidth = 0,
+            minHeight = 0,
+            maxHeight = Constraints.Infinity,
+        )
+        val head = measurables.dropLast(1).map { it.measure(childConstraints) }
+        val headHeight = head.sumOf { it.height }
+        val remaining = (minHeightPx - headHeight).coerceAtLeast(0)
+        val tail = measurables.last().measure(
+            childConstraints.copy(minHeight = remaining),
+        )
+        val contentWidth = maxOf(
+            head.maxOfOrNull { it.width } ?: 0,
+            tail.width,
+        )
+        val totalWidth = contentWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val totalHeight = maxOf(constraints.minHeight, minHeightPx, headHeight + tail.height)
+            .coerceAtMost(constraints.maxHeight)
+        layout(totalWidth, totalHeight) {
+            var y = 0
+            for (placeable in head) {
+                placeable.placeRelative(x = (totalWidth - placeable.width) / 2, y = y)
+                y += placeable.height
+            }
+            tail.placeRelative(x = (totalWidth - tail.width) / 2, y = y)
+        }
     }
 }
