@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.data
 import androidx.room.withTransaction
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
+import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.text.PersistedErrors
@@ -64,6 +65,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         forceRegenerate: Boolean = false,
         requestedAt: Long = System.currentTimeMillis(),
     ): WhisperStart = center.submitStart(audio = !row.remoteUrl.isJaSplitIdentity()) { submission ->
+        val endpoint = requestEndpoint(model)
         val libraryTrack = downloads.libraryTrack(row)
         val split = row.remoteUrl?.takeIf { it.isJaSplitIdentity() }
             ?: libraryTrack?.remoteUrl?.takeIf { it.isJaSplitIdentity() }
@@ -105,7 +107,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 }
             }
             submission.enqueueTranscription {
-                db.whisper().insert(waiting(row.title, track.id, savedRow.whisperRemoteIdentity(), !translate, model, requestedAt).copy(
+                db.whisper().insert(waiting(row.title, track.id, savedRow.whisperRemoteIdentity(), !translate, model, endpoint, requestedAt).copy(
                     awaitDownloadId = download, awaitFileKey = if (archive) rawFileKey(track.fileHash) else null,
                     forceRegenerate = true.takeIf { forceRegenerate },
                 ))
@@ -320,7 +322,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             return WhisperStart.AlreadyRunning
         }
         if (center.translator.hasActiveGenerated(fingerprint)) return WhisperStart.AlreadyRunning
-        val endpoint = effectiveWhisperBase(model, center.credentials.whisperBaseUrl(model))
+        val endpoint = requestEndpoint(model)
         val prior = db.whisper().forFingerprint(fingerprint)
         val busy = prior.filter {
             (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING) &&
@@ -328,13 +330,22 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 whisperModelsMatch(it.model, model)
         }
         val latestDone = prior.lastOrNull { it.status == DownloadStatus.DONE }
-        if (!forceRegenerate && latestDone != null && center.jobRunner.canReuseCues(fingerprint, model, endpoint, latestDone)) {
-            if (com.nanahoshi.audioplayer.data.db.TranslateMark.isActive(latestDone.translateStatus)) return WhisperStart.AlreadyRunning
-            if (!skipTranslate && center.translator.readyToTranslate(fingerprint) && busy.isNotEmpty()) {
-                return WhisperStart.AlreadyRunning
+        if (!forceRegenerate && latestDone != null) {
+            val requireBilingual = model == WHISPER_MODEL_GEMINI && !skipTranslate && center.credentials.whisperGeminiBilingual()
+            val reuseResult = subtitles.generatedWriteLock.withLock {
+                val refreshed = db.whisper().forFingerprint(fingerprint).lastOrNull { it.status == DownloadStatus.DONE }
+                    ?: return@withLock null
+                val reusedTranslation = center.jobRunner.reusableTranslationState(
+                    fingerprint, model, endpoint, refreshed, requireBilingual,
+                ) ?: return@withLock null
+                if (TranslateMark.isActive(refreshed.translateStatus)) return@withLock WhisperStart.AlreadyRunning
+                if (!skipTranslate && center.translator.readyToTranslate(fingerprint) && busy.isNotEmpty()) {
+                    return@withLock WhisperStart.AlreadyRunning
+                }
+                rememberDone(title, fingerprint, file, trackId, remoteUrl, refreshed, endpoint, model, reusedTranslation)
+                WhisperStart.AlreadyDone
             }
-            rememberDone(title, fingerprint, file, trackId, remoteUrl, listOf(latestDone), endpoint, model)
-            return WhisperStart.AlreadyDone
+            if (reuseResult != null) return reuseResult
         }
         if (busy.isNotEmpty()) {
             if (forceRegenerate) return WhisperStart.AlreadyRunning
@@ -371,13 +382,13 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         file: File,
         trackId: Long?,
         remoteUrl: String?,
-        prior: List<WhisperJobEntity>,
+        latestDone: WhisperJobEntity,
         endpoint: String?,
         model: String,
+        alreadyTranslated: Boolean,
     ) {
-        val done = prior.filter { it.status == DownloadStatus.DONE }
-        val covered = done.any { covers(it, trackId, remoteUrl, file.absolutePath) }
-        if (covered) return
+        if (covers(latestDone, trackId, remoteUrl, file.absolutePath)) return
+        val now = System.currentTimeMillis()
         db.whisper().insert(
             WhisperJobEntity(
                 title = title,
@@ -391,7 +402,9 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 awaitRemoteUrl = remoteUrl,
                 endpoint = endpoint,
                 model = model,
-                createdAt = System.currentTimeMillis(),
+                translateStatus = TranslateMark.DONE.takeIf { alreadyTranslated },
+                translatedAt = now.takeIf { alreadyTranslated },
+                createdAt = now,
             ),
         )
     }
@@ -425,12 +438,21 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         return job.localPath == path
     }
 
+    private fun requestEndpoint(model: String): String? =
+        if (model == WHISPER_MODEL_GEMINI) {
+            geminiWhisperEndpoint(center.credentials.whisperModelNameInput(WHISPER_MODEL_GEMINI))
+                ?: throw UserFacingException(TextRef.Res(R.string.whisper_error_invalid_model))
+        } else {
+            effectiveWhisperBase(model, center.credentials.whisperBaseUrl(model))
+        }
+
     private fun waiting(
         title: String,
         trackId: Long?,
         url: String?,
         skipTranslate: Boolean,
         model: String,
+        endpoint: String?,
         createdAt: Long = System.currentTimeMillis(),
     ): WhisperJobEntity =
         WhisperJobEntity(
@@ -443,7 +465,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             progress = 0f,
             error = null,
             awaitRemoteUrl = url,
-            endpoint = effectiveWhisperBase(model, center.credentials.whisperBaseUrl(model)),
+            endpoint = endpoint,
             skipTranslate = skipTranslate,
             model = model,
             createdAt = createdAt,

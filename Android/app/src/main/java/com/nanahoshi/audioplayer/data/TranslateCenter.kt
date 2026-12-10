@@ -528,23 +528,43 @@ class TranslateCenter internal constructor(
         if (indexed.isEmpty()) return TranslatedCues(cues)
         val batches = indexed.chunked(BATCH)
         val context = loadWorkContext()
+        val simplifyFillers = credentials.translateSimplifyFillers()
         ticket.progress?.phase(ProgressPhase.POLISHING)
         ticket.progress?.units(0, indexed.size.toLong())
         var processed = 0L
+        val polishedTail = ArrayDeque<Pair<String, String>>()
         batches.forEachIndexed { batchIndex, batch ->
             ticket.progress?.batch(batchIndex + 1, batches.size)
-            val reply = client.polish(batch.map { it.second }, ticket, config, context)
+            val reply = client.polish(
+                batch.map { it.second }, ticket, config, context, polishedTail.toList(), simplifyFillers,
+            )
             val lines = reply.lines
             if (lines == null || lines.size != batch.size) return TranslatedCues(detail = failureDetail(reply.error, reply.raw, reply.diagnostic))
             batch.forEachIndexed { offset, (index, _) ->
                 val cue = cues[index]
                 val line = lines[offset]
                 updated[index] = cue.copy(translation = line)
+                polishedTail.addLast(cue.text to line)
+                if (polishedTail.size > TRANSLATE_CONTEXT_TAIL) polishedTail.removeFirst()
             }
             processed += batch.size
             ticket.progress?.units(processed, indexed.size.toLong())
         }
         return TranslatedCues(updated)
+    }
+
+    private fun tailTranslationContext(cues: List<SubtitleCue>): List<Pair<String, String>> {
+        val collected = ArrayList<Pair<String, String>>(TRANSLATE_CONTEXT_TAIL)
+        for (index in cues.lastIndex downTo 0) {
+            val cue = cues[index]
+            val src = cue.text.trim()
+            val dst = cue.translation?.trim()
+            if (src.isNotEmpty() && !dst.isNullOrEmpty()) {
+                collected += src to dst
+                if (collected.size >= TRANSLATE_CONTEXT_TAIL) break
+            }
+        }
+        return collected.asReversed()
     }
 
     private suspend fun translateAll(
@@ -567,6 +587,7 @@ class TranslateCenter internal constructor(
         val context = if (options.proofread) loadWorkContext() else null
         val structured = options.usesStructuredProtocol
         val autoCorrect = options.merge && credentials.translateAutoCorrect()
+        val simplifyFillers = credentials.translateSimplifyFillers()
         val batches = cues.chunked(if (structured) JAPANESE_BATCH else BATCH)
         ticket.progress?.phase(ProgressPhase.TRANSLATING)
         ticket.progress?.units(0, cues.size.toLong())
@@ -574,20 +595,25 @@ class TranslateCenter internal constructor(
         for ((batchIndex, batch) in batches.withIndex()) {
             ticket.progress?.phase(ProgressPhase.TRANSLATING)
             ticket.progress?.batch(batchIndex + 1, batches.size)
+            val previousContext = tailTranslationContext(updated)
             if (structured) {
                 // 每批最多 2 次请求：首次 + 一次后续（结构损坏盲目重试，或软违规定向调优）。
                 // 同 ticket 连续请求安全（前一个 call 已 end）；取消以异常传播，不会误入后续请求。
-                val first = client.translateJapanese(batch, limits, ticket, options, config, context)
+                val first = client.translateJapanese(
+                    batch, limits, ticket, options, config, context, previousContext, simplifyFillers,
+                )
                 val delivered = if (first.cues == null) {
                     ticket.progress?.retry()
-                    val retry = client.translateJapanese(batch, limits, ticket, options, config, context)
+                    val retry = client.translateJapanese(
+                        batch, limits, ticket, options, config, context, previousContext, simplifyFillers,
+                    )
                     retry.cues ?: return TranslatedCues(detail = failureDetail(retry.error, retry.raw, retry.diagnostic))
                 } else if (first.violations.isNotEmpty() && autoCorrect) {
                     // 调优只能改善交付：结构损坏时回退首次结果，软限制违规直接交付。
                     ticket.progress?.retry()
                     ticket.progress?.phase(ProgressPhase.CORRECTING)
                     val corrected = client.correctJapanese(
-                        batch, limits, first.raw.orEmpty(), first.violations, ticket, options, config, context,
+                        batch, limits, first.raw.orEmpty(), first.violations, ticket, options, config, context, previousContext, simplifyFillers,
                     )
                     corrected.cues ?: first.cues
                 } else {
@@ -595,7 +621,7 @@ class TranslateCenter internal constructor(
                 }
                 updated += delivered
             } else {
-                val reply = client.translate(batch.map { it.text }, ticket, config)
+                val reply = client.translate(batch.map { it.text }, ticket, config, previousContext, simplifyFillers)
                 val lines = reply.lines ?: return TranslatedCues(detail = failureDetail(reply.error, reply.raw, reply.diagnostic))
                 updated += batch.zip(lines) { cue, line -> cue.copy(translation = line) }
             }

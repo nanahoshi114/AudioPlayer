@@ -121,4 +121,7 @@
     <string name="progress_detail_remote_transcribing">正在转写音频</string>
     <string name="progress_detail_remote_downloading">正在取回字幕</string>
     <string name="progress_detail_remote_processing">正在处理</string>
+    <string name="progress_detail_gemini_prepare">正在解码并切分音频</string>
+    <string name="progress_detail_gemini_chunk">正在听写第 %1$d / %2$d 段</string>
+    <string name="progress_detail_gemini_processing_file">Google AI Studio 正在处理上传的音频</string>
 </resources>

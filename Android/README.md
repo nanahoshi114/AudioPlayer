@@ -29,7 +29,7 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 # 2. 构建 Debug APK（输出至 app/build/outputs/apk/debug/）
 ./gradlew :app:assembleDebug --no-configuration-cache
 
-# 3. 运行 JVM 单元测试（118 个测试类）
+# 3. 运行 JVM 单元测试（121 个测试类）
 ./gradlew :app:testDebugUnitTest --no-configuration-cache
 ```
 
@@ -66,7 +66,7 @@ cd Android
 | Japanese ASMR | 按 RJ 核对收录、篇目音轨/HLS/章节、应用内验证、整作下载（Buzzheavier/MEGA）、单文件离线章节跳转（含旧版篇目整作下载）与无损章节切分（WAV/M4A/MP3） | 无需登录（按需应用内网页验证） | [docs/japaneseasmr-api.md](docs/japaneseasmr-api.md) |
 | B 站 | 视频/UP 主搜索、分 P 分开/统一导入、收藏夹、合集/系列在线列表、自带字幕缓存 | 扫码（自动续期）/ Cookie（字幕需登录） | [docs/bilibili-api.md](docs/bilibili-api.md) |
 | YouTube | 搜索与播放列表、独立 `audio/mp4` 音轨（WebView 签名）、分段断点下载 | 粘贴 Cookie（私人列表 LL/WL，无 PO Token） | [docs/youtube-api.md](docs/youtube-api.md) |
-| 听写与翻译 | 4 种 ASR 模型（云端/自部署/本机离线）+ 2 个翻译平台、后台队列、校对/合并/润色 | 本机模型免密钥；在线模型/翻译填 API Key | [docs/whisper-api.md](docs/whisper-api.md) |
+| 听写与翻译 | 5 种 ASR 模型（云端/多模态/自部署/本机离线）+ 3 个翻译平台、后台队列、校对/合并/润色 | 本机模型免密钥；在线模型/翻译填 API Key | [docs/whisper-api.md](docs/whisper-api.md) |
 | 关于与检查更新 | 手动查询 `android-*` GitHub Releases 并交由外部浏览器下载 APK | 匿名请求 | [docs/update-api.md](docs/update-api.md) |
 
 ## 核心目录与架构
@@ -87,11 +87,15 @@ cd Android
 | 类别 | 名称 | 地址 / 模型 | 必填项与约束 |
 | --- | --- | --- | --- |
 | 听写（云端） | `qwen-audio-3.1-asr` | 固定 `https://dashscope.aliyuncs.com`（`qwen-audio-3.1-asr-flash-filetrans`） | 仅填 API Key；文件上限 1 GB，轮询上限 30 分钟 |
+| 听写（云端多模态） | `Google AI Studio` | 固定 `https://generativelanguage.googleapis.com`（默认 `gemini-3.8-flash`） | 必填 API Key、可选模型名（支持快速填入翻译 Key）；端侧 VAD 分片与 SSE 流式听写，默认自动附带作品背景，支持同请求直出日中双语、思考强度、放宽安全过滤与简化语气词（默认开启） |
 | 听写（自部署） | `Qwen3-ASR` | 用户填写基址，请求时补 `/v1` | 必填地址与 API Key。Android 17 访问局域网、本机或 `.local` 需授予 `ACCESS_LOCAL_NETWORK`。后台任务缺少授权时立即提示，可从下载页授权后重试。默认一次性上传并异步轮询（30 分钟），保存远端任务后可跨进程恢复。提交返回 `404` / `405` / `501` 时使用同步接口 |
 | 听写（本机） | `SenseVoiceSmall` | 本机离线 INT8（`int8-2024-07-17`） | 免密钥；GitHub 约 155 MiB / HF 约 229 MiB（`arm64-v8a`） |
 | 听写（本机） | `Parakeet 0.6B 日语（CTC）` | 本机离线 INT8（`35000-int8`） | 免密钥；GitHub 约 467 MiB / HF 约 625 MiB（`arm64-v8a`） |
 | 翻译 | 千问 AI 平台 | 固定 `https://maas.qianwenaiapi.com/compatible-mode/v1`（默认 `qwen3.8-flash`） | 必填 API Key；模型名与深度思考（低/中/高）按需配置 |
 | 翻译 | DeepSeek | 固定 `https://api.deepseek.com`（默认 `deepseek-flash`） | 必填 API Key；模型名与深度思考（高/最高）按需配置 |
+| 翻译 | Google AI Studio | 固定 `https://generativelanguage.googleapis.com`（原生 `generateContent`，默认 `gemini-3.8-flash`） | 必填 API Key；模型名、深度思考（低/中/高，Gemini 3/4 关闭时按低档运行）与「放宽安全过滤」按需配置 |
+
+`Google AI Studio` 多模态听写在「设置 → 听写和翻译」独立保存口令、模型名与行为开关，支持端侧流式 Silero VAD 分片、SSE 流式听写与同请求直出日中双语（无需额外调用翻译平台）。详见 [Gemini 听写流程](docs/whisper-api.md#google-ai-studio-听写与直出双语)。
 
 日文校对和字幕润色自动附带可用的作品背景。软限制及任务重试机制详见 [docs/whisper-api.md](docs/whisper-api.md)。
 

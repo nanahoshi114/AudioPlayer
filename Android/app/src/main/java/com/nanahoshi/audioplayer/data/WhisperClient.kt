@@ -452,11 +452,26 @@ internal fun sniffAudioExtension(header: ByteArray): String? {
         if (second and 0xE0 == 0xE0 && second and 0x06 == 0x02) return "mp3"
         if (second and 0xF6 == 0xF0) return "aac"
     }
+    if (header.size >= 4 && header[0] == 0x1A.toByte() && header[1] == 0x45.toByte() &&
+        header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte()
+    ) return "webm"
     if (startsWith(header, "fLaC")) return "flac"
     if (startsWith(header, "OggS")) return "ogg"
     if (startsWith(header, "RIFF") && header.size >= 12 && header.copyOfRange(8, 12).decodeToString() == "WAVE") return "wav"
     if (header.size >= 8 && header.copyOfRange(4, 8).decodeToString() == "ftyp") return "m4a"
     return null
+}
+
+internal fun audioMimeTypeForExtension(ext: String?): String? = when (ext?.lowercase()) {
+    "mp3" -> "audio/mp3"
+    "m4a" -> "audio/m4a"
+    "aac" -> "audio/aac"
+    "wav" -> "audio/wav"
+    "ogg" -> "audio/ogg"
+    "opus" -> "audio/opus"
+    "flac" -> "audio/flac"
+    "webm" -> "audio/webm"
+    else -> null
 }
 
 private fun startsWith(header: ByteArray, text: String): Boolean {

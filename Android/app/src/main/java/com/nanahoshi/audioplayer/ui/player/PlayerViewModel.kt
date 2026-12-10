@@ -24,6 +24,8 @@ import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.data.effectiveWhisperBase
 import com.nanahoshi.audioplayer.data.isJaSplitIdentity
 import com.nanahoshi.audioplayer.data.isLocalNetworkAddress
+import com.nanahoshi.audioplayer.data.WHISPER_MODEL_GEMINI
+import com.nanahoshi.audioplayer.data.geminiWhisperEndpoint
 import com.nanahoshi.audioplayer.data.isOnDeviceWhisperModel
 import com.nanahoshi.audioplayer.data.matchesActiveWhisper
 import com.nanahoshi.audioplayer.data.matchesFailedWhisper
@@ -264,6 +266,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 whisperPrompt = WhisperPrompt.NeedSettings
                 return@launch
             }
+            if (model == WHISPER_MODEL_GEMINI &&
+                geminiWhisperEndpoint(graph.credentials.whisperModelNameInput(model)) == null
+            ) {
+                graph.show(R.string.whisper_error_invalid_model)
+                return@launch
+            }
             val local = graph.whisper.startIfLocal(row, translate, model, forceRegenerate, requestedAt)
             if (local != WhisperStart.Unavailable) {
                 report(local, row, translate, requestedAt)
@@ -378,9 +386,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun report(result: WhisperStart, row: QueuedTrack, translate: Boolean, requestedAt: Long) {
         when (result) {
-            WhisperStart.Started -> graph.show(
-                if (translate) R.string.player_started_subtitle_translate else R.string.player_started_subtitle,
-            )
+            WhisperStart.Started -> {
+                if (translate) showChinese(row.queueItemId, true)
+                graph.show(
+                    if (translate) R.string.player_started_subtitle_translate else R.string.player_started_subtitle,
+                )
+            }
             WhisperStart.AlreadyRunning -> graph.show(R.string.player_subtitle_already_running)
             WhisperStart.AlreadyDone -> {
                 // 已有结果复用时也把此前关闭/改选的字幕关联切回生成字幕。

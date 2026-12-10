@@ -76,6 +76,8 @@ class Vad(
 
     fun flush() = flush(ptr)
 
+    fun reset() = reset(ptr)
+
     private external fun delete(ptr: Long)
 
     private external fun newFromAsset(

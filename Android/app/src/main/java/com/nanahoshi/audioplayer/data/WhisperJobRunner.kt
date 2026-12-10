@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
+import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.playback.SubtitleCue
 import com.nanahoshi.audioplayer.playback.SubtitleOrigin
@@ -33,7 +34,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         val part = if (work.translate) ProgressPart.TRANSLATION else ProgressPart.TRANSCRIPTION
         val (job, attempt) = center.subtitles.generatedWriteLock.withLock {
             val current = db.whisper().get(id) ?: return
-            val eligible = if (work.translate) current.translateStatus == com.nanahoshi.audioplayer.data.db.TranslateMark.QUEUED else {
+            val eligible = if (work.translate) current.translateStatus == TranslateMark.QUEUED else {
                 canRunWhisperJob(current)
             }
             if (!eligible || registry.containsKey(id)) return
@@ -107,9 +108,10 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
 
     private suspend fun runJob(job: WhisperJobEntity, ticket: InflightCalls.Ticket) {
         if (!stillActive(job.id)) return
-        if (finishFromExisting(job)) {
+        val reusedTranslation = finishFromExisting(job)
+        if (reusedTranslation != null) {
             ticket.progress?.reused()
-            finishWritten(job)
+            finishWritten(job, reusedTranslation)
             return
         }
         val modelId = center.jobCredentialModel(job)
@@ -123,6 +125,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         val base = effectiveWhisperBase(modelId, job.endpoint ?: center.credentials.whisperBaseUrl(modelId))
         when (modelId) {
             WHISPER_MODEL_QWEN -> runQwen(job, file, base, ticket)
+            WHISPER_MODEL_GEMINI -> runGemini(job, requireNotNull(file), ticket)
             WHISPER_MODEL_QWEN3 -> {
                 if (base.isNullOrBlank()) {
                     db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_error_missing_base))
@@ -135,6 +138,35 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
             else -> db.whisper().fail(job.id, center.appContext.getString(R.string.whisper_model_removed))
         }
     }
+
+    private suspend fun runGemini(job: WhisperJobEntity, file: File, ticket: InflightCalls.Ticket) {
+        try {
+            val config = center.credentials.geminiWhisperConfig()
+            val model = resolveGeminiJobModel(job, config.model)
+                ?: throw WhisperException(TextRef.Res(R.string.whisper_error_invalid_model))
+            val endpoint = requireNotNull(geminiWhisperEndpoint(model))
+            val token = config.token ?: throw WhisperException(TextRef.Res(R.string.whisper_error_missing_key))
+            if (!token.isValidHttpHeaderValue()) {
+                throw WhisperException(TextRef.Res(R.string.whisper_error_auth_failed))
+            }
+            if (db.whisper().startQueued(job.id) == 0) return
+            ticket.progress?.metadata(model, whisperModelLabel(center.appContext, WHISPER_MODEL_GEMINI))
+            val workContext = center.workContextResolver?.resolveForWhisperJob(job)
+            val bilingual = job.skipTranslate != true && config.bilingual
+            val result = center.geminiTranscriber.transcribe(file, model, config, bilingual, workContext, ticket) {
+                db.whisper().setProgress(job.id, it)
+            }
+            publishCues(job, result.cues, endpoint, revisedCues = result.bilingualCues)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!stillActive(job.id)) return
+            db.whisper().fail(job.id, center.appContext.resolveUserError(error, R.string.whisper_error_failed))
+        }
+    }
+
+    private fun resolveGeminiJobModel(job: WhisperJobEntity, configured: String): String? =
+        if (job.endpoint == null) normalizeGeminiModel(configured) else geminiModelFromEndpoint(job.endpoint)
 
     private suspend fun runQwen3(job: WhisperJobEntity, file: File?, base: String, ticket: InflightCalls.Ticket) {
         try {
@@ -231,33 +263,46 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         }
     }
 
-    private suspend fun finishFromExisting(job: WhisperJobEntity): Boolean {
-        if (job.forceRegenerate == true) return false
-        val requested = knownWhisperModel(job.model) ?: return false
+    private suspend fun finishFromExisting(job: WhisperJobEntity): Boolean? {
+        if (job.forceRegenerate == true) return null
+        val requested = knownWhisperModel(job.model) ?: return null
         val latestDone = db.whisper().forFingerprint(job.fingerprint).lastOrNull {
             it.id != job.id && it.status == DownloadStatus.DONE
-        } ?: return false
-        val endpoint = effectiveWhisperBase(requested, job.endpoint ?: center.credentials.whisperBaseUrl(requested))
-        return canReuseCues(job.fingerprint, requested, endpoint, latestDone)
+        } ?: return null
+        val gemini = requested == WHISPER_MODEL_GEMINI
+        val endpoint = if (gemini) {
+            val model = resolveGeminiJobModel(job, center.credentials.whisperModelName(requested)) ?: return null
+            geminiWhisperEndpoint(model)
+        } else {
+            effectiveWhisperBase(requested, job.endpoint ?: center.credentials.whisperBaseUrl(requested))
+        }
+        val requireBilingual = gemini && job.skipTranslate != true && center.credentials.whisperGeminiBilingual()
+        return reusableTranslationState(job.fingerprint, requested, endpoint, latestDone, requireBilingual)
     }
 
-    internal fun canReuseCues(
+    /** Null means regeneration is needed. A Boolean describes the reusable subtitle’s translation state. */
+    internal fun reusableTranslationState(
         fingerprint: String,
         model: String,
         endpoint: String?,
         latestDone: WhisperJobEntity,
-    ): Boolean = runCatching {
-        val document = parseGeneratedSubtitles(cueFile(fingerprint).readText()) ?: return false
-        generatedSubtitlesMatch(document, model, endpoint, latestDone)
-    }.getOrDefault(false)
+        requireBilingual: Boolean,
+    ): Boolean? = runCatching {
+        val document = parseGeneratedSubtitles(cueFile(fingerprint).readText()) ?: return null
+        if (!generatedSubtitlesMatch(document, model, endpoint, latestDone)) return null
+        val alreadyTranslated = model == WHISPER_MODEL_GEMINI &&
+            (document.revisedCues != null || (document.cues.isEmpty() && latestDone.translateStatus == TranslateMark.DONE))
+        if (requireBilingual && !alreadyTranslated && document.cues.isNotEmpty()) return null
+        alreadyTranslated
+    }.getOrNull()
 
-    private suspend fun finishWritten(job: WhisperJobEntity) {
-        center.subtitles.generatedWriteLock.withLock { finishTranscription(job) }
+    private suspend fun finishWritten(job: WhisperJobEntity, alreadyTranslated: Boolean) {
+        center.subtitles.generatedWriteLock.withLock { finishTranscription(job, alreadyTranslated) }
         center.kick.trySend(Unit)
     }
 
     /** 在字幕写入锁内登记识别完成，随后在锁外执行网络翻译。 */
-    private suspend fun finishTranscription(job: WhisperJobEntity): Boolean {
+    private suspend fun finishTranscription(job: WhisperJobEntity, alreadyTranslated: Boolean = false): Boolean {
         if (!stillActive(job.id)) return false
         // 用户在这次生成之前关闭或改选过字幕时，新结果应重新可见；请求之后的手动选择优先。
         // 关联写入失败不应连累已经保存的字幕，任务照常完成。
@@ -269,7 +314,10 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         } catch (_: Exception) {
             false
         }
-        val queued = if (job.skipTranslate == true || !center.translator.readyToTranslate(job.fingerprint)) {
+        val queued = if (alreadyTranslated) {
+            db.whisper().markTranslatedIfActive(job.id, System.currentTimeMillis())
+            false
+        } else if (job.skipTranslate == true || !center.translator.readyToTranslate(job.fingerprint)) {
             db.whisper().finishIfActive(job.id)
             false
         } else {
@@ -288,17 +336,23 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
         }
     }
 
-    private suspend fun publishCues(job: WhisperJobEntity, cues: List<WhisperCue>, endpoint: String?) {
+    private suspend fun publishCues(
+        job: WhisperJobEntity,
+        cues: List<WhisperCue>,
+        endpoint: String?,
+        revisedCues: List<SubtitleCue>? = null,
+    ) {
         val model = requireNotNull(center.jobCredentialModel(job))
         val origin = SubtitleOrigin(model, canonicalWhisperEndpoint(endpoint, model))
-        val payload = encodeGeneratedCues(cues.map { SubtitleCue(it.startMs, it.endMs, it.text) }, origin)
+        val original = cues.map { SubtitleCue(it.startMs, it.endMs, it.text) }
+        val payload = encodeGeneratedCues(original, origin, revisedCues = revisedCues)
         center.subtitles.generatedWriteLock.withLock {
             if (!stillActive(job.id)) return
             center.reporters[job.id]?.subtitles(cues.size)
             center.reporters[job.id]?.phase(ProgressPhase.SAVING_SUBTITLES)
             withContext(NonCancellable) {
                 cueFile(job.fingerprint).writeTextAtomically(payload)
-                finishTranscription(job)
+                finishTranscription(job, alreadyTranslated = revisedCues != null)
                 center.subtitles.invalidate()
             }
         }

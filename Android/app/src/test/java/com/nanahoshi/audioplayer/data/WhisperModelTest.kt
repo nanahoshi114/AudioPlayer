@@ -89,6 +89,44 @@ class WhisperModelTest {
     }
 
     @Test
+    fun geminiEndpointsAreCanonicalAndIdentifyDifferentModels() {
+        val default = "$GEMINI_API_BASE/models/$GEMINI_DEFAULT_MODEL"
+        val legacy = "$GEMINI_API_BASE/models/gemini-2.5-pro"
+        assertEquals(default, geminiWhisperEndpoint(null))
+        assertEquals(default, geminiWhisperEndpoint("  "))
+        assertEquals(default, geminiWhisperEndpoint("  models/gemini-2.5-pro "))
+        assertEquals(default, canonicalWhisperEndpoint(legacy, WHISPER_MODEL_GEMINI))
+        assertEquals(default, effectiveWhisperBase(WHISPER_MODEL_GEMINI, legacy))
+        assertEquals(default, effectiveWhisperBase(WHISPER_MODEL_GEMINI, "https://example.test"))
+        assertTrue(sameWhisperEndpoint(legacy, default, WHISPER_MODEL_GEMINI))
+        assertFalse(sameWhisperEndpoint(default, geminiWhisperEndpoint("gemini-custom"), WHISPER_MODEL_GEMINI))
+        assertNull(geminiWhisperEndpoint("models/../other"))
+        for (endpoint in listOf("$legacy/", "$legacy?key=x", "$legacy#f", "$legacy/other",
+            "https://example.test/models/gemini-2.5-pro", "$GEMINI_API_BASE/models/",
+        )) assertNull(endpoint, geminiModelFromEndpoint(endpoint))
+        assertEquals(WHISPER_MODEL_GEMINI, knownWhisperModel(WHISPER_MODEL_GEMINI))
+        assertEquals(GEMINI_API_BASE, officialWhisperBase(WHISPER_MODEL_GEMINI))
+        assertEquals(R.string.settings_model_google_ai_studio, whisperModelLabelRes(WHISPER_MODEL_GEMINI))
+        assertTrue(isCloudWhisperModel(WHISPER_MODEL_GEMINI))
+        assertFalse(isOnDeviceWhisperModel(WHISPER_MODEL_GEMINI))
+        assertEquals(MergeLimits(2, 18_000L), MergeLimits.forModel(WHISPER_MODEL_GEMINI))
+    }
+
+    @Test
+    fun geminiRunsOnlyFromQueuedWithLocalAudio() {
+        val job = WhisperJobEntity(
+            title = "t", fingerprint = "f", trackId = null, localPath = "/audio", remoteJobId = null,
+            status = DownloadStatus.QUEUED, progress = 0f, error = null, awaitRemoteUrl = null,
+            model = WHISPER_MODEL_GEMINI,
+        )
+        assertTrue(canRunWhisperJob(job))
+        assertFalse(canRunWhisperJob(job.copy(status = DownloadStatus.RUNNING)))
+        assertFalse(canRunWhisperJob(job.copy(status = DownloadStatus.RUNNING, remoteJobId = "unexpected")))
+        assertFalse(canRunWhisperJob(job.copy(localPath = null)))
+        assertFalse(canRunWhisperJob(job.copy(fingerprint = "")))
+    }
+
+    @Test
     fun oldDoneRowsOnlyMatchWhenTheStoredModelIsKnown() {
         assertTrue(whisperModelsMatch(WHISPER_MODEL_QWEN3, WHISPER_MODEL_QWEN3))
         assertTrue(whisperModelsMatch(SENSE_VOICE_MODEL, SENSE_VOICE_MODEL))

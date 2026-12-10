@@ -32,6 +32,17 @@ enum class TranslatePlatform(
         ),
         "high",
     ),
+    GOOGLE_AI_STUDIO(
+        R.string.settings_platform_google_ai_studio,
+        GEMINI_API_BASE,
+        GEMINI_DEFAULT_MODEL,
+        listOf(
+            TranslateEffort("low", R.string.settings_effort_low),
+            TranslateEffort("medium", R.string.settings_effort_medium),
+            TranslateEffort("high", R.string.settings_effort_high),
+        ),
+        "medium",
+    ),
     ;
 
     fun effortOrDefault(raw: String?): String =
@@ -52,6 +63,7 @@ internal fun platformForLegacyBase(base: String?): TranslatePlatform? {
     return when {
         "deepseek" in host -> TranslatePlatform.DEEPSEEK
         "qianwenaiapi" in host || "dashscope" in host -> TranslatePlatform.QWEN
+        host == "generativelanguage.googleapis.com" -> TranslatePlatform.GOOGLE_AI_STUDIO
         else -> null
     }
 }
@@ -76,5 +88,6 @@ internal fun thinkingFields(
         } else {
             mapOf("thinking" to mapOf("type" to "disabled"))
         }
+        TranslatePlatform.GOOGLE_AI_STUDIO -> emptyMap()
     }
 }

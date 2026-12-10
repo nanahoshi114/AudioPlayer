@@ -183,6 +183,7 @@ class CredentialStore(context: Context) {
         synchronized(whisperLock) {
             migrateWhisper()
             val id = knownWhisperModel(model) ?: resolvedWhisperModel()
+            if (id == WHISPER_MODEL_GEMINI) return null
             return normalizeWhisperBase(plainPrefs.getString(CredentialKeys.whisperBaseKey(id), null))
         }
     }
@@ -198,7 +199,9 @@ class CredentialStore(context: Context) {
     fun whisperCredentials(model: String? = null): Pair<String?, String?> = synchronized(whisperLock) {
         migrateWhisper()
         val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-        val configured = canonicalWhisperEndpoint(effectiveWhisperBase(id, whisperBaseUrl(id)), id)
+        val endpoint = if (id == WHISPER_MODEL_GEMINI) geminiWhisperEndpoint(whisperModelNameInput(id))
+        else effectiveWhisperBase(id, whisperBaseUrl(id))
+        val configured = canonicalWhisperEndpoint(endpoint, id)
         val token = secretPrefs.getString(CredentialKeys.whisperTokenKey(id), null)?.trim()?.takeIf { it.isNotEmpty() }
         configured to token
     }
@@ -207,7 +210,8 @@ class CredentialStore(context: Context) {
         synchronized(whisperLock) {
             migrateWhisper()
             val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-            return whisperToken(id) != null && effectiveWhisperBase(id, whisperBaseUrl(id)) != null
+            return whisperToken(id) != null &&
+                (id == WHISPER_MODEL_GEMINI || effectiveWhisperBase(id, whisperBaseUrl(id)) != null)
         }
     }
 
@@ -225,15 +229,67 @@ class CredentialStore(context: Context) {
         }
     }
 
-    fun saveWhisper(baseUrl: String, token: String, model: String) {
+    fun whisperModelNameInput(model: String? = null): String = synchronized(whisperLock) {
+        migrateWhisper()
+        val id = knownWhisperModel(model) ?: resolvedWhisperModel()
+        plainPrefs.getString(CredentialKeys.whisperModelNameKey(id), null)?.trim().orEmpty()
+    }
+
+    fun whisperModelName(model: String? = null): String = synchronized(whisperLock) {
+        migrateWhisper()
+        val id = knownWhisperModel(model) ?: resolvedWhisperModel()
+        val input = whisperModelNameInput(id)
+        if (id == WHISPER_MODEL_GEMINI) input.ifBlank { GEMINI_DEFAULT_MODEL } else input
+    }
+
+    fun whisperGeminiBilingual(): Boolean = whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_BILINGUAL, true)
+
+    fun whisperGeminiThinking(): Boolean = whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_THINKING, false)
+
+    fun whisperGeminiEffort(): String = synchronized(whisperLock) {
+        migrateWhisper()
+        TranslatePlatform.GOOGLE_AI_STUDIO.effortOrDefault(
+            plainPrefs.getString(CredentialKeys.KEY_WHISPER_GEMINI_EFFORT, null),
+        )
+    }
+
+    fun whisperGeminiRelaxSafety(): Boolean = whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_RELAX_SAFETY, false)
+
+    fun whisperGeminiSimplifyFillers(): Boolean =
+        whisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS, true)
+
+    fun geminiWhisperConfig(): GeminiWhisperConfig = synchronized(whisperLock) {
+        migrateWhisper()
+        GeminiWhisperConfig(
+            token = whisperToken(WHISPER_MODEL_GEMINI),
+            model = whisperModelName(WHISPER_MODEL_GEMINI),
+            bilingual = whisperGeminiBilingual(),
+            thinking = whisperGeminiThinking(),
+            effort = whisperGeminiEffort(),
+            relaxSafetyFilter = whisperGeminiRelaxSafety(),
+            simplifyFillers = whisperGeminiSimplifyFillers(),
+        )
+    }
+
+    private fun whisperGeminiBoolean(key: String, default: Boolean): Boolean = synchronized(whisperLock) {
+        migrateWhisper()
+        plainPrefs.getBoolean(key, default)
+    }
+
+    fun saveWhisper(baseUrl: String, token: String, model: String, modelName: String = "") {
         synchronized(whisperLock) {
             migrateWhisper()
             val known = knownWhisperModel(model) ?: return
-            plainPrefs.edit().putString(CredentialKeys.KEY_WHISPER_MODEL, known).apply()
-            if (isOnDeviceWhisperModel(known)) return
-            val base = normalizeWhisperBase(baseUrl)
-            val edit = plainPrefs.edit()
-            if (base == null) edit.remove(CredentialKeys.whisperBaseKey(known)) else edit.putString(CredentialKeys.whisperBaseKey(known), base)
+            val edit = plainPrefs.edit().putString(CredentialKeys.KEY_WHISPER_MODEL, known)
+            if (isOnDeviceWhisperModel(known)) {
+                edit.apply()
+                return
+            }
+            val base = if (known == WHISPER_MODEL_GEMINI) null else normalizeWhisperBase(baseUrl)
+            edit.putString(CredentialKeys.whisperBaseKey(known), base)
+            if (known == WHISPER_MODEL_GEMINI) {
+                edit.putString(CredentialKeys.whisperModelNameKey(known), modelName.trim().takeIf { it.isNotEmpty() })
+            }
             edit.apply()
             val secret = token.trim()
             if (secret.isEmpty()) {
@@ -248,8 +304,36 @@ class CredentialStore(context: Context) {
         synchronized(whisperLock) {
             migrateWhisper()
             val id = knownWhisperModel(model) ?: resolvedWhisperModel()
-            plainPrefs.edit().remove(CredentialKeys.whisperBaseKey(id)).apply()
+            plainPrefs.edit().remove(CredentialKeys.whisperBaseKey(id))
+                .remove(CredentialKeys.whisperModelNameKey(id)).apply()
             secretPrefs.edit().remove(CredentialKeys.whisperTokenKey(id)).apply()
+        }
+    }
+
+    fun saveWhisperGeminiBilingual(enabled: Boolean) =
+        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_BILINGUAL, enabled)
+
+    fun saveWhisperGeminiThinking(enabled: Boolean) =
+        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_THINKING, enabled)
+
+    fun saveWhisperGeminiEffort(effort: String) {
+        synchronized(whisperLock) {
+            migrateWhisper()
+            val value = TranslatePlatform.GOOGLE_AI_STUDIO.effortOrDefault(effort)
+            plainPrefs.edit().putString(CredentialKeys.KEY_WHISPER_GEMINI_EFFORT, value).apply()
+        }
+    }
+
+    fun saveWhisperGeminiRelaxSafety(enabled: Boolean) =
+        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_RELAX_SAFETY, enabled)
+
+    fun saveWhisperGeminiSimplifyFillers(enabled: Boolean) =
+        saveWhisperGeminiBoolean(CredentialKeys.KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS, enabled)
+
+    private fun saveWhisperGeminiBoolean(key: String, value: Boolean) {
+        synchronized(whisperLock) {
+            migrateWhisper()
+            plainPrefs.edit().putBoolean(key, value).apply()
         }
     }
 
@@ -307,6 +391,16 @@ class CredentialStore(context: Context) {
         return plainPrefs.getBoolean(CredentialKeys.KEY_TRANSLATE_JP_MERGE, false)
     }
 
+    fun translateGoogleRelaxSafety(): Boolean {
+        migrateTranslate()
+        return plainPrefs.getBoolean(CredentialKeys.KEY_TRANSLATE_GOOGLE_RELAX_SAFETY, false)
+    }
+
+    fun translateSimplifyFillers(): Boolean {
+        migrateTranslate()
+        return plainPrefs.getBoolean(CredentialKeys.KEY_TRANSLATE_SIMPLIFY_FILLERS, false)
+    }
+
     fun translateConfig(): TranslateConfig = synchronized(translateLock) {
         migrateTranslate()
         val platform = translatePlatform()
@@ -317,6 +411,7 @@ class CredentialStore(context: Context) {
             model = translateModel(platform),
             thinking = translateThinking(),
             effort = translateEffort(platform),
+            relaxSafetyFilter = platform == TranslatePlatform.GOOGLE_AI_STUDIO && translateGoogleRelaxSafety(),
         )
     }
 
@@ -379,6 +474,20 @@ class CredentialStore(context: Context) {
     fun saveTranslateJapaneseMerge(enabled: Boolean) {
         migrateTranslate()
         plainPrefs.edit().putBoolean(CredentialKeys.KEY_TRANSLATE_JP_MERGE, enabled).apply()
+    }
+
+    fun saveTranslateGoogleRelaxSafety(enabled: Boolean) {
+        synchronized(translateLock) {
+            migrateTranslate()
+            plainPrefs.edit().putBoolean(CredentialKeys.KEY_TRANSLATE_GOOGLE_RELAX_SAFETY, enabled).apply()
+        }
+    }
+
+    fun saveTranslateSimplifyFillers(enabled: Boolean) {
+        synchronized(translateLock) {
+            migrateTranslate()
+            plainPrefs.edit().putBoolean(CredentialKeys.KEY_TRANSLATE_SIMPLIFY_FILLERS, enabled).apply()
+        }
     }
 
     fun buvid3(): String = plainPrefs.getString(CredentialKeys.KEY_BUVID, null).orEmpty()

@@ -6,6 +6,7 @@ import com.nanahoshi.audioplayer.textHttpReply
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.playback.SubtitleCue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
@@ -478,5 +479,591 @@ class TranslationReplyTest {
         assertEquals(1, tooLong.cues?.size)
         assertTrue(tooLong.violations.any { it.contains("中文") })
         assertTrue(japaneseCorrectionRules(options = options).contains("不要改写日文原文"))
+    }
+
+    @Test
+    fun googleAiStudioUsesNativeGenerateContentAndFiltersThoughts() {
+        val requests = mutableListOf<Triple<okhttp3.HttpUrl, okhttp3.Headers, JsonObject>>()
+        val calls = InflightCalls()
+        var replyPayload = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    {"thought": true, "text": "内部思考不应进入结果"},
+                    {"text": "1|"},
+                    {"text": "你好"}
+                  ]
+                },
+                "finishReason": "STOP"
+              }]
+            }
+        """.trimIndent()
+        val http = fakeHttpClient { request ->
+            val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            requests += Triple(request.url, request.headers, Json.parseToJsonElement(body).jsonObject)
+            textHttpReply(replyPayload)
+        }
+        var currentConfig = TranslateConfig(
+            platform = TranslatePlatform.GOOGLE_AI_STUDIO,
+            baseUrl = TranslatePlatform.GOOGLE_AI_STUDIO.baseUrl,
+            token = "secret-gemini-key",
+            model = "models/gemini-3.8-flash",
+            thinking = false,
+            effort = "medium",
+            relaxSafetyFilter = false,
+        )
+        val client = TranslateClient({ currentConfig }, calls, http)
+        val ticket = calls.prepare("gemini")
+
+        val lineReply = client.translate(listOf("はい"), ticket)
+        assertEquals(listOf("你好"), lineReply.lines)
+        val (url, headers, body) = requests.last()
+        assertEquals("/v1beta/models/gemini-3.8-flash:generateContent", url.encodedPath)
+        assertNull(url.queryParameter("key"))
+        assertEquals("secret-gemini-key", headers["x-goog-api-key"])
+        assertNull(headers["Authorization"])
+        assertTrue(body["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.isNotBlank())
+        assertEquals("user", body["contents"]!!.jsonArray[0].jsonObject["role"]!!.jsonPrimitive.content)
+        val genConfig = body["generationConfig"]!!.jsonObject
+        assertEquals(16_384, genConfig["maxOutputTokens"]!!.jsonPrimitive.int)
+        assertFalse("temperature" in genConfig)
+        assertEquals("low", genConfig["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
+        assertFalse("safetySettings" in body)
+
+        currentConfig = currentConfig.copy(
+            model = "gemini-2.5-pro",
+            thinking = true,
+            effort = "high",
+            relaxSafetyFilter = true,
+        )
+        replyPayload = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    {"thought": true, "text": "{broken thought json}"},
+                    {"text": "{\"captions\":[{\"source\":[1],\"japanese\":\"はい。\",\"chinese\":\"好的。\"}]}"}
+                  ]
+                },
+                "finishReason": "STOP"
+              }]
+            }
+        """.trimIndent()
+        val jpReply = client.translateJapanese(
+            listOf(SubtitleCue(0, 1000, "はい")),
+            MergeLimits.DEFAULT,
+            ticket,
+            JapaneseTranslateOptions.BOTH,
+        )
+        assertEquals(listOf(SubtitleCue(0, 1000, "はい。", "好的。")), jpReply.cues)
+        assertEquals("/v1beta/models/gemini-3.8-flash:generateContent", requests.last().first.encodedPath)
+        val thinkingBody = requests.last().third
+        val thinkingGen = thinkingBody["generationConfig"]!!.jsonObject
+        assertEquals(32_768, thinkingGen["maxOutputTokens"]!!.jsonPrimitive.int)
+        assertEquals("high", thinkingGen["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
+        val safety = thinkingBody["safetySettings"]!!.jsonArray
+        assertEquals(4, safety.size)
+        val categories = safety.map { it.jsonObject["category"]!!.jsonPrimitive.content }.toSet()
+        assertEquals(GEMINI_SAFETY_CATEGORIES.toSet(), categories)
+        assertFalse("HARM_CATEGORY_CIVIC_INTEGRITY" in categories)
+        assertTrue(safety.all { it.jsonObject["threshold"]!!.jsonPrimitive.content == "BLOCK_NONE" })
+    }
+
+    @Test
+    fun googleAiStudioDisablesRedirectsOnBothTimeoutClients() {
+        val calls = InflightCalls()
+        val client = TranslateClient(
+            {
+                TranslateConfig(
+                    platform = TranslatePlatform.GOOGLE_AI_STUDIO,
+                    baseUrl = "http://127.0.0.1:1",
+                    token = "secret-gemini-key",
+                    model = "gemini-3.8-flash",
+                    thinking = false,
+                    effort = "medium",
+                )
+            },
+            calls,
+            okhttp3.OkHttpClient(),
+        )
+        for (thinking in listOf(false, true)) {
+            val gemini = client.geminiClient(thinking)
+            assertFalse(gemini.followRedirects)
+            assertFalse(gemini.followSslRedirects)
+        }
+
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
+            val targetPort = server.localPort
+            java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { redirector ->
+                var targetHit = false
+                val worker = Thread {
+                    redirector.accept().use { socket ->
+                        val reader = socket.getInputStream().bufferedReader()
+                        while (reader.readLine()?.isNotEmpty() == true) Unit
+                        socket.getOutputStream().write(
+                            (
+                                "HTTP/1.1 307 Temporary Redirect\r\n" +
+                                    "Location: http://127.0.0.1:$targetPort/stolen\r\n" +
+                                    "Content-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n"
+                                ).toByteArray(),
+                        )
+                    }
+                }
+                val targetWorker = Thread {
+                    runCatching {
+                        server.soTimeout = 500
+                        server.accept().use { targetHit = true }
+                    }
+                }
+                worker.start()
+                targetWorker.start()
+                val redirectClient = TranslateClient(
+                    {
+                        TranslateConfig(
+                            platform = TranslatePlatform.GOOGLE_AI_STUDIO,
+                            baseUrl = "http://127.0.0.1:${redirector.localPort}",
+                            token = "secret-gemini-key",
+                            model = "gemini-3.8-flash",
+                            thinking = false,
+                            effort = "medium",
+                        )
+                    },
+                    calls,
+                    okhttp3.OkHttpClient(),
+                )
+                val reply = redirectClient.translate(listOf("はい"), calls.prepare("redirect"))
+                worker.join(1000)
+                targetWorker.join(1000)
+                assertFalse(targetHit)
+                assertEquals(TextRef.Res(R.string.translate_error_server_unavailable), reply.error)
+                assertEquals(TextRef.Res(R.string.translate_detail_http_status, listOf(307)), reply.diagnostic)
+            }
+        }
+    }
+
+    @Test
+    fun googleAiStudioRejectsInvalidModelAndHandlesBlockedTruncatedAndHttpErrors() {
+        var httpCount = 0
+        var nextReply = textHttpReply("{}")
+        val calls = InflightCalls()
+        val http = fakeHttpClient {
+            httpCount++
+            nextReply
+        }
+        var currentConfig = TranslateConfig(
+            platform = TranslatePlatform.GOOGLE_AI_STUDIO,
+            baseUrl = TranslatePlatform.GOOGLE_AI_STUDIO.baseUrl,
+            token = "secret-gemini-key",
+            model = "../bad-model",
+            thinking = false,
+            effort = "medium",
+        )
+        val client = TranslateClient({ currentConfig }, calls, http)
+        val ticket = calls.prepare("gemini-errors")
+
+        val invalidModel = client.translate(listOf("はい"), ticket)
+        assertEquals(TextRef.Res(R.string.translate_error_invalid_model), invalidModel.error)
+        assertEquals(0, httpCount)
+
+        for (badToken in listOf("AIza\u201d", "bad\nkey", "密钥")) {
+            currentConfig = currentConfig.copy(model = "gemini-3.8-flash", token = badToken)
+            val badKeyReply = client.translate(listOf("はい"), ticket)
+            assertEquals(TextRef.Res(R.string.translate_error_auth_failed), badKeyReply.error)
+            assertEquals(0, httpCount)
+        }
+
+        currentConfig = currentConfig.copy(model = "gemini-3.8-flash", token = "secret-gemini-key")
+
+        for (blockReason in listOf("PROHIBITED_CONTENT", "PUP_LIMITED_DISABLED")) {
+            nextReply = textHttpReply("""{"promptFeedback":{"blockReason":"$blockReason"}}""")
+            assertEquals(TextRef.Res(R.string.translate_error_blocked), client.translate(listOf("はい"), ticket).error)
+        }
+
+        for (finishReason in listOf("SAFETY", "ESCALATION")) {
+            nextReply = textHttpReply(
+                """{"candidates":[{"content":{"parts":[{"text":"1|部分"}]},"finishReason":"$finishReason"}]}""",
+            )
+            assertEquals(TextRef.Res(R.string.translate_error_blocked), client.translate(listOf("はい"), ticket).error)
+        }
+
+        nextReply = textHttpReply(
+            """{"candidates":[{"content":{"parts":[{"text":"1|部分"}]},"finishReason":"CONTINUATION"}]}""",
+        )
+        assertEquals(TextRef.Res(R.string.translate_error_truncated), client.translate(listOf("はい"), ticket).error)
+
+        nextReply = textHttpReply(
+            """{"candidates":[{"content":{"parts":[{"text":"1|部分"}]},"finishReason":"OTHER"}]}""",
+        )
+        assertEquals(TextRef.Res(R.string.translate_error_server_unavailable), client.translate(listOf("はい"), ticket).error)
+
+        nextReply = textHttpReply(
+            """{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"}]},"finishReason":"MAX_TOKENS"}]}""",
+        )
+        assertEquals(TextRef.Res(R.string.translate_error_truncated), client.translate(listOf("はい"), ticket).error)
+
+        // 行协议在 MAX_TOKENS 下即使得到了全部编号，也可能在最后一句中间被截断，必须拒绝。
+        nextReply = textHttpReply(
+            """{"candidates":[{"content":{"parts":[{"text":"1|第一句\n2|半截"}]},"finishReason":"MAX_TOKENS"}]}""",
+        )
+        val cutLastLine = client.translate(listOf("甲", "乙"), ticket)
+        assertNull(cutLastLine.lines)
+        assertEquals(TextRef.Res(R.string.translate_error_truncated), cutLastLine.error)
+
+        nextReply = textHttpReply(
+            """{"candidates":[{"content":{"parts":[{"text":"1|完整"}]},"finishReason":"MAX_TOKENS"}]}""",
+        )
+        val cappedSingleLine = client.translate(listOf("はい"), ticket)
+        assertNull(cappedSingleLine.lines)
+        assertEquals(TextRef.Res(R.string.translate_error_truncated), cappedSingleLine.error)
+
+        nextReply = textHttpReply(
+            """{"candidates":[{"content":{"parts":[{"text":"{\"captions\":[{\"source\":[1],\"japanese\":\"はい\",\"chinese\":\"好\"}"}]},"finishReason":"MAX_TOKENS"}]}""",
+        )
+        val truncatedJson = client.translateJapanese(
+            listOf(SubtitleCue(0, 1000, "はい")),
+            MergeLimits.DEFAULT,
+            ticket,
+        )
+        assertNull(truncatedJson.cues)
+        assertEquals(TextRef.Res(R.string.translate_error_truncated), truncatedJson.error)
+
+        nextReply = textHttpReply(
+            """{"error":{"code":400,"message":"API key not valid: secret-gemini-key","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}""",
+            code = 400,
+        )
+        val badKeyHttp400 = client.translate(listOf("はい"), ticket)
+        assertEquals(TextRef.Res(R.string.translate_error_auth_failed), badKeyHttp400.error)
+        assertEquals(TextRef.Res(R.string.translate_detail_http_status, listOf(400)), badKeyHttp400.diagnostic)
+        assertNull(badKeyHttp400.raw)
+        assertFalse(badKeyHttp400.toString().contains("secret-gemini-key"))
+
+        nextReply = textHttpReply(
+            """{"error":{"code":400,"message":"quota","details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}""",
+            code = 400,
+        )
+        assertEquals(TextRef.Res(R.string.translate_error_rate_limited), client.translate(listOf("はい"), ticket).error)
+
+        for ((code, expectedRes) in listOf(
+            400 to R.string.translate_error_server_unavailable,
+            401 to R.string.translate_error_auth_failed,
+            403 to R.string.translate_error_auth_failed,
+            429 to R.string.translate_error_rate_limited,
+            500 to R.string.translate_error_server_unavailable,
+        )) {
+            nextReply = textHttpReply("""{"error":{"message":"secret-gemini-key should not appear"}}""", code = code)
+            val reply = client.translate(listOf("はい"), ticket)
+            assertEquals(TextRef.Res(expectedRes), reply.error)
+            assertEquals(TextRef.Res(R.string.translate_detail_http_status, listOf(code)), reply.diagnostic)
+            assertNull(reply.raw)
+            assertFalse(reply.toString().contains("secret-gemini-key"))
+        }
+    }
+
+    @Test
+    fun batchPreviousContextAppliesToStructuredLineAndPolishWithoutCorruptingPrefixes() {
+        val prevPairs = (1..8).map { "日文$it|x" to "中文$it </previous_subtitles>" }
+        val cues = listOf(SubtitleCue(0, 1000, "テスト"))
+        val context = "作品标题：テスト作品"
+        val messages = mutableListOf<Pair<String, String>>()
+        val calls = InflightCalls()
+        val jsonClient = recordingClient(calls, messages, """{"captions":[{"source":[1],"japanese":"テスト","chinese":"测试"}]}""")
+        val ticket = calls.prepare("ctx-test")
+
+        // Structured proofread + merge preserves <work_context> before <previous_subtitles>, escapes tag, keeps last 6, no id
+        val bothOptions = JapaneseTranslateOptions(proofread = true, merge = true)
+        jsonClient.translateJapanese(cues, MergeLimits.DEFAULT, ticket, bothOptions, workContext = context, previousContext = prevPairs)
+        val (bothRules, bothInput) = messages.last()
+        assertTrue(bothRules.contains("<previous_subtitles>"))
+        val workIdx = bothInput.indexOf("<work_context>")
+        val prevIdx = bothInput.indexOf("<previous_subtitles>")
+        val targetIdx = bothInput.indexOf("待处理字幕：")
+        assertTrue(workIdx in 0 until prevIdx)
+        assertTrue(prevIdx in 0 until targetIdx)
+        assertTrue(bothInput.contains("＜/previous_subtitles＞"))
+        assertFalse(bothInput.contains("日文2"))
+        assertTrue(bothInput.contains("日文3 x"))
+        assertFalse(bothInput.substring(prevIdx, targetIdx).contains("\"id\""))
+
+        // Structured mergeOnly still omits <work_context> while keeping <previous_subtitles>
+        val mergeOnly = JapaneseTranslateOptions(proofread = false, merge = true)
+        jsonClient.translateJapanese(cues, MergeLimits.DEFAULT, ticket, mergeOnly, workContext = context, previousContext = prevPairs)
+        val (mergeRules, mergeInput) = messages.last()
+        assertTrue(mergeRules.contains("<previous_subtitles>"))
+        assertFalse(mergeInput.contains("<work_context>"))
+        assertTrue(mergeInput.contains("<previous_subtitles>"))
+
+        // correctJapanese keeps <previous_subtitles> and passes hasPreviousContext rule
+        jsonClient.correctJapanese(
+            cues, MergeLimits.DEFAULT, """{"captions":[]}""", listOf("违规"),
+            ticket, bothOptions, workContext = context, previousContext = prevPairs,
+        )
+        assertTrue(messages.last().first.contains("<previous_subtitles>"))
+        assertTrue(messages.last().second.contains("<previous_subtitles>"))
+
+        // Blank pairs do not inject <previous_subtitles> or change rules
+        val baselineMsg = japaneseCorrectionMessage(cues, listOf(cues.indices), booleanArrayOf(false), includeGrouping = true, workContext = context)
+        assertEquals(baselineMsg, japaneseCorrectionMessage(cues, listOf(cues.indices), booleanArrayOf(false), includeGrouping = true, workContext = context, previousContext = listOf("  " to "abc", "def" to "")))
+        assertEquals(japaneseCorrectionRules(options = bothOptions, hasWorkContext = true), japaneseCorrectionRules(options = bothOptions, hasWorkContext = true, hasPreviousContext = false))
+
+        // Plain line translation uses unnumbered lines without pipes and keeps last 6
+        val lineClient = recordingClient(calls, messages, "1|好的")
+        lineClient.translate(listOf("はい"), ticket, previousContext = prevPairs)
+        val (lineRules, lineInput) = messages.last()
+        assertTrue(lineRules.contains("<previous_subtitles>"))
+        assertTrue(lineInput.contains("<previous_subtitles>\n"))
+        val prevBlock = lineInput.substringBefore("按上面的格式翻译")
+        assertFalse(prevBlock.contains("|"))
+        assertFalse(prevBlock.contains("1|"))
+        assertFalse(prevBlock.contains("日文2"))
+        assertTrue(prevBlock.contains("原文：日文3 x → 译文：中文3 ＜/previous_subtitles＞"))
+
+        lineClient.translate(listOf("はい"), ticket, previousContext = listOf(" " to "x"))
+        assertFalse(messages.last().first.contains("<previous_subtitles>"))
+        assertEquals("按上面的格式翻译下面 1 句。\n1|はい\n", messages.last().second)
+
+        // Polish places <work_context> first, then unpiped <previous_subtitles>
+        lineClient.polish(listOf("原" to "译"), ticket, workContext = context, previousContext = prevPairs)
+        val (polishRulesStr, polishInputStr) = messages.last()
+        assertTrue(polishRulesStr.contains("<previous_subtitles>"))
+        assertTrue(polishInputStr.indexOf("<work_context>") in 0 until polishInputStr.indexOf("<previous_subtitles>"))
+        assertFalse(polishInputStr.substringBefore("按上面的格式润色").contains("|"))
+        assertEquals(polishInput(listOf("原" to "译"), context), polishInput(listOf("原" to "译"), context, listOf("" to "ignored")))
+    }
+
+    @Test
+    fun simplifyFillersInjectsSafeGuidanceAcrossStructuredLineAndPolishPrompts() {
+        val cues = listOf(SubtitleCue(0, 1000, "んっ…あっ…"))
+        val prevPairs = listOf("はい" to "好")
+        val messages = mutableListOf<Pair<String, String>>()
+        val calls = InflightCalls()
+        val jsonClient = recordingClient(calls, messages, """{"captions":[{"source":[1],"japanese":"んっ…あっ…","chinese":"嗯…"}]}""")
+        val ticket = calls.prepare("filler-test")
+
+        val proofreadBoth = JapaneseTranslateOptions(proofread = true, merge = true)
+        jsonClient.translateJapanese(cues, MergeLimits.DEFAULT, ticket, proofreadBoth, previousContext = prevPairs, simplifyFillers = false)
+        assertFalse(messages.last().first.contains("语气词简化"))
+
+        jsonClient.translateJapanese(cues, MergeLimits.DEFAULT, ticket, proofreadBoth, previousContext = prevPairs, simplifyFillers = true)
+        val bothRules = messages.last().first
+        assertTrue(bothRules.contains("语气词简化"))
+        assertTrue(bothRules.contains("禁止因此删除条目"))
+        assertTrue(bothRules.indexOf("语气词简化") in 0 until bothRules.indexOf("<previous_subtitles>"))
+
+        val mergeOnly = JapaneseTranslateOptions(proofread = false, merge = true)
+        jsonClient.translateJapanese(cues, MergeLimits.DEFAULT, ticket, mergeOnly, simplifyFillers = true)
+        val mergeOnlyRules = messages.last().first
+        assertTrue(mergeOnlyRules.contains("语气词简化"))
+        assertTrue(mergeOnlyRules.contains("在不改变日文原文"))
+
+        jsonClient.correctJapanese(
+            cues, MergeLimits.DEFAULT, """{"captions":[]}""", listOf("违规"),
+            ticket, proofreadBoth, simplifyFillers = true,
+        )
+        assertTrue(messages.last().first.contains("语气词简化"))
+
+        val lineClient = recordingClient(calls, messages, "1|嗯…")
+        lineClient.translate(listOf("んっ"), ticket, previousContext = prevPairs, simplifyFillers = false)
+        assertFalse(messages.last().first.contains("语气词简化"))
+
+        lineClient.translate(listOf("んっ"), ticket, previousContext = prevPairs, simplifyFillers = true)
+        val lineRules = messages.last().first
+        assertTrue(lineRules.contains("语气词简化"))
+        assertTrue(lineRules.contains("保留全部 1..1 编号"))
+        assertTrue(lineRules.indexOf("语气词简化") in 0 until lineRules.indexOf("<previous_subtitles>"))
+
+        lineClient.polish(listOf("んっ" to "嗯…"), ticket, previousContext = prevPairs, simplifyFillers = false)
+        assertFalse(messages.last().first.contains("语气词简化"))
+
+        lineClient.polish(listOf("んっ" to "嗯…"), ticket, previousContext = prevPairs, simplifyFillers = true)
+        val polishRulesWithFillers = messages.last().first
+        assertTrue(polishRulesWithFillers.contains("语气词简化"))
+        assertTrue(polishRulesWithFillers.contains("保留全部 1 行"))
+        assertTrue(polishRulesWithFillers.indexOf("语气词简化") in 0 until polishRulesWithFillers.indexOf("<previous_subtitles>"))
+    }
+
+    @Test
+    fun qwenStructuredJapaneseRequestsAttachStrictJsonSchema() {
+        val bodies = mutableListOf<JsonObject>()
+        val calls = InflightCalls()
+        var nextReply = """{"captions":[{"source":[1],"japanese":"はい","chinese":"好"}]}"""
+        val http = fakeHttpClient { request ->
+            val payload = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            bodies += Json.parseToJsonElement(payload).jsonObject
+            textHttpReply("""{"choices":[{"message":{"content":""" + JsonPrimitive(nextReply) + "}}]}")
+        }
+        var currentConfig = TranslateConfig(
+            platform = TranslatePlatform.QWEN,
+            baseUrl = TranslatePlatform.QWEN.baseUrl,
+            token = "test-key",
+            model = "qwen3.8-max",
+            thinking = false,
+            effort = "medium",
+        )
+        val client = TranslateClient({ currentConfig }, calls, http)
+        val cues = listOf(SubtitleCue(0, 1000, "はい"))
+        val ticket = calls.prepare("qwen-schema")
+
+        // 1. proofread + merge -> includes japanese
+        client.translateJapanese(
+            cues,
+            MergeLimits.DEFAULT,
+            ticket,
+            JapaneseTranslateOptions(proofread = true, merge = true),
+        )
+        val bothFormat = bodies.last()["response_format"]!!.jsonObject
+        assertEquals(buildJapaneseResponseFormat(proofread = true), bothFormat)
+        assertEquals("json_schema", bothFormat["type"]!!.jsonPrimitive.content)
+        val jsonSchema = bothFormat["json_schema"]!!.jsonObject
+        assertEquals("subtitle_captions", jsonSchema["name"]!!.jsonPrimitive.content)
+        assertTrue(jsonSchema["strict"]!!.jsonPrimitive.boolean)
+        val rootSchema = jsonSchema["schema"]!!.jsonObject
+        assertEquals(listOf("captions"), rootSchema["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertFalse(rootSchema["additionalProperties"]!!.jsonPrimitive.boolean)
+        val itemSchema = rootSchema["properties"]!!.jsonObject["captions"]!!.jsonObject["items"]!!.jsonObject
+        val itemProps = itemSchema["properties"]!!.jsonObject
+        assertEquals(setOf("source", "japanese", "chinese"), itemProps.keys)
+        assertEquals("array", itemProps["source"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(
+            "integer",
+            itemProps["source"]!!.jsonObject["items"]!!.jsonObject["type"]!!.jsonPrimitive.content,
+        )
+        assertEquals("string", itemProps["japanese"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("string", itemProps["chinese"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf("source", "japanese", "chinese"),
+            itemSchema["required"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertFalse(itemSchema["additionalProperties"]!!.jsonPrimitive.boolean)
+
+        // 2. proofread only -> includes japanese
+        client.translateJapanese(
+            cues,
+            MergeLimits.DEFAULT,
+            ticket,
+            JapaneseTranslateOptions(proofread = true, merge = false),
+        )
+        assertEquals(buildJapaneseResponseFormat(proofread = true), bodies.last()["response_format"]!!.jsonObject)
+
+        // 3. merge only -> omits japanese
+        nextReply = """{"captions":[{"source":[1],"chinese":"好"}]}"""
+        client.translateJapanese(
+            cues,
+            MergeLimits.DEFAULT,
+            ticket,
+            JapaneseTranslateOptions(proofread = false, merge = true),
+        )
+        val mergeOnlyFormat = bodies.last()["response_format"]!!.jsonObject
+        assertEquals(buildJapaneseResponseFormat(proofread = false), mergeOnlyFormat)
+        val mergeOnlyItem = mergeOnlyFormat["json_schema"]!!.jsonObject["schema"]!!
+            .jsonObject["properties"]!!.jsonObject["captions"]!!.jsonObject["items"]!!.jsonObject
+        assertFalse("japanese" in mergeOnlyItem["properties"]!!.jsonObject)
+        assertEquals(
+            listOf("source", "chinese"),
+            mergeOnlyItem["required"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // 4. correctJapanese also attaches strict json_schema
+        nextReply = """{"captions":[{"source":[1],"japanese":"はい","chinese":"好"}]}"""
+        client.correctJapanese(
+            cues,
+            MergeLimits.DEFAULT,
+            """{"captions":[]}""",
+            listOf("违规"),
+            ticket,
+            JapaneseTranslateOptions.BOTH,
+        )
+        assertEquals(buildJapaneseResponseFormat(proofread = true), bodies.last()["response_format"]!!.jsonObject)
+
+        // 5. line translation and polish omit response_format
+        nextReply = "1|好"
+        client.translate(listOf("はい"), ticket)
+        assertFalse("response_format" in bodies.last())
+        client.polish(listOf("はい" to "好"), ticket)
+        assertFalse("response_format" in bodies.last())
+
+        // 6. DeepSeek structured translation omits response_format
+        currentConfig = currentConfig.copy(
+            platform = TranslatePlatform.DEEPSEEK,
+            baseUrl = TranslatePlatform.DEEPSEEK.baseUrl,
+        )
+        nextReply = """{"captions":[{"source":[1],"japanese":"はい","chinese":"好"}]}"""
+        client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, JapaneseTranslateOptions.BOTH)
+        assertFalse("response_format" in bodies.last())
+    }
+
+    @Test
+    fun qwenThinkingModeFallsBackOnceWithoutResponseFormatOnHttp400() {
+        val bodies = mutableListOf<JsonObject>()
+        val responses = ArrayDeque<com.nanahoshi.audioplayer.FakeHttpReply>()
+        val calls = InflightCalls()
+        val http = fakeHttpClient { request ->
+            val payload = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            bodies += Json.parseToJsonElement(payload).jsonObject
+            responses.removeFirst()
+        }
+        var currentConfig = TranslateConfig(
+            platform = TranslatePlatform.QWEN,
+            baseUrl = TranslatePlatform.QWEN.baseUrl,
+            token = "test-key",
+            model = "qwen3.5-plus",
+            thinking = true,
+            effort = "medium",
+        )
+        val client = TranslateClient({ currentConfig }, calls, http)
+        val cues = listOf(SubtitleCue(0, 1000, "はい"))
+        val ticket = calls.prepare("qwen-400-fallback")
+        val okJson = """{"captions":[{"source":[1],"japanese":"はい","chinese":"好"}]}"""
+
+        // 1. Qwen + thinking=true + HTTP 400 -> retries once without response_format and keeps enable_thinking=true
+        responses.addLast(textHttpReply("""{"error":{"message":"invalid parameter"}}""", code = 400))
+        responses.addLast(textHttpReply("""{"choices":[{"message":{"content":""" + JsonPrimitive(okJson) + "}}]}"))
+        val recovered = client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, JapaneseTranslateOptions.BOTH)
+        assertNull(recovered.error)
+        assertEquals("好", recovered.cues?.single()?.translation)
+        assertEquals(2, bodies.size)
+        assertTrue("response_format" in bodies[0])
+        assertTrue(bodies[0]["enable_thinking"]!!.jsonPrimitive.boolean)
+        assertFalse("response_format" in bodies[1])
+        assertTrue(bodies[1]["enable_thinking"]!!.jsonPrimitive.boolean)
+
+        // 2. Two consecutive HTTP 400s stop after 2 requests without looping
+        bodies.clear()
+        responses.addLast(textHttpReply("""{"error":{"message":"bad1"}}""", code = 400))
+        responses.addLast(textHttpReply("""{"error":{"message":"bad2"}}""", code = 400))
+        val doubleFail = client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, JapaneseTranslateOptions.BOTH)
+        assertEquals(2, bodies.size)
+        assertEquals(TextRef.Res(R.string.translate_detail_http_status, listOf(400)), doubleFail.diagnostic)
+
+        // 3. thinking=false + HTTP 400 does NOT retry without response_format
+        bodies.clear()
+        currentConfig = currentConfig.copy(thinking = false)
+        responses.addLast(textHttpReply("""{"error":{"message":"bad"}}""", code = 400))
+        val nonThinkingFail = client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, JapaneseTranslateOptions.BOTH)
+        assertEquals(1, bodies.size)
+        assertEquals(TextRef.Res(R.string.translate_detail_http_status, listOf(400)), nonThinkingFail.diagnostic)
+
+        // 4. thinking=true + HTTP 500 does NOT retry without response_format
+        bodies.clear()
+        currentConfig = currentConfig.copy(thinking = true)
+        responses.addLast(textHttpReply("""{"error":{"message":"server error"}}""", code = 500))
+        val serverFail = client.translateJapanese(cues, MergeLimits.DEFAULT, ticket, JapaneseTranslateOptions.BOTH)
+        assertEquals(1, bodies.size)
+        assertEquals(TextRef.Res(R.string.translate_detail_http_status, listOf(500)), serverFail.diagnostic)
+    }
+
+    @Test
+    fun japaneseCorrectionRulesRequireCornerBracketsForQuotes() {
+        for (options in listOf(
+            JapaneseTranslateOptions(proofread = true, merge = true),
+            JapaneseTranslateOptions(proofread = true, merge = false),
+            JapaneseTranslateOptions(proofread = false, merge = true),
+        )) {
+            val rules = japaneseCorrectionRules(options = options)
+            assertTrue(rules.contains("中文译文中的引号统一使用「」"))
+            assertTrue(rules.contains("\\\""))
+            assertFalse(rules.contains("\\\\\""))
+        }
     }
 }

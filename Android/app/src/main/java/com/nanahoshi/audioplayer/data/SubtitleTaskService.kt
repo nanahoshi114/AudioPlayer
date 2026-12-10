@@ -33,19 +33,21 @@ internal const val SUBTITLE_INTERRUPTED = PersistedErrors.SUBTITLE_INTERRUPTED
 private const val SUBTITLE_TIMEOUT = PersistedErrors.SUBTITLE_TIMEOUT
 
 internal suspend fun failInterruptedSubtitleWork(db: AppDatabase, taskProgress: TaskProgressCenter) {
-    val (interruptedQwen3, automatic, independent) = db.withTransaction {
+    val (interruptedWhisper, automatic, independent) = db.withTransaction {
         val pendingWhisper = db.whisper().pendingWork()
-        val qwen3 = pendingWhisper.filter {
-            it.status == DownloadStatus.RUNNING && it.model == WHISPER_MODEL_QWEN3 && !isResumableQwen3Remote(it)
+        val interrupted = pendingWhisper.filter {
+            it.status == DownloadStatus.RUNNING &&
+                (it.model == WHISPER_MODEL_GEMINI || (it.model == WHISPER_MODEL_QWEN3 && !isResumableQwen3Remote(it)))
         }
         val auto = pendingWhisper.filter { it.translateStatus == TranslateMark.RUNNING }
         val indep = db.translations().active()
         db.whisper().failInterruptedModel(WHISPER_MODEL_QWEN3, SUBTITLE_INTERRUPTED)
+        db.whisper().failNonResumableModel(WHISPER_MODEL_GEMINI, SUBTITLE_INTERRUPTED)
         db.whisper().failInterruptedTranslations(SUBTITLE_INTERRUPTED)
         db.translations().failInterrupted(SUBTITLE_INTERRUPTED)
-        Triple(qwen3, auto, indep)
+        Triple(interrupted, auto, indep)
     }
-    interruptedQwen3.forEach { taskProgress.interrupted(TaskKey(TaskKind.WHISPER, it.id), ProgressPart.TRANSCRIPTION) }
+    interruptedWhisper.forEach { taskProgress.interrupted(TaskKey(TaskKind.WHISPER, it.id), ProgressPart.TRANSCRIPTION) }
     automatic.forEach { taskProgress.interrupted(TaskKey(TaskKind.WHISPER, it.id), ProgressPart.TRANSLATION) }
     independent.filter { db.translations().get(it.id)?.status == DownloadStatus.FAILED }.forEach {
         taskProgress.interrupted(TaskKey(TaskKind.TRANSLATION, it.id), ProgressPart.TRANSLATION)

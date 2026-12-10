@@ -14,6 +14,7 @@ import com.nanahoshi.audioplayer.playback.LoadedSubtitles
 import com.nanahoshi.audioplayer.playback.SubtitleSource
 import com.nanahoshi.audioplayer.text.PersistedErrors
 import com.nanahoshi.audioplayer.text.TextRef
+import com.nanahoshi.audioplayer.text.UserFacingException
 import com.nanahoshi.audioplayer.text.persistedErrorText
 import com.nanahoshi.audioplayer.text.resolveNoUrl
 import com.nanahoshi.audioplayer.text.userTextOr
@@ -62,10 +63,13 @@ class WhisperCenter internal constructor(
     internal val subtitleBindings: SubtitleBindingStore? = null,
     internal val progress: TaskProgressCenter = translator.progress,
     http: OkHttpClient = HttpRoots.shared,
+    internal val workContextResolver: WorkContextResolver? = null,
+    cache: CacheStore? = null,
 ) {
     internal val appContext = context.applicationContext
     internal val calls = InflightCalls()
     internal val client = WhisperClient(credentials, calls, http)
+    internal val geminiTranscriber = GeminiAudioTranscriber(appContext, calls, http, cache)
     internal val qwenFile = QwenFileTranscriber(calls, http)
     internal val transcriber = OfflineWhisperTranscriber(appContext)
     internal val taskLock = Mutex()
@@ -231,6 +235,8 @@ class WhisperCenter internal constructor(
         WhisperStart.BackgroundUnavailable(stopped.userText)
     } catch (cancelled: CancellationException) {
         throw cancelled
+    } catch (error: UserFacingException) {
+        WhisperStart.BackgroundUnavailable(error.userText)
     } catch (error: Exception) {
         WhisperStart.BackgroundUnavailable(pipeline.preparationErrorText(error))
     }
@@ -377,8 +383,7 @@ class WhisperCenter internal constructor(
                 pending.sortedBy { it.status != DownloadStatus.RUNNING }.mapNotNull { job ->
                     when {
                         job.status == DownloadStatus.QUEUED ||
-                            (job.status == DownloadStatus.RUNNING &&
-                                (knownWhisperModel(job.model) != WHISPER_MODEL_QWEN3 || isResumableQwen3Remote(job))) -> SubtitleWork(job, false)
+                            (job.status == DownloadStatus.RUNNING && canRunWhisperJob(job)) -> SubtitleWork(job, false)
                         job.translateStatus == TranslateMark.QUEUED -> SubtitleWork(job, true)
                         else -> null
                     }

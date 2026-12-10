@@ -12,6 +12,9 @@ import kotlinx.serialization.json.Json
 import java.net.URI
 
 internal const val WHISPER_MODEL_QWEN = "qwen-audio-3.1-asr"
+internal const val WHISPER_MODEL_GEMINI = "google-ai-studio"
+internal const val GEMINI_WHISPER_MAX_BYTES = 2L * 1024L * 1024L * 1024L
+
 internal const val WHISPER_MODEL_QWEN3 = "qwen3-asr"
 internal const val SENSE_VOICE_MODEL = "sense-voice-small"
 internal const val PARAKEET_MODEL = "parakeet-tdt-ctc-0.6b-ja"
@@ -44,6 +47,7 @@ internal fun isQwen3RelativePath(path: String): Boolean = path.startsWith('/') &
 @StringRes
 internal fun whisperModelLabelRes(model: String): Int? = when (model) {
     WHISPER_MODEL_QWEN -> R.string.settings_model_qwen_audio
+    WHISPER_MODEL_GEMINI -> R.string.settings_model_google_ai_studio
     WHISPER_MODEL_QWEN3 -> R.string.settings_model_qwen3
     SENSE_VOICE_MODEL -> R.string.settings_model_sensevoice
     PARAKEET_MODEL -> R.string.settings_model_parakeet
@@ -57,10 +61,11 @@ internal fun knownWhisperModel(model: String?): String? =
     model?.takeIf {
         it == WHISPER_MODEL_QWEN ||
             it == WHISPER_MODEL_QWEN3 ||
+            it == WHISPER_MODEL_GEMINI ||
             isOnDeviceWhisperModel(it)
     }
 
-internal fun isCloudWhisperModel(model: String?): Boolean = model == WHISPER_MODEL_QWEN
+internal fun isCloudWhisperModel(model: String?): Boolean = model == WHISPER_MODEL_QWEN || model == WHISPER_MODEL_GEMINI
 
 internal fun isResumableQwen3Remote(job: WhisperJobEntity): Boolean =
     knownWhisperModel(job.model) == WHISPER_MODEL_QWEN3 && !job.remoteJobId.isNullOrBlank()
@@ -70,7 +75,7 @@ internal fun isResumableRemoteWhisper(job: WhisperJobEntity): Boolean =
 
 internal fun canRunWhisperJob(job: WhisperJobEntity): Boolean =
     (job.status == DownloadStatus.QUEUED ||
-        (job.status == DownloadStatus.RUNNING &&
+        (job.status == DownloadStatus.RUNNING && knownWhisperModel(job.model) != WHISPER_MODEL_GEMINI &&
             (knownWhisperModel(job.model) != WHISPER_MODEL_QWEN3 || isResumableQwen3Remote(job)))) &&
         job.fingerprint.isNotBlank() && (job.localPath != null || isResumableRemoteWhisper(job))
 
@@ -118,16 +123,37 @@ internal fun sameWhisperEndpoint(a: String?, b: String?, model: String?): Boolea
 
 internal fun canonicalWhisperEndpoint(raw: String?, model: String?): String? {
     val base = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return null
-    return if (knownWhisperModel(model) == WHISPER_MODEL_QWEN3) base.removeSuffix("/v1") else base
+    return when (knownWhisperModel(model)) {
+        WHISPER_MODEL_QWEN3 -> base.removeSuffix("/v1")
+        WHISPER_MODEL_GEMINI -> if ("/models/" in base || base.endsWith("/models")) {
+            geminiModelFromEndpoint(raw?.trim())?.let(::geminiWhisperEndpoint)
+        } else base
+        else -> base
+    }
+}
+
+internal fun geminiWhisperEndpoint(rawModel: String?): String? {
+    val model = if (rawModel.isNullOrBlank()) GEMINI_DEFAULT_MODEL else normalizeGeminiModel(rawModel) ?: return null
+    return "$GEMINI_API_BASE/models/$model"
+}
+
+internal fun geminiModelFromEndpoint(endpoint: String?): String? {
+    val prefix = "$GEMINI_API_BASE/models/"
+    if (endpoint == null || !endpoint.startsWith(prefix)) return null
+    val model = endpoint.removePrefix(prefix)
+    if (model.any { it == '/' || it == '?' || it == '#' || it.isWhitespace() }) return null
+    return normalizeGeminiModel(model)
 }
 
 internal fun officialWhisperBase(model: String?): String? = when (model) {
     WHISPER_MODEL_QWEN -> QWEN_WHISPER_BASE
+    WHISPER_MODEL_GEMINI -> GEMINI_API_BASE
     else -> null
 }
 
 internal fun effectiveWhisperBase(model: String?, saved: String?): String? {
     val known = knownWhisperModel(model)
+    if (known == WHISPER_MODEL_GEMINI) return geminiWhisperEndpoint(geminiModelFromEndpoint(saved))
     if (isCloudWhisperModel(known)) return officialWhisperBase(known)
     if (isOnDeviceWhisperModel(known)) return null
     return saved?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }

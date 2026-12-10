@@ -26,6 +26,7 @@ import com.nanahoshi.audioplayer.data.DownloadCenter
 import com.nanahoshi.audioplayer.data.LibraryPreferences
 import com.nanahoshi.audioplayer.data.TranslateCenter
 import com.nanahoshi.audioplayer.data.WorkContextResolver
+import com.nanahoshi.audioplayer.data.cleanupOrphanGeminiCache
 import com.nanahoshi.audioplayer.data.WhisperCenter
 import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.JaChapterSplitCenter
@@ -162,6 +163,7 @@ class AppGraph(app: Application) {
             android.util.Log.w("SubtitleRecovery", "recover publications failed", error)
         }
         try {
+            cleanupOrphanGeminiCache(app.cacheDir)
             com.nanahoshi.audioplayer.data.failInterruptedSubtitleWork(db, taskProgress)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -169,16 +171,17 @@ class AppGraph(app: Application) {
             android.util.Log.w("SubtitleRecovery", "fail interrupted failed", error)
         }
     }
+    private val workContextResolver = WorkContextResolver(db, dlsite, japaneseAsmr, asmr::cachedSourceId)
     val translator = TranslateCenter(
         app, db, credentials, subtitles, subtitleTaskRequests, subtitleRecovery, progress = taskProgress, http = httpRoot,
-        workContextResolver = WorkContextResolver(db, dlsite, japaneseAsmr, asmr::cachedSourceId),
+        workContextResolver = workContextResolver,
     ) { messages.value = it }
     internal val offlineWhisperModels = OfflineWhisperModel.entries.associateWith {
         OfflineWhisperModelManager(app.filesDir, it, httpRoot)
     }
     val whisper = WhisperCenter(
         app, db, credentials, downloads, translator, subtitles, offlineWhisperModels, subtitleTaskRequests, subtitleRecovery,
-        subtitleBindings = subtitleBindings, http = httpRoot,
+        subtitleBindings = subtitleBindings, http = httpRoot, workContextResolver = workContextResolver, cache = cache,
     )
     internal val currentSubtitles = CurrentSubtitles(
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),

@@ -92,6 +92,10 @@
     <string name="translate_error_connection">无法连接翻译服务，请检查网络后重试。</string>
     <string name="translate_error_empty_response">翻译服务没有返回内容，请重试</string>
     <string name="translate_error_truncated">译文不完整，请重试</string>
+    <string name="translate_error_invalid_model">翻译模型名格式不正确，请检查设置</string>
+    <string name="translate_error_blocked">内容被翻译服务的安全过滤拦截，请重试或调整平台设置</string>
+    <string name="translate_error_auth_failed">翻译 API Key 无效或无权限，请检查设置后重试</string>
+    <string name="translate_error_rate_limited">翻译请求过多或已超出配额，请稍后重试</string>
     <string name="whisper_error_download_model_first">请先在「设置 → 听写和翻译」下载 %1$s 模型。</string>
     <string name="whisper_error_model_ambiguous">听写服务返回了多个模型，但没有名称包含 qwen3-asr 的模型，请检查服务配置</string>
     <string name="whisper_error_endpoint_changed">听写服务地址已变更，请重新发起或改回原地址</string>
@@ -108,4 +112,13 @@
     <string name="translate_detail_http_status">服务响应状态码：HTTP %1$d</string>
     <string name="subtitle_delete_language_busy">当前字幕正在处理中，请先中止后再删除</string>
     <string name="player_error_subtitle_delete">无法删除所选语言字幕，请重试</string>
+    <string name="whisper_error_invalid_model">Google AI Studio 模型名无效或模型不可用，请检查听写设置</string>
+    <string name="whisper_error_blocked">Google AI Studio 拦截了这段音频的听写请求</string>
+    <string name="whisper_error_rate_limited">Google AI Studio 请求受限，请稍后重试</string>
+    <string name="whisper_error_truncated">Google AI Studio 返回的字幕被截断，请重试</string>
+    <string name="whisper_error_repetition_loop">Google AI Studio 返回了大量重复字幕，请重试</string>
+    <string name="whisper_error_missing_translation">Google AI Studio 返回的双语字幕缺少中文译文，请重试</string>
+    <string name="whisper_error_file_too_large_gemini">音频分段超过 Google AI Studio 的 2 GiB 限制</string>
+    <string name="whisper_error_remote_file_processing">Google AI Studio 未能处理上传的音频，请重试</string>
+    <string name="whisper_error_unsupported_audio_format">无法解码此音频格式，请尝试转换格式后重试</string>
 </resources>

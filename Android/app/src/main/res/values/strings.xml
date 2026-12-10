@@ -67,8 +67,10 @@
     <string name="a11y_pause">暂停</string>
     <string name="a11y_next">下一首</string>
     <string name="a11y_previous">上一首</string>
-    <string name="a11y_whisper_help">听写说明</string>
-    <string name="a11y_translate_help">翻译说明</string>
+    <string name="a11y_whisper_config_help">听写配置说明</string>
+    <string name="a11y_whisper_behavior_help">听写行为选项说明</string>
+    <string name="a11y_translate_config_help">翻译接口配置说明</string>
+    <string name="a11y_translate_behavior_help">翻译行为选项说明</string>
     <string name="a11y_bili_login_help">B 站登录说明</string>
     <string name="a11y_dlsite_login_help">DLsite 登录说明</string>
     <string name="a11y_youtube_login_help">YouTube 登录说明</string>

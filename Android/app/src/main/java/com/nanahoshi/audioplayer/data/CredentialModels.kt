@@ -21,6 +21,7 @@ data class TranslateConfig(
     val model: String,
     val thinking: Boolean,
     val effort: String,
+    val relaxSafetyFilter: Boolean = false,
 )
 
 data class BiliSessionSnapshot(
@@ -28,4 +29,13 @@ data class BiliSessionSnapshot(
     val cookie: String,
     val refreshToken: String,
     val pendingRevokeToken: String?,
+)
+data class GeminiWhisperConfig(
+    val token: String?,
+    val model: String,
+    val bilingual: Boolean,
+    val thinking: Boolean,
+    val effort: String,
+    val relaxSafetyFilter: Boolean,
+    val simplifyFillers: Boolean = true,
 )

@@ -86,35 +86,36 @@
 
     <!-- 听写与翻译设置 -->
     <string name="settings_clear">清除</string>
-    <string name="settings_whisper_section">听写</string>
-    <string name="settings_translate_section">翻译</string>
     <string name="settings_whisper_card_title">听写配置（需点保存）</string>
+    <string name="settings_whisper_behavior_title">听写行为选项（即时生效）</string>
+    <string name="settings_fill_translate_api_key">填入翻译 API Key</string>
     <string name="settings_translate_card_title">翻译接口配置（需点保存）</string>
     <string name="settings_translate_behavior_title">翻译行为选项（即时生效）</string>
-    <string name="settings_translate_behavior_platform">当前生效的翻译平台：%1$s。下面的选项会立即保存。</string>
+    <string name="settings_translate_behavior_platform">当前生效：%1$s</string>
     <string name="settings_api_key_label">API Key</string>
     <string name="settings_clear_title">清除配置</string>
     <string name="settings_clear_whisper_message">将清除「%1$s」保存的 API Key 和自定义地址（%2$s）。听写模型选择会保留。</string>
     <string name="settings_clear_whisper_message_no_address">将清除「%1$s」保存的 API Key。听写模型选择会保留。</string>
+    <string name="settings_clear_whisper_message_with_model">将清除「%1$s」保存的 API Key 和模型名（%2$s）。听写模型选择会保留。</string>
     <string name="settings_clear_translate_message">将清除「%1$s」保存的 API Key 和模型名（%2$s）。</string>
     <string name="settings_address_label">地址</string>
     <string name="settings_model_name_optional">模型名（可选）</string>
     <string name="settings_model_default_hint">留空使用 %1$s</string>
     <string name="settings_deep_thinking">深度思考</string>
     <string name="settings_thinking_effort">思考强度</string>
+    <string name="settings_google_relax_safety">放宽安全过滤</string>
+    <string name="settings_whisper_gemini_bilingual">一次输出日中双语</string>
     <string name="settings_auto_polish">翻译后自动润色</string>
+    <string name="settings_simplify_fillers">简化语气词</string>
     <string name="settings_japanese_proofread">日文校对</string>
-    <string name="settings_japanese_proofread_help">仅对日文字幕生效。翻译时修正明显的错字、断词和标点，有作品资料时自动附上简介等背景供校对参考。</string>
     <string name="settings_japanese_merge">语义合并</string>
-    <string name="settings_japanese_merge_help">仅对日文字幕生效。将确属同一句的相邻字幕合并后翻译；关闭校对时保持原日文文字不变。</string>
     <string name="settings_translate_tuning">自动修正合并格式</string>
-    <string name="settings_translate_tuning_help">开启后，如果模型合并的字幕句子太多、时间太长或字数太多，会要求它拆分一次再交付。每批最多请求两次。关闭后直接使用符合基本格式的结果。</string>
     <string name="settings_saved">已保存</string>
     <string name="settings_unsaved">有未保存的修改</string>
     <string name="settings_unconfigured">未配置</string>
     <string name="settings_model_in_use">%1$s 正在使用，请先中止对应任务，等当前片段结束后再删除</string>
     <string name="settings_model_start_failed">无法启动后台模型下载，请回到设置页重试</string>
-    <string name="settings_model_label">模型</string>
+    <string name="settings_model_label">模型或平台</string>
     <string name="settings_platform_label">平台</string>
     <string name="settings_base_required">需要填写服务地址</string>
     <string name="settings_model_not_downloaded">模型尚未下载。下载并安装后约占用 %1$d MiB，之后可以离线听写。</string>
@@ -129,6 +130,7 @@
     <string name="settings_model_size_summary">下载 %1$d MiB · 安装后占用 %2$d MiB</string>
     <string name="settings_platform_qwen">千问 AI 平台</string>
     <string name="settings_platform_deepseek">DeepSeek</string>
+    <string name="settings_platform_google_ai_studio">Google AI Studio</string>
     <string name="settings_effort_low">低</string>
     <string name="settings_effort_medium">中</string>
     <string name="settings_effort_high">高</string>
@@ -144,4 +146,5 @@
     <string name="settings_model_error_save">模型保存失败，请重试</string>
     <string name="settings_model_error_download">无法下载或保存模型，请重试</string>
     <string name="settings_model_error_invalid">模型文件不完整或校验失败，请重试</string>
+    <string name="settings_model_google_ai_studio">Google AI Studio</string>
 </resources>

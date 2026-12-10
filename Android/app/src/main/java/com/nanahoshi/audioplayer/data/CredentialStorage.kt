@@ -23,6 +23,14 @@ internal object CredentialKeys {
     fun whisperBaseKey(model: String) = "whisper_base_$model"
 
     fun whisperTokenKey(model: String) = "whisper_token_$model"
+    fun whisperModelNameKey(model: String) = "whisper_model_name_$model"
+
+    const val KEY_WHISPER_GEMINI_BILINGUAL = "whisper_gemini_bilingual"
+    const val KEY_WHISPER_GEMINI_THINKING = "whisper_gemini_thinking"
+    const val KEY_WHISPER_GEMINI_EFFORT = "whisper_gemini_effort"
+    const val KEY_WHISPER_GEMINI_RELAX_SAFETY = "whisper_gemini_relax_safety"
+    const val KEY_WHISPER_GEMINI_SIMPLIFY_FILLERS = "whisper_gemini_simplify_fillers"
+
     const val KEY_TRANSLATE_BASE = "translate_base_url"
     const val KEY_TRANSLATE_TOKEN = "translate_token"
     const val KEY_TRANSLATE_MODEL = "translate_model"
@@ -32,6 +40,8 @@ internal object CredentialKeys {
     const val KEY_TRANSLATE_AUTO_CORRECT = "translate_auto_correct"
     const val KEY_TRANSLATE_JP_PROOFREAD = "translate_japanese_proofread"
     const val KEY_TRANSLATE_JP_MERGE = "translate_japanese_merge"
+    const val KEY_TRANSLATE_SIMPLIFY_FILLERS = "translate_simplify_fillers"
+    const val KEY_TRANSLATE_GOOGLE_RELAX_SAFETY = "translate_google_relax_safety"
     const val KEY_TRANSLATE_MIGRATED = "translate_credentials_migrated"
 
     fun translateTokenKey(platform: TranslatePlatform) = "translate_token_${platform.name}"
