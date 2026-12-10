@@ -120,6 +120,7 @@ class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
     var collection by mutableStateOf<BiliCollection?>(null); private set
     private var sourceVideos by mutableStateOf<List<BiliVideoHit>>(emptyList())
     var sort by mutableStateOf(CollectionSort.FORWARD); private set
+    var sortRevision by mutableLongStateOf(0L); private set
     private var randomSeed by mutableLongStateOf(Random.nextLong())
     val videos: List<BiliVideoHit> by derivedStateOf { orderCollectionVideos(sourceVideos, sort, randomSeed) }
     private val selection = SelectionState<String>()
@@ -251,10 +252,13 @@ class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopRefresh() { if (loading) work.cancel() }
-    fun updateSort(value: CollectionSort) {
-        if (busy) return
+    fun updateSort(value: CollectionSort): Boolean {
+        if (busy) return false
+        if (value == sort && value != CollectionSort.RANDOM) return false
         sort = value
         if (value == CollectionSort.RANDOM) randomSeed = Random.nextLong()
+        sortRevision++
+        return true
     }
     fun toggle(bvid: String) {
         if (!busy) selection.toggle(bvid)

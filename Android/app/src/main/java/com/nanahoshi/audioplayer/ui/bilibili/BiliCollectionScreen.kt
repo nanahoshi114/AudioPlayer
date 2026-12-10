@@ -50,6 +50,7 @@ import com.nanahoshi.audioplayer.ui.components.ImmersiveTopBar
 import com.nanahoshi.audioplayer.ui.components.ImmersiveWorkScaffold
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
+import com.nanahoshi.audioplayer.ui.components.ResetOnNewSearch
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.SelectableLeading
@@ -82,6 +83,8 @@ fun BiliCollectionScreen(
     var menu by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     val state = rememberLazyListState()
+    // 列表项以 bvid 为 key，切换排序后 Compose 会锚定原首项跟着滚走，这里随排序版本号回到顶部。
+    ResetOnNewSearch(state, model.sortRevision)
     val pageState = rememberScrollState()
     val collection = model.collection
     val selecting = model.selected.isNotEmpty()
@@ -263,7 +266,13 @@ fun BiliCollectionScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    CollectionSortSelector(model.sort, model::updateSort, enabled = !model.busy)
+                    CollectionSortSelector(
+                        sort = model.sort,
+                        onSort = { next ->
+                            if (model.updateSort(next)) state.requestScrollToItem(0)
+                        },
+                        enabled = !model.busy,
+                    )
                     if (!selecting && model.videos.isNotEmpty()) AppOutlinedButton(
                         stringResource(R.string.bilibili_select_all_loaded),
                         onClick = model::selectAll,
