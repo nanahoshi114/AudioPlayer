@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.ui.components
 
+import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,13 +16,72 @@ import org.junit.Test
 import java.util.Collections
 
 class SubtitleOffsetWriterTest {
+    @Test fun rejectedPersistenceRollsBackOptimisticOffsetWithoutReportingError() = runBlocking {
+        val key = SubtitleOffsetKey("bili:BV1:cid:2", "BILIBILI:auto", automatic = true)
+        var errors = 0
+        val attempted = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val writer = subtitleOffsetWriter(
+            scope,
+            persist = { _, _ ->
+                attempted.complete(Unit)
+                false
+            },
+            onError = { errors += 1 },
+        )
+        try {
+            assertEquals(300L, writer.step(key, 100L, 200L))
+            withTimeout(3_000) { attempted.await() }
+            withTimeout(3_000) { while (key in writer.pendingOffsets.value) delay(5) }
+            assertEquals(0, errors)
+            assertEquals(100L, writer.displayedOffset(key, 100L))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun sharedReaderPickerResetAndRebindingDuringDebounce() = runBlocking {
+        val original = SubtitleOffsetKey("local:1", "caption", 7, 2, 3)
+        val writes = mutableListOf<Pair<SubtitleOffsetKey, Long?>>()
+        val writer = subtitleOffsetWriter(this, persist = { key, offset -> writes.add(key to offset) })
+        writer.step(original, 500, 200)
+        delay(10)
+        assertEquals(0L, writer.reset(original.copy(), 500))
+        assertEquals(0L, writer.displayedOffset(original, 500))
+        withTimeout(2000) { while (writes.isEmpty()) delay(10) }
+        assertEquals(listOf(original to null), writes)
+        writer.step(original, 0, 100)
+        var current = original.copy(bindingVersion = 4)
+        writer.step(current, 0, -100)
+        current = current.copy(contentKey = "asmr:1")
+        writer.step(current, 0, 300)
+        withTimeout(2000) { while (writes.size < 2) delay(10) }
+        delay(200)
+        assertEquals(listOf(original to null, current to 300L), writes)
+    }
+
+    @Test fun sourceKeysDebounceIndependentlyAndRollBackOnlyFailedKey() = runBlocking {
+        val writes = mutableListOf<Pair<String, Long?>>()
+        val writer = KeyedSubtitleOffsetWriter<String>(this, debounceMs = 20, persist = { key, value ->
+            if (key == "bad") error("fixture")
+            writes += key to value
+        })
+        writer.step("manual", 0, 100)
+        writer.step("manual", 0, 500)
+        writer.step("bad", 10, 100)
+        writer.step("ai", 0, -100)
+        withTimeout(3000) { while (writes.size < 2 || "bad" in writer.pendingOffsets.value) delay(5) }
+        assertEquals(setOf("manual" to 600L, "ai" to -100L), writes.toSet())
+        assertEquals(10L, writer.displayedOffset("bad", 10))
+    }
+
     private val trackId = 7L
 
     @Test
     fun rapidBurstsAccumulateAndPersistOnlyTheLatestValue(): Unit = runBlocking {
         val writes = mutableListOf<Long?>()
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
-        val writer = SubtitleOffsetWriter(scope, persist = { _, offset -> writes += offset })
+        val writer = KeyedSubtitleOffsetWriter<Long>(scope, persist = { _, offset -> writes += offset })
         try {
             assertEquals(-500L, writer.step(trackId, 0L, -500L))
             assertEquals(-1000L, writer.step(trackId, 0L, -500L))
@@ -64,7 +124,7 @@ class SubtitleOffsetWriterTest {
         val firstWrite = CompletableDeferred<Unit>()
         val writes = Collections.synchronizedList(mutableListOf<Long?>())
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val writer = SubtitleOffsetWriter(scope, persist = { _, offset ->
+        val writer = KeyedSubtitleOffsetWriter<Long>(scope, persist = { _, offset ->
             writes += offset
             if (writes.size == 1) firstWrite.await()
         })
@@ -93,7 +153,7 @@ class SubtitleOffsetWriterTest {
         val errors = Collections.synchronizedList(mutableListOf<Throwable>())
         val writes = Collections.synchronizedList(mutableListOf<Long?>())
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val writer = SubtitleOffsetWriter(
+        val writer = KeyedSubtitleOffsetWriter<Long>(
             scope,
             persist = { _, offset ->
                 if (fail) throw IllegalStateException("fixture failure")
@@ -124,7 +184,7 @@ class SubtitleOffsetWriterTest {
         val writes = Collections.synchronizedList(mutableListOf<Long?>())
         val writerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         val sheetScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val writer = SubtitleOffsetWriter(writerScope, persist = { _, offset ->
+        val writer = KeyedSubtitleOffsetWriter<Long>(writerScope, persist = { _, offset ->
             started.complete(Unit)
             release.await()
             writes += offset
@@ -146,7 +206,7 @@ class SubtitleOffsetWriterTest {
     fun externalBindingResetDropsTheStaleOverlay(): Unit = runBlocking {
         val releaseWrite = CompletableDeferred<Unit>()
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val writer = SubtitleOffsetWriter(scope, persist = { _, _ -> releaseWrite.await() })
+        val writer = KeyedSubtitleOffsetWriter<Long>(scope, persist = { _, _ -> releaseWrite.await() })
         try {
             writer.step(trackId, -500L, -500L)
             assertEquals(-1000L, writer.displayedOffset(trackId, -500L))
@@ -164,7 +224,7 @@ class SubtitleOffsetWriterTest {
         val started = CompletableDeferred<Unit>()
         val writes = Collections.synchronizedList(mutableListOf<Long?>())
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val writer = SubtitleOffsetWriter(scope, persist = { _, offset ->
+        val writer = KeyedSubtitleOffsetWriter<Long>(scope, persist = { _, offset ->
             if (started.complete(Unit)) {
                 delay(5_000)
             }
@@ -190,7 +250,7 @@ class SubtitleOffsetWriterTest {
         val allowFirstReturn = CompletableDeferred<Unit>()
         val writes = Collections.synchronizedList(mutableListOf<Long?>())
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val writer = SubtitleOffsetWriter(scope, persist = { _, offset ->
+        val writer = KeyedSubtitleOffsetWriter<Long>(scope, persist = { _, offset ->
             writes += offset
             if (writes.size == 1) {
                 firstPersistStarted.complete(Unit)

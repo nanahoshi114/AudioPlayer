@@ -130,7 +130,7 @@ internal class PlaybackSubtitles(
         val selection = subtitles.selection.value
         val position = player.currentPosition.coerceAtLeast(0L)
         val cue = cues.getOrNull(cues.indexAt(position))
-        val line = cue?.line(chinese = selection.queueItemId != id || selection.chinese).orEmpty()
+        val line = cue?.line(if (selection.queueItemId == id) selection.displayMode else SubtitleDisplayMode.TRANSLATED).orEmpty()
         if (desktop == null && line.isNotBlank()) desktop = createDesktop()
         desktop?.show(
             DesktopSubtitleContent(

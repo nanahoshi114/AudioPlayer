@@ -10,10 +10,15 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,9 +27,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -32,36 +41,66 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ErrorState
+import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.LoadMoreOnScrollEnd
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.SelectionState
+import com.nanahoshi.audioplayer.ui.components.formatDuration
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
 import com.nanahoshi.audioplayer.ui.theme.Motion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.bilibili.BiliPart
+import com.nanahoshi.audioplayer.bilibili.BiliVideoDetails
 import com.nanahoshi.audioplayer.bilibili.FavFolder
 import com.nanahoshi.audioplayer.bilibili.FavVideo
+import com.nanahoshi.audioplayer.data.LocalAudio
+import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.graph
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+internal data class FavoriteVideoStats(
+    val savedCount: Int,
+    val downloadedCount: Int,
+    val activeCount: Int,
+    val totalParts: Int? = null,
+) {
+    val importedParts get() = savedCount
+    val unknownTotal get() = totalParts == null || totalParts <= 0 || totalParts < importedParts
+    val fullyImported get() = !unknownTotal && importedParts == totalParts
+}
 
 class FavoriteViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
@@ -74,12 +113,59 @@ class FavoriteViewModel(app: Application) : AndroidViewModel(app) {
     val importing = MutableStateFlow(false)
     val hasMore = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
+    private val knownPartCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    internal val videoStats: StateFlow<Map<String, FavoriteVideoStats>> = combine(
+        graph.db.tracks().observeAll(),
+        graph.downloads.observe(),
+        knownPartCounts,
+        videos,
+    ) { allTracks, allJobs, totals, visible ->
+        val appContext = getApplication<Application>()
+        val tracksByBvid = allTracks.filter { it.source == TrackSource.BILIBILI && !it.bvid.isNullOrBlank() }
+            .groupBy { it.bvid!! }
+        val jobsByBvid = allJobs.filter { it.source == TrackSource.BILIBILI.name && !it.workKey.isNullOrBlank() }
+            .groupBy { it.workKey!! }
+        val bvids = tracksByBvid.keys + jobsByBvid.keys + visible.map { it.bvid }
+        bvids.associateWith { bvid ->
+            val saved = tracksByBvid[bvid].orEmpty()
+            val videoJobs = jobsByBvid[bvid].orEmpty()
+            val active = videoJobs.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING }
+            val downloaded = (
+                saved.filter { LocalAudio.hasStoredCopy(appContext, it.localUri) }.map { it.cid.toString() } +
+                    videoJobs.filter { it.status == DownloadStatus.DONE && LocalAudio.hasStoredCopy(appContext, it.localPath) }
+                        .mapNotNull { it.fileKey }
+                ).toSet().size
+            FavoriteVideoStats(
+                savedCount = saved.mapNotNull { it.cid }.distinct().size,
+                downloadedCount = downloaded,
+                activeCount = active,
+                totalParts = totals[bvid],
+            )
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     private var nextPage = 1
     private var paging = false
     private var pagingJob: Job? = null
     private var generation = 0L
 
     init { reloadFolders() }
+
+    suspend fun trialParts(bvid: String): List<com.nanahoshi.audioplayer.bilibili.BiliPart> {
+        val parts = graph.bilibili.videoDetails(bvid).parts
+        knownPartCounts.value = knownPartCounts.value + (bvid to parts.size)
+        return parts
+    }
+
+    fun playPartTrial(part: com.nanahoshi.audioplayer.bilibili.BiliPart) {
+        val page = "https://www.bilibili.com/video/${part.bvid}"
+        graph.player.playTrial(
+            com.nanahoshi.audioplayer.dlsite.RemotePlayable(
+                part.title, part.artist, part.coverUrl, page, TrackSource.BILIBILI, page,
+                part.durationMs, part.bvid, part.cid.toString(),
+            ),
+            "bili:work:${part.bvid}",
+        )
+    }
 
     fun reloadFolders() {
         if (loading.value || opened.value != null) return
@@ -165,7 +251,8 @@ class FavoriteViewModel(app: Application) : AndroidViewModel(app) {
         selection.toggleAll(videos.value.map { it.bvid })
     }
 
-    fun importSelected(onDone: () -> Unit) {
+    fun importSelected() {
+        if (importing.value) return
         val bvids = selected.value.toList()
         if (bvids.isEmpty()) {
             graph.show(R.string.bilibili_select_video)
@@ -174,31 +261,63 @@ class FavoriteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             importing.value = true
             try {
-                val details = mutableListOf<com.nanahoshi.audioplayer.bilibili.BiliVideoDetails>()
+                val details = mutableListOf<BiliVideoDetails>()
                 val failed = mutableListOf<String>()
+                val failedBvids = mutableSetOf<String>()
                 for (bvid in bvids) {
-                    try { details += graph.bilibili.videoDetails(bvid) }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { failed += getApplication<Application>().getString(R.string.bilibili_part_read_failed, bvid) }
+                    try {
+                        details += graph.bilibili.videoDetails(bvid)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        failedBvids += bvid
+                        failed += getApplication<Application>().getString(R.string.bilibili_part_read_failed, bvid)
+                    }
                 }
-                if (details.isEmpty()) { graph.show(R.string.bilibili_no_importable_videos); return@launch }
+                if (details.isNotEmpty()) {
+                    knownPartCounts.value = knownPartCounts.value + details.associate { it.video.bvid to it.parts.size }
+                }
+                if (details.isEmpty()) {
+                    graph.show(R.string.bilibili_no_importable_videos)
+                    return@launch
+                }
                 val requests = graph.biliImportRequests.choose(details, failed) ?: return@launch
-                requests.forEach { graph.library.importBili(it) }
+                val requestedBvids = requests.map { it.video.bvid }.toSet()
+                details.filter { it.video.bvid !in requestedBvids }.forEach {
+                    failedBvids += it.video.bvid
+                }
+                val succeededBvids = mutableSetOf<String>()
+                for (request in requests) {
+                    try {
+                        graph.library.importBili(request)
+                        succeededBvids += request.video.bvid
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        failedBvids += request.video.bvid
+                    }
+                }
+                selection.removeAll(succeededBvids)
+                val failureCount = failedBvids.size
                 graph.show(
-                    if (failed.isEmpty()) TextRef.Res(R.string.online_added_to_library)
-                    else TextRef.Res(R.string.bilibili_added_with_failures, listOf(failed.size)),
+                    when {
+                        succeededBvids.isEmpty() -> TextRef.Res(R.string.bilibili_add_failed)
+                        failureCount == 0 -> TextRef.Res(R.string.online_added_to_library)
+                        else -> TextRef.Res(R.string.bilibili_added_with_failures, listOf(failureCount))
+                    },
                 )
-                onDone()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { graph.showError(failure, R.string.bilibili_add_failed) }
-            finally { importing.value = false }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                graph.showError(failure, R.string.bilibili_add_failed)
+            } finally {
+                importing.value = false
+            }
         }
     }
-
-
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel()) {
     val folders by viewModel.folders.collectAsStateWithLifecycle()
@@ -209,9 +328,33 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val hasMore by viewModel.hasMore.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+    val videoStats by viewModel.videoStats.collectAsStateWithLifecycle()
     val folder = opened
     val listState = key(folder?.id) { rememberLazyListState() }
     val loadError = error
+    val coroutineScope = rememberCoroutineScope()
+    var expandedBvids by remember(folder?.id) { mutableStateOf(emptySet<String>()) }
+    var partsCache by remember(folder?.id) { mutableStateOf<Map<String, List<BiliPart>>>(emptyMap()) }
+    var loadingParts by remember(folder?.id) { mutableStateOf(emptySet<String>()) }
+    var failedParts by remember(folder?.id) { mutableStateOf(emptySet<String>()) }
+
+    fun loadParts(bvid: String) {
+        if (bvid in loadingParts) return
+        loadingParts = loadingParts + bvid
+        failedParts = failedParts - bvid
+        coroutineScope.launch {
+            try {
+                val fetched = viewModel.trialParts(bvid)
+                partsCache = partsCache + (bvid to fetched)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failedParts = failedParts + bvid
+            } finally {
+                loadingParts = loadingParts - bvid
+            }
+        }
+    }
 
     BackHandler(enabled = folder != null) { viewModel.closeFolder() }
 
@@ -284,6 +427,7 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 items(videos, key = { it.bvid }) { video ->
+                    val stats = videoStats[video.bvid]
                     val checked = video.bvid in selected
                     val reduce = LocalReduceMotion.current
                     val containerColor by animateColorAsState(
@@ -291,19 +435,182 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
                         animationSpec = if (reduce) snap() else tween(Motion.short),
                         label = "favoriteVideoSelected",
                     )
-                    ListItem(
-                        headlineContent = { Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = { Text(video.author, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingContent = { CoverImage(video.coverUrl) },
-                        trailingContent = { Checkbox(checked = checked, onCheckedChange = null, enabled = !importing) },
-                        colors = ListItemDefaults.colors(containerColor = containerColor),
-                        modifier = Modifier.toggleable(
-                            value = checked,
-                            enabled = !importing,
-                            role = Role.Checkbox,
-                            onValueChange = { viewModel.toggle(video.bvid) },
-                        ),
-                    )
+                    val visibleStats = stats?.takeIf { it.importedParts > 0 || it.downloadedCount > 0 || it.activeCount > 0 }
+                    val isExpanded = video.bvid in expandedBvids
+                    Column(Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = { Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = if (video.author.isNotBlank() || visibleStats != null) {
+                                {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (video.author.isNotBlank()) {
+                                            Text(video.author, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (visibleStats != null) {
+                                            val colors = MaterialTheme.colorScheme
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (visibleStats.importedParts > 0) {
+                                                    if (!visibleStats.unknownTotal && visibleStats.totalParts != null) {
+                                                        LabelBadge(
+                                                            stringResource(
+                                                                R.string.bilibili_favorites_saved_parts_known,
+                                                                visibleStats.importedParts,
+                                                                visibleStats.totalParts,
+                                                            ),
+                                                            colors.onSurfaceVariant,
+                                                        )
+                                                    } else {
+                                                        LabelBadge(
+                                                            stringResource(
+                                                                R.string.bilibili_favorites_saved_parts_unknown,
+                                                                visibleStats.importedParts,
+                                                            ),
+                                                            colors.onSurfaceVariant,
+                                                        )
+                                                        LabelBadge(
+                                                            stringResource(R.string.bilibili_favorites_total_unknown),
+                                                            colors.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                                if (visibleStats.downloadedCount > 0) {
+                                                    LabelBadge(
+                                                        stringResource(R.string.bilibili_downloaded_parts, visibleStats.downloadedCount),
+                                                        colors.tertiary,
+                                                    )
+                                                }
+                                                if (visibleStats.activeCount > 0) {
+                                                    LabelBadge(
+                                                        stringResource(R.string.bilibili_active_parts, visibleStats.activeCount),
+                                                        colors.primary,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            leadingContent = { CoverImage(video.coverUrl) },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isExpanded) {
+                                                expandedBvids = expandedBvids - video.bvid
+                                            } else {
+                                                expandedBvids = expandedBvids + video.bvid
+                                                if (video.bvid !in partsCache) loadParts(video.bvid)
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = stringResource(R.string.a11y_bilibili_expand_parts),
+                                        )
+                                    }
+                                    Checkbox(checked = checked, onCheckedChange = null, enabled = !importing)
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = containerColor),
+                            modifier = Modifier.toggleable(
+                                value = checked,
+                                enabled = !importing,
+                                role = Role.Checkbox,
+                                onValueChange = { viewModel.toggle(video.bvid) },
+                            ),
+                        )
+                        if (isExpanded) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 24.dp, end = 16.dp, bottom = 8.dp),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = stringResource(R.string.bilibili_favorites_trial_hint),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                    val cachedParts = partsCache[video.bvid]
+                                    when {
+                                        video.bvid in loadingParts -> Text(
+                                            text = stringResource(R.string.bilibili_favorites_trial_loading),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                        video.bvid in failedParts -> Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.bilibili_favorites_trial_failed),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            AppOutlinedButton(
+                                                text = stringResource(R.string.common_retry),
+                                                onClick = { loadParts(video.bvid) },
+                                            )
+                                        }
+                                        cachedParts.isNullOrEmpty() -> Text(
+                                            text = stringResource(R.string.bilibili_no_parts),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                        else -> cachedParts.forEachIndexed { index, part ->
+                                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .clickable { viewModel.playPartTrial(part) }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.PlayArrow,
+                                                    contentDescription = stringResource(R.string.a11y_bilibili_play_part_trial),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "P${part.page} · ${part.title}",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (part.durationMs > 0L) {
+                                                        Text(
+                                                            text = formatDuration(part.durationMs),
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if (loadError != null) {
                     item("page-error") { ErrorState(loadError, onRetry = viewModel::loadMore) }
@@ -324,7 +631,7 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
                     } else {
                         stringResource(R.string.bilibili_favorites_add_count, selected.size)
                     },
-                    onClick = { viewModel.importSelected(onBack) },
+                    onClick = viewModel::importSelected,
                     enabled = !importing && selected.isNotEmpty(),
                     modifier = Modifier
                         .fillMaxWidth()

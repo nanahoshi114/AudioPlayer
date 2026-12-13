@@ -3,6 +3,8 @@ package com.nanahoshi.audioplayer.data.db
 import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
+import com.nanahoshi.audioplayer.data.LegacyAsmrHint
+import com.nanahoshi.audioplayer.data.LegacyAsmrIndex
 
 /** 按版本顺序排列的全部迁移；测试也应直接复用，避免各自复制遗漏。 */
 internal val DB_MIGRATIONS: Array<Migration>
@@ -31,7 +33,104 @@ internal val DB_MIGRATIONS: Array<Migration>
         MIGRATION_22_23,
         MIGRATION_23_24,
         MIGRATION_24_25,
+        MIGRATION_25_26,
+        MIGRATION_26_27,
     )
+
+private fun recoverAsmrQueueCodes(connection: SQLiteConnection) {
+    val pending = buildList {
+        connection.prepare("""
+            SELECT id, workno, fileKey FROM queue_items WHERE source = 'ASMR' AND trackId IS NULL
+            AND workSourceId IS NULL AND workno IS NOT NULL AND fileKey IS NOT NULL
+        """).use { q ->
+            while (q.step()) add(Triple(q.getLong(0), q.getText(1), q.getText(2)))
+        }
+    }
+    if (pending.isEmpty()) return
+    val index = LegacyAsmrIndex(buildList {
+        connection.prepare(LEGACY_ASMR_HINTS).use { q ->
+            while (q.step()) add(LegacyAsmrHint(q.getLong(0), q.getText(1), q.getText(2)))
+        }
+    })
+    connection.prepare("UPDATE queue_items SET workSourceId = ? WHERE id = ?").use { update ->
+        for ((id, work, file) in pending) {
+            val code = index.code(work, file) ?: continue
+            update.bindText(1, code)
+            update.bindLong(2, id)
+            update.step()
+            update.reset()
+        }
+    }
+}
+
+internal val MIGRATION_25_26 = object : Migration(25, 26) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE queue_items ADD COLUMN workSourceId TEXT")
+        recoverAsmrQueueCodes(connection)
+        connection.execSQL(
+            """
+            CREATE TABLE listening_progress (
+                contentKey TEXT NOT NULL,
+                workKey TEXT NOT NULL,
+                trackId INTEGER,
+                positionMs INTEGER NOT NULL,
+                durationMs INTEGER NOT NULL,
+                completed INTEGER NOT NULL,
+                lastPlayedAtMs INTEGER NOT NULL,
+                titleSnapshot TEXT NOT NULL,
+                subtitleSnapshot TEXT,
+                artworkUrlSnapshot TEXT,
+                sourceKind TEXT NOT NULL,
+                PRIMARY KEY(contentKey),
+                FOREIGN KEY(trackId) REFERENCES tracks(id) ON UPDATE NO ACTION ON DELETE SET NULL
+            )
+            """.trimIndent(),
+        )
+        connection.execSQL("CREATE INDEX index_listening_progress_workKey_lastPlayedAtMs ON listening_progress (workKey, lastPlayedAtMs)")
+        connection.execSQL("CREATE INDEX index_listening_progress_trackId ON listening_progress (trackId)")
+        connection.execSQL(
+            """
+            CREATE TABLE recent_playback (
+                workKey TEXT NOT NULL,
+                contentKey TEXT NOT NULL,
+                playedAtMs INTEGER NOT NULL,
+                titleSnapshot TEXT NOT NULL,
+                subtitleSnapshot TEXT,
+                artworkUrlSnapshot TEXT,
+                sourceKind TEXT NOT NULL,
+                PRIMARY KEY(workKey)
+            )
+            """.trimIndent(),
+        )
+        connection.execSQL("CREATE INDEX index_recent_playback_playedAtMs ON recent_playback (playedAtMs)")
+        connection.execSQL(
+            """
+            CREATE TABLE work_listening_prefs (
+                workKey TEXT NOT NULL,
+                lastContentKey TEXT,
+                lastFolderId INTEGER,
+                lastTrackId INTEGER,
+                defaultFolderId INTEGER,
+                defaultFolderKey TEXT,
+                playbackSpeed REAL,
+                updatedAtMs INTEGER NOT NULL,
+                PRIMARY KEY(workKey)
+            )
+            """.trimIndent(),
+        )
+        connection.execSQL(
+            """
+            CREATE TABLE subtitle_offset_prefs (
+                contentKey TEXT NOT NULL,
+                subtitleSourceKey TEXT NOT NULL,
+                offsetMs INTEGER NOT NULL,
+                updatedAtMs INTEGER NOT NULL,
+                PRIMARY KEY(contentKey, subtitleSourceKey)
+            )
+            """.trimIndent(),
+        )
+    }
+}
 
 internal val MIGRATION_24_25 = object : Migration(24, 25) {
     override fun migrate(connection: SQLiteConnection) {
@@ -393,5 +492,71 @@ private val MIGRATION_10_11 = object : Migration(10, 11) {
 private val MIGRATION_11_12 = object : Migration(11, 12) {
     override fun migrate(connection: SQLiteConnection) {
         connection.execSQL("ALTER TABLE `whisper_jobs` ADD COLUMN `model` TEXT")
+    }
+}
+internal val MIGRATION_26_27 = object : Migration(26, 27) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("""
+            CREATE TABLE user_bookmarks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                contentKey TEXT NOT NULL,
+                workKey TEXT NOT NULL,
+                positionMs INTEGER NOT NULL,
+                endPositionMs INTEGER,
+                note TEXT NOT NULL,
+                subtitleExcerpt TEXT,
+                createdAtMs INTEGER NOT NULL
+            )
+        """)
+        connection.execSQL("""
+            CREATE INDEX index_user_bookmarks_contentKey_positionMs
+            ON user_bookmarks (contentKey, positionMs)
+        """)
+        connection.execSQL("""
+            CREATE INDEX index_user_bookmarks_workKey_createdAtMs
+            ON user_bookmarks (workKey, createdAtMs)
+        """)
+        connection.execSQL("""
+            CREATE TABLE system_collections (
+                collectionType TEXT NOT NULL,
+                targetKey TEXT NOT NULL,
+                targetKind TEXT NOT NULL,
+                titleSnapshot TEXT NOT NULL,
+                subtitleSnapshot TEXT,
+                artworkUrlSnapshot TEXT,
+                sourceKind TEXT NOT NULL,
+                addedAtMs INTEGER NOT NULL,
+                PRIMARY KEY (collectionType, targetKey, targetKind)
+            )
+        """)
+        connection.execSQL("""
+            CREATE INDEX index_system_collections_collectionType_addedAtMs
+            ON system_collections (collectionType, addedAtMs)
+        """)
+        connection.execSQL("""
+            CREATE TABLE hidden_work_entries (
+                workKey TEXT NOT NULL,
+                targetKind TEXT NOT NULL,
+                targetKey TEXT NOT NULL,
+                hiddenAtMs INTEGER NOT NULL,
+                PRIMARY KEY (workKey, targetKind, targetKey)
+            )
+        """)
+        connection.execSQL("""
+            CREATE TABLE search_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                sourceScope TEXT NOT NULL,
+                query TEXT NOT NULL,
+                searchedAtMs INTEGER NOT NULL
+            )
+        """)
+        connection.execSQL("""
+            CREATE UNIQUE INDEX index_search_history_sourceScope_query
+            ON search_history (sourceScope, query)
+        """)
+        connection.execSQL("""
+            CREATE INDEX index_search_history_sourceScope_searchedAtMs
+            ON search_history (sourceScope, searchedAtMs)
+        """)
     }
 }

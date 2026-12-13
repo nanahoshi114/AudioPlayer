@@ -33,6 +33,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
 
+/** A changed local binding is deliberately retained until the next refresh. */
+internal data class JaRefreshProbe(
+    val missing: Set<Pair<Long, String?>>,
+    val readablePaths: Set<String>,
+    val checkedPaths: Set<String>,
+)
+
 /** 负责三来源作品的建立、刷新与 Japanese ASMR 篇目同步。 */
 internal class LibraryWorkImporter(private val repo: LibraryRepository) {
     private val db get() = repo.db
@@ -222,7 +229,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
     }
 
     private suspend fun restoreOriginalCopy(sourceId: String, expectedRootId: Long? = null) {
-        val key = runCatching { DlsiteClient.canonicalWorkno(sourceId) }.getOrNull() ?: return
+        val key = sourceId.takeIf(WorkIds::matches) ?: return
         val saved = db.dlsiteOriginals().work(key) ?: return
         val entries = db.dlsiteOriginals().entries(key)
         if (!isOriginalWorkIntact(entries)) return
@@ -235,16 +242,29 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
         work.facts(), work.coverUrl, work, emptyList(), emptyList(), prefer = TrackSource.ASMR, playChecked = false,
     )
 
+    suspend fun probeJaRefresh(postId: String, cleanup: Boolean): JaRefreshProbe = withContext(Dispatchers.IO) {
+        val missing = if (cleanup) {
+            val ids = db.japaneseAsmr().mediaForPost(postId).mapNotNull { it.trackId }
+            ids.chunked(500).flatMap { db.tracks().getByIds(it) }
+                .filter { it.biliLocalCache(context) == null }.mapTo(mutableSetOf()) { it.id to it.localUri }
+        } else emptySet()
+        val paths = db.downloads().finishedForWork(TrackSource.JAPANESE_ASMR.name, postId)
+            .mapNotNull { it.localPath }.toSet()
+        JaRefreshProbe(missing, paths.filterTo(mutableSetOf()) { LocalAudio.hasStoredCopy(context, it) }, paths)
+    }
+
     suspend fun refreshJapaneseAsmrPost(
         postId: String,
         rootId: Long,
         cleanup: Boolean,
         article: JaArticle? = null,
+        probe: JaRefreshProbe? = null,
         currentQueueId: () -> Long = { -1 },
     ): LibraryRepository.JaRefreshResult = withContext(Dispatchers.IO) {
         val dao = db.japaneseAsmr()
         val expected = dao.post(postId)?.takeIf { it.rootFolderId == rootId } ?: error(PersistedErrors.JA_POST_REMOVED)
         val updated = article ?: japaneseAsmr.article(postId, expected.rj, refresh = true)
+        val copies = probe ?: probeJaRefresh(postId, cleanup)
         if (!(updated.post.postId == postId && updated.post.rj.equals(expected.rj, ignoreCase = true))) throw UserFacingException(TextRef.Res(R.string.library_ja_post_id_changed))
         repo.workImportLock.withLock {
             withContext(NonCancellable) {
@@ -256,7 +276,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                     val rows = dao.mediaForPost(postId)
                     val matches = resolveStoredJaMatches(updated, postId, dao)
                     val visible = updated.media.map { it.key }.toSet()
-                    val sync = if (updated.media.isEmpty()) null else fillJapaneseAsmrArticle(requireNotNull(root), updated)
+                    val sync = if (updated.media.isEmpty()) null else fillJapaneseAsmrArticle(requireNotNull(root), updated, copies)
                     if (updated.media.isEmpty()) {
                         repo.persistJapaneseChapterSnapshotNow(postId, expected.rj, updated.workChapters)
                     }
@@ -290,7 +310,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                                 }
                                 val related = queue.filter { it.trackId == track.id }.map { it.queueItemId }
                                 val onlineRelated = online.filter { media.mediaKey in candidates.getValue(it.queueItemId).mediaKeys }
-                                if (track.biliLocalCache(context) != null ||
+                                if ((track.id to track.localUri) !in copies.missing ||
                                     onlineRelated.any { candidates.getValue(it.queueItemId).ambiguous }
                                 ) continue
                                 val listItems = db.playlists().itemsForTrack(track.id)
@@ -310,8 +330,8 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                         val cachedKeys = if (online.isEmpty()) emptySet() else db.downloads()
                             .finishedForWork(TrackSource.JAPANESE_ASMR.name, postId)
                             .mapNotNull { job ->
-                                val file = job.localPath?.let(::File)
-                                job.fileKey?.takeIf { file != null && file.isFile && file.length() > 0 }
+                                val path = job.localPath ?: return@mapNotNull null
+                                job.fileKey?.takeIf { path !in copies.checkedPaths || path in copies.readablePaths }
                             }.toSet()
                         val removableOnline = online.filter { item ->
                             val old = candidates.getValue(item.queueItemId)
@@ -487,7 +507,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
                 throw failure
             }
         }
-        val old = db.dlsiteOriginals().work(DlsiteClient.canonicalWorkno(facts.sourceId))
+        val old = db.dlsiteOriginals().work(facts.sourceId)
         if (old != null && old.rootFolderId != id) restoreOriginalCopy(facts.sourceId, id)
         id
     }
@@ -507,7 +527,9 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
         previous?.chapterState, previous?.chapters, previous?.chapterMediaKey,
     )
 
-    private suspend fun fillJapaneseAsmrArticle(root: FolderEntity, article: JaArticle): LibraryRepository.JapaneseAsmrImport {
+    private suspend fun fillJapaneseAsmrArticle(
+        root: FolderEntity, article: JaArticle, probe: JaRefreshProbe? = null,
+    ): LibraryRepository.JapaneseAsmrImport {
         val dao = db.japaneseAsmr()
         val post = article.post
         val anySaved = dao.post(post.postId)
@@ -555,7 +577,7 @@ internal class LibraryWorkImporter(private val repo: LibraryRepository) {
             val saved = old[key]?.trackId?.let { db.tracks().getById(it) }
             val title = if (media.hasTitle) media.title else saved?.title ?: old[key]?.title ?: media.title
             val availablePath = downloaded[key].orEmpty().firstNotNullOfOrNull { it.localPath?.takeIf { path ->
-                File(path).let { file -> file.isFile && file.length() > 0 }
+                probe?.readablePaths?.contains(path) ?: File(path).let { file -> file.isFile && file.length() > 0 }
             } }?.takeIf { db.tracks().findByLocalUri(it) == null }
             val track = saved?.copy(title = title, coverUri = entry.coverUri, folderId = destination,
                 localUri = saved.localUri ?: availablePath) ?: TrackEntity(

@@ -1,5 +1,8 @@
 package com.nanahoshi.audioplayer.ui.library
 
+import com.nanahoshi.audioplayer.data.HiddenEntries
+import com.nanahoshi.audioplayer.data.workEntryIndex
+import com.nanahoshi.audioplayer.data.db.*
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.validWorkPath
 import com.nanahoshi.audioplayer.data.db.FolderEntity
@@ -60,6 +63,53 @@ class WorkFolderLocationTest {
         assertEquals(listOf(root, parent), validWorkPath(ids, folders, TrackSource.DLSITE, originals))
         assertEquals(listOf(root), validWorkPath(ids, folders, TrackSource.ASMR, originals))
         assertEquals(listOf(root, parent, child), validWorkPath(ids, folders, TrackSource.DLSITE))
+    }
+
+    @Test fun forwardOnlyPreservesAncestorsAndConsumesBack() {
+        val start = WorkFolderLocation(listOf(root)).enter(a)
+        val one = LibraryListing(listOf(b), emptyList())
+        val deep = start.passThroughSingleChild(one, true)
+            .passThroughSingleChild(one.copy(folders = listOf(c)), true)
+        assertEquals(listOf(root, a, b, c), deep.path)
+        val back = deep.ancestor(b.id)
+        assertSame(back, back.passThroughSingleChild(one.copy(folders = listOf(c)), true))
+        val crumb = deep.ancestor(a.id)
+        assertSame(crumb, crumb.passThroughSingleChild(one, true))
+        assertEquals(deep.path, crumb.enter(b).enter(c).path)
+    }
+
+    @Test fun rejectsUnloadedSiblingsFilesHiddenSubtitlesAudioCyclesAndSourceChanges() {
+        val start = WorkFolderLocation(listOf(root)).move(listOf(root), TrackSource.ASMR).enter(a)
+        val one = LibraryListing(listOf(b), emptyList())
+        val audio = TrackEntity(6, TrackSource.ASMR, "a", null, 0, null, null, null, null, null, 0)
+        val file = LibraryFileEntity(5, a.id, "f", FileKind.TEXT, "", 0, 1, "k")
+        assertSame(start, start.passThroughSingleChild(one, false))
+        assertSame(start, start.passThroughSingleChild(one, true, setOf(b.id)))
+        for (blocked in listOf(
+            one.copy(folders = emptyList()), one.copy(folders = listOf(b, c)),
+            one.copy(hiddenSubtitleCount = 1), one.copy(entries = listOf(LibraryEntry.Audio(audio))),
+            one.copy(entries = listOf(LibraryEntry.File(file))),
+            one.copy(folders = listOf(root.copy(parentId = a.id))),
+            one.copy(folders = listOf(b.copy(contentSource = "DLSITE"))),
+            one.copy(folders = listOf(b.copy(parentId = root.id))),
+        )) assertSame(start, start.passThroughSingleChild(blocked, true))
+    }
+
+    @Test fun defaultRebindsByKeyButRejectsMovedAmbiguousHiddenOrCrossSource() {
+        val work = root.copy(asmrSourceId = "RJ000001")
+        val child = a.copy(contentSource = "ASMR")
+        val tree = workEntryIndex(work, listOf(child))
+        val pref = WorkListeningPrefEntity(tree.workKey, defaultFolderId = a.id,
+            defaultFolderKey = tree.folders.getValue(a.id).key, updatedAtMs = 1)
+        val replacement = child.copy(id = 9)
+        fun resolve(vararg folders: FolderEntity) = workEntryIndex(work, folders.toList())
+            .defaultPath(pref, TrackSource.ASMR, HiddenEntries())
+        assertEquals(listOf(work, replacement), resolve(replacement))
+        assertEquals(listOf(work), resolve(child, replacement))
+        assertEquals(listOf(work), resolve())
+        assertEquals(listOf(work), resolve(child.copy(parentId = 8)))
+        assertEquals(listOf(work), tree.defaultPath(pref, TrackSource.DLSITE, HiddenEntries()))
+        assertEquals(listOf(work), tree.defaultPath(pref, null, HiddenEntries(folders = setOf(a.id))))
     }
 
     private fun folder(id: Long, parent: Long?) = FolderEntity(

@@ -1,9 +1,5 @@
 package com.nanahoshi.audioplayer
 
-import android.Manifest
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -19,12 +15,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavController
 import com.nanahoshi.audioplayer.data.ClipboardImportStage
-import com.nanahoshi.audioplayer.ui.components.InfoNoticeDialog
 import com.nanahoshi.audioplayer.ui.components.openJapaneseAsmrInBrowser
 import com.nanahoshi.audioplayer.ui.importing.ClipboardImportDialog
 import com.nanahoshi.audioplayer.ui.importing.ClipboardImportViewModel
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 
-/** 全局对话框、提示条队列及通知权限请求；与具体页面无关。 */
+/** 全局对话框及提示条队列；与具体页面无关。 */
 @Composable
 internal fun AppGlobalOverlays(
     navController: NavController,
@@ -39,21 +35,12 @@ internal fun AppGlobalOverlays(
     val message by messages.collectAsStateWithLifecycle()
     val biliImportPrompt by graph.biliImportRequests.prompt.collectAsStateWithLifecycle()
     com.nanahoshi.audioplayer.ui.bilibili.BiliImportDialog(graph.biliImportRequests, biliImportPrompt)
-    val sleepFinished by graph.player.sleepFinished
-        .collectAsStateWithLifecycle()
     val clipboardController = clipboardImport.controller
+    val notificationPermission = rememberNotificationPermissionRequester()
     val pendingLookup = clipboardController.pendingLookup
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val clipboardLookupHint = stringResource(R.string.clipboard_lookup_hint)
     val clipboardLookupAction = stringResource(R.string.clipboard_lookup_action)
-    val notificationPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
         val long = text.length > 30 || text.count { it == '；' || it == '。' } >= 2
@@ -72,8 +59,8 @@ internal fun AppGlobalOverlays(
         snackbar.showSnackbar(resources.getString(failure.messageRes), withDismissAction = true, duration = SnackbarDuration.Long)
         graph.player.dismissJaPlaybackFailure(failure)
     }
-    LaunchedEffect(pendingLookup, sleepFinished, lifecycle) {
-        if (pendingLookup == null || sleepFinished) return@LaunchedEffect
+    LaunchedEffect(pendingLookup, lifecycle) {
+        if (pendingLookup == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val result = snackbar.showSnackbar(
                 message = clipboardLookupHint,
@@ -84,18 +71,16 @@ internal fun AppGlobalOverlays(
             clipboardController.resolveLookup(pendingLookup, confirmed = result == SnackbarResult.ActionPerformed)
         }
     }
-    if (sleepFinished) {
-        InfoNoticeDialog(
-            message = stringResource(R.string.sleep_timer_finished),
-            confirmLabel = stringResource(R.string.player_got_it),
-            onDismiss = graph.player::acknowledgeSleepFinished,
-            dismissOnOutside = false,
-        )
-    }
-    if (!sleepFinished && biliImportPrompt == null) clipboardController.state?.takeUnless {
+    if (biliImportPrompt == null) clipboardController.state?.takeUnless {
         it.stage == ClipboardImportStage.CHOOSING_BILI_PARTS
     }?.let { state ->
-        ClipboardImportDialog(state, clipboardController::dismiss, clipboardController::confirm) openDetails@{ workno ->
+        ClipboardImportDialog(
+            state = state,
+            onDismiss = clipboardController::dismiss,
+            onConfirm = clipboardImport::confirm,
+            onPlayNow = clipboardImport::playNow,
+            onWatchLaterDownload = { notificationPermission.run { clipboardImport.watchLaterAndDownload() } },
+        ) openDetails@{ workno ->
             if (state.busy || clipboardController.state !== state) return@openDetails
             val article = state.preview.jaArticle?.post
             val external = state.preview.jaBrowserUrl

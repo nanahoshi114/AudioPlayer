@@ -249,6 +249,7 @@ data class QueueItemEntity(
     val fileKey: String? = null,
     val mediaKind: String? = null,
     val mediaPathHash: String? = null,
+    val workSourceId: String? = null,
 )
 
 @Entity(tableName = "playback_state")
@@ -278,6 +279,10 @@ data class QueuedTrack(
     val youtubeVideoId: String? = null,
     val mediaKind: String? = null,
     val mediaPathHash: String? = null,
+    val workSourceId: String? = null,
+    val folderId: Long? = null,
+    val fileHash: String? = null,
+    val asmrWorkId: Long? = null,
 ) {
     fun toTrack() = TrackEntity(
         id = trackId ?: 0L,
@@ -291,6 +296,10 @@ data class QueuedTrack(
         cid = cid,
         page = page,
         addedAt = 0,
+        folderId = folderId,
+        fileHash = fileHash,
+        asmrWorkId = asmrWorkId,
+        remoteUrl = remoteUrl,
         youtubeVideoId = youtubeVideoId,
     )
 }
@@ -311,6 +320,8 @@ data class PlaylistTrack(
     val youtubeVideoId: String? = null,
     val folderId: Long? = null,
     val remoteUrl: String? = null,
+    val fileHash: String? = null,
+    val asmrWorkId: Long? = null,
 ) {
     fun toTrack() = TrackEntity(
         id = trackId,
@@ -324,6 +335,9 @@ data class PlaylistTrack(
         cid = cid,
         page = page,
         addedAt = 0,
+        folderId = folderId,
+        fileHash = fileHash,
+        asmrWorkId = asmrWorkId,
         remoteUrl = remoteUrl,
         youtubeVideoId = youtubeVideoId,
     )
@@ -412,4 +426,123 @@ data class DlsiteOriginalEntryEntity(
     val trackId: Long? = null,
     val fileId: Long? = null,
     val folderId: Long? = null,
+)
+
+
+@Entity(
+    tableName = "listening_progress",
+    foreignKeys = [
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.SET_NULL,
+        ),
+    ],
+    indices = [Index(value = ["workKey", "lastPlayedAtMs"]), Index(value = ["trackId"])],
+)
+data class ListeningProgressEntity(
+    @PrimaryKey val contentKey: String,
+    val workKey: String,
+    val trackId: Long? = null,
+    val positionMs: Long,
+    val durationMs: Long,
+    val completed: Boolean,
+    val lastPlayedAtMs: Long,
+    val titleSnapshot: String,
+    val subtitleSnapshot: String? = null,
+    val artworkUrlSnapshot: String? = null,
+    val sourceKind: String,
+)
+
+@Entity(
+    tableName = "recent_playback",
+    indices = [Index(value = ["playedAtMs"])],
+)
+data class RecentPlaybackEntity(
+    @PrimaryKey val workKey: String,
+    val contentKey: String,
+    val playedAtMs: Long,
+    val titleSnapshot: String,
+    val subtitleSnapshot: String? = null,
+    val artworkUrlSnapshot: String? = null,
+    val sourceKind: String,
+)
+
+@Entity(
+    tableName = "work_listening_prefs",
+)
+data class WorkListeningPrefEntity(
+    @PrimaryKey val workKey: String,
+    val lastContentKey: String? = null,
+    val lastFolderId: Long? = null,
+    val lastTrackId: Long? = null,
+    val defaultFolderId: Long? = null,
+    val defaultFolderKey: String? = null,
+    val playbackSpeed: Float? = null,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "subtitle_offset_prefs",
+    primaryKeys = ["contentKey", "subtitleSourceKey"],
+)
+data class SubtitleOffsetPrefEntity(
+    val contentKey: String,
+    val subtitleSourceKey: String,
+    val offsetMs: Long,
+    val updatedAtMs: Long,
+)
+
+@Entity(
+    tableName = "user_bookmarks",
+    indices = [Index(value = ["contentKey", "positionMs"]), Index(value = ["workKey", "createdAtMs"])],
+)
+data class UserBookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val contentKey: String,
+    val workKey: String,
+    val positionMs: Long,
+    val endPositionMs: Long? = null,
+    val note: String,
+    val subtitleExcerpt: String? = null,
+    val createdAtMs: Long,
+)
+
+@Entity(
+    tableName = "system_collections",
+    primaryKeys = ["collectionType", "targetKey", "targetKind"],
+    indices = [Index(value = ["collectionType", "addedAtMs"])],
+)
+data class SystemCollectionEntity(
+    val collectionType: String,
+    val targetKey: String,
+    val targetKind: String,
+    val titleSnapshot: String,
+    val subtitleSnapshot: String? = null,
+    val artworkUrlSnapshot: String? = null,
+    val sourceKind: String,
+    val addedAtMs: Long,
+)
+
+@Entity(
+    tableName = "hidden_work_entries",
+    primaryKeys = ["workKey", "targetKind", "targetKey"],
+)
+data class HiddenWorkEntryEntity(
+    val workKey: String,
+    val targetKind: String,
+    val targetKey: String,
+    val hiddenAtMs: Long,
+)
+
+@Entity(
+    tableName = "search_history",
+    indices = [Index(value = ["sourceScope", "query"], unique = true), Index(value = ["sourceScope", "searchedAtMs"])],
+)
+data class SearchHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceScope: String,
+    val query: String,
+    val searchedAtMs: Long,
 )

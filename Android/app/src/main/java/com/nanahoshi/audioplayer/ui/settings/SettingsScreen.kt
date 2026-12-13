@@ -9,24 +9,35 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -45,6 +57,7 @@ import com.nanahoshi.audioplayer.data.whisperModelLabel
 import com.nanahoshi.audioplayer.data.DOWNLOAD_CONCURRENCY_OPTIONS
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,6 +69,7 @@ fun SettingsScreen(
     onOpenCache: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenAccounts: () -> Unit = {},
     onBack: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -64,7 +78,11 @@ fun SettingsScreen(
     val desktop by viewModel.subtitleDisplay.desktop.collectAsStateWithLifecycle()
     val crossSourceFallback by viewModel.subtitleDisplay.crossSourceFallback.collectAsStateWithLifecycle()
     val downloadConcurrency by viewModel.downloadPreferences.maxConcurrentDownloads.collectAsStateWithLifecycle()
+    val resumeProgressEnabled by viewModel.privacyPreferences.resumeProgressEnabled.collectAsStateWithLifecycle()
+    val recentHistoryEnabled by viewModel.privacyPreferences.recentHistoryEnabled.collectAsStateWithLifecycle()
+    val searchHistoryEnabled by viewModel.privacyPreferences.searchHistoryEnabled.collectAsStateWithLifecycle()
     var choosingDownloadConcurrency by rememberSaveable { mutableStateOf(false) }
+    var confirmingClearRecent by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val overlayPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         viewModel.subtitleDisplay.enableDesktop(Settings.canDrawOverlays(context))
@@ -95,6 +113,13 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_theme_color_title),
                         summary = appearanceSummary(appearance),
                         onClick = onOpenAppearance,
+                    )
+                    HorizontalDivider()
+                    SettingsNavigationRow(
+                        icon = { Icon(Icons.Default.ManageAccounts, contentDescription = null) },
+                        title = stringResource(R.string.settings_accounts_title),
+                        summary = stringResource(R.string.settings_accounts_summary),
+                        onClick = onOpenAccounts,
                     )
                 }
             }
@@ -184,6 +209,65 @@ fun SettingsScreen(
                     )
                 }
             }
+            item(key = "privacy-title") {
+                SettingsSectionTitle(
+                    title = stringResource(R.string.settings_section_privacy),
+                    modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+                )
+            }
+            item(key = "privacy") {
+                SettingsGroup {
+                    SettingsSwitchRow(
+                        icon = { Icon(Icons.Default.Restore, contentDescription = null) },
+                        title = stringResource(R.string.settings_privacy_resume_progress_title),
+                        summary = stringResource(R.string.settings_privacy_resume_progress_summary),
+                        checked = resumeProgressEnabled,
+                        onCheckedChange = viewModel.privacyPreferences::setResumeProgressEnabled,
+                    )
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        icon = { Icon(Icons.Default.History, contentDescription = null) },
+                        title = stringResource(R.string.settings_privacy_recent_history_title),
+                        summary = stringResource(R.string.settings_privacy_recent_history_summary),
+                        checked = recentHistoryEnabled,
+                        onCheckedChange = viewModel.privacyPreferences::setRecentHistoryEnabled,
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                text = stringResource(R.string.settings_privacy_clear_recent_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        supportingContent = {
+                            Text(stringResource(R.string.settings_privacy_clear_recent_summary))
+                        },
+                        leadingContent = {
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable(enabled = !viewModel.clearingRecentHistory) {
+                                confirmingClearRecent = true
+                            },
+                    )
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        icon = { Icon(Icons.AutoMirrored.Filled.ManageSearch, contentDescription = null) },
+                        title = stringResource(R.string.settings_privacy_search_history_title),
+                        summary = stringResource(R.string.settings_privacy_search_history_summary),
+                        checked = searchHistoryEnabled,
+                        onCheckedChange = viewModel.privacyPreferences::setSearchHistoryEnabled,
+                    )
+                }
+            }
             item(key = "app-title") {
                 SettingsSectionTitle(
                     title = stringResource(R.string.settings_section_app),
@@ -218,6 +302,21 @@ fun SettingsScreen(
             onDismiss = { choosingDownloadConcurrency = false },
         )
     }
+    if (confirmingClearRecent) {
+        ConfirmActionDialog(
+            title = stringResource(R.string.settings_privacy_clear_recent_confirm_title),
+            message = stringResource(R.string.settings_privacy_clear_recent_confirm_message),
+            confirmLabel = stringResource(R.string.settings_privacy_clear_recent_confirm_action),
+            destructive = true,
+            enabled = !viewModel.clearingRecentHistory,
+            onConfirm = {
+                viewModel.clearRecentHistory {
+                    confirmingClearRecent = false
+                }
+            },
+            onDismiss = { confirmingClearRecent = false },
+        )
+    }
 }
 
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
@@ -225,9 +324,12 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val limitBytes = graph.cache.limitBytes
     val appearance = graph.appearance.state
     val downloadPreferences = graph.downloads.preferences
+    val privacyPreferences = graph.privacyPreferences
     internal val subtitleDisplay = graph.subtitleDisplay
     internal val version = installedAppVersion(app)
     var usedBytes by mutableStateOf<Long?>(null)
+        private set
+    var clearingRecentHistory by mutableStateOf(false)
         private set
 
     fun whisperLabel(): String = whisperModelLabel(getApplication<Application>(), graph.credentials.resolvedWhisperModel())
@@ -239,6 +341,24 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     internal fun reportOverlaySettingsUnavailable() {
         graph.show(R.string.settings_overlay_permission_failed)
+    }
+
+    fun clearRecentHistory(onDone: () -> Unit = {}) {
+        if (clearingRecentHistory) return
+        clearingRecentHistory = true
+        graph.launchGuarded(
+            scope = viewModelScope,
+            fallback = R.string.settings_privacy_clear_recent_failed,
+            onFinally = {
+                clearingRecentHistory = false
+                onDone()
+            },
+        ) {
+            withContext(Dispatchers.IO) {
+                graph.listeningProgress.clearRecentHistory()
+            }
+            graph.show(R.string.settings_privacy_recent_cleared)
+        }
     }
 
     fun refreshUsage() {

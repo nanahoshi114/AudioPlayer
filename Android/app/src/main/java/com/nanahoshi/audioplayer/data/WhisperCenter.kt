@@ -220,10 +220,11 @@ class WhisperCenter internal constructor(
         model: String,
         forceRegenerate: Boolean = false,
         requestedAt: Long = System.currentTimeMillis(),
+        authorization: WhisperExecutionAuthorization? = null,
     ): WhisperStart =
         submitStart { submission ->
             val file = existingFile(row) ?: return@submitStart WhisperStart.Unavailable
-            pipeline.startWithFile(row, file, translate, model, submission, forceRegenerate, requestedAt)
+            pipeline.startWithFile(row, file, translate, model, submission, forceRegenerate, requestedAt, authorization)
         }
 
     internal suspend fun submitStart(
@@ -263,11 +264,13 @@ class WhisperCenter internal constructor(
 
     internal inner class Submission(val audio: AudioPreparation?) {
         private var handoff: PendingHandoff? = null
+        var verifyAuthorization: () -> Unit = {}
 
         suspend fun enqueueTranscription(write: suspend () -> Long?): Boolean =
             subtitles.generatedWriteLock.withLock {
                 coroutineContext.ensureActive()
                 withContext(NonCancellable) {
+                    verifyAuthorization()
                     val id = write() ?: return@withContext false
                     register(id, isTranslation = false)
                     true
@@ -340,7 +343,8 @@ class WhisperCenter internal constructor(
         dlsiteMode: DlsiteDownloadMode,
         forceRegenerate: Boolean = false,
         requestedAt: Long = System.currentTimeMillis(),
-    ): WhisperStart = pipeline.startAfterDownload(row, translate, model, dlsiteMode, forceRegenerate, requestedAt)
+        authorization: WhisperExecutionAuthorization? = null,
+    ): WhisperStart = pipeline.startAfterDownload(row, translate, model, dlsiteMode, forceRegenerate, requestedAt, authorization)
 
     suspend fun needsDlsiteDownloadChoice(job: WhisperJobEntity): Boolean = pipeline.needsDlsiteDownloadChoice(job)
 

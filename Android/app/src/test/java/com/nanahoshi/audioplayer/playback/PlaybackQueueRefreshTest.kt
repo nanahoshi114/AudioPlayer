@@ -158,4 +158,13 @@ class PlaybackQueueRefreshTest {
 
     private fun replaceJaLocal(old: String, candidate: String, persisted: String?): Boolean =
         shouldApplyQueueMediaReplacement(old, null, true, false, candidate, null, persisted)
+
+    @Test fun refreshAndCompletionAreOccurrenceScoped() {
+        val changed = ja.copy(workSourceId = "123")
+        assertNotEquals(queueRefreshSnapshot(listOf(ja)), queueRefreshSnapshot(listOf(changed)))
+        assertFalse(naturalEndAllowed(-1, 0, null))
+        assertFalse(naturalEndAllowed(1, 30000, 1L to 30000L))
+        assertTrue(naturalEndAllowed(1, 30000, 1L to 29000L))
+        assertTrue(naturalEndAllowed(2, 30000, 1L to 30000L))
+    }
 }

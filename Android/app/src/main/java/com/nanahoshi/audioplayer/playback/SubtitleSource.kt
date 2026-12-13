@@ -59,6 +59,15 @@ enum class SubtitleSourceKind { NONE, GENERATED, LIBRARY_FILE, EXTERNAL_URI, APP
 
 enum class SubtitleLanguageDeleteResult { DELETED, BUSY, NOT_APPLICABLE, FAILED }
 
+data class SubtitleOffsetKey(
+    val contentKey: String,
+    val subtitleSourceKey: String,
+    val trackId: Long? = null,
+    val bindingId: Long? = null,
+    val bindingVersion: Long? = null,
+    val automatic: Boolean = false,
+)
+
 data class LoadedSubtitles(
     val cues: List<SubtitleCue>,
     val generatedEmpty: Boolean,
@@ -76,6 +85,7 @@ data class LoadedSubtitles(
     internal val unshiftedCues: List<SubtitleCue> = cues,
     /** 用户明确关闭了本曲目字幕，界面据此隐藏生成入口并提示可重新开启。 */
     val disabledByUser: Boolean = false,
+    val offsetKey: SubtitleOffsetKey? = null,
 ) {
     val canTranslate: Boolean = canGenerateTranslation(unshiftedCues, language)
 }
@@ -134,10 +144,7 @@ class SubtitleSource(
                 when (val state = generatedState(row)) {
                     is GeneratedState.Ready -> {
                         val loaded = loadedGenerated(state.fingerprint, state.document)
-                        val offset = binding?.offsetMs ?: 0L
-                        return@withContext loaded.copy(
-                            cues = offsetCues(loaded.cues, offset), hasManualBinding = binding != null, appliedOffsetMs = offset,
-                        )
+                        return@withContext resolveOffset(row, loaded.copy(hasManualBinding = binding != null), binding)
                     }
                     GeneratedState.Corrupt -> {
                         generatedNotice = context.getString(R.string.player_error_generated_subtitles_corrupt)

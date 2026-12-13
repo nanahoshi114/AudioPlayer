@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.ui.components
 
+import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -9,18 +10,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * 串行化每个曲目的字幕时间轴微调写入，同时保持界面乐观更新。
+ * 按内容与字幕来源串行化时间轴微调写入，同时保持界面乐观更新。
  *
  * 字幕选择弹层不能用自身的 composition scope 调用 `setOffsetMs`：弹层一关闭写入就被取消，
- * 而每次点击都从数据库重读已落盘值会在 Room 回流前丢掉增量。这里按曲目保存一个待写入值，
+ * 而每次点击都从数据库重读已落盘值会在 Room 回流前丢掉增量。这里按来源键保存一个待写入值，
  * 用长生命周期 scope 串行写盘，并始终以最新值收尾。
  *
  * 纯 Kotlin + kotlinx.coroutines 实现，不依赖 Android UI，便于 JVM 单测。
  */
-internal class SubtitleOffsetWriter(
+internal class KeyedSubtitleOffsetWriter<K : Any>(
     private val scope: CoroutineScope,
-    private val persist: suspend (trackId: Long, offsetMs: Long?) -> Unit,
+    private val persist: suspend (trackId: K, offsetMs: Long?) -> Unit = { _, _ -> },
     private val onError: (Throwable) -> Unit = {},
+    private val debounceMs: Long = 0,
+    private val supersedes: (K, K) -> Boolean = { _, _ -> false },
+    private val tryPersist: (suspend (trackId: K, offsetMs: Long?) -> Boolean)? = null,
 ) {
     private class TrackState(settled: Long) {
         /** 用户最后一次要求显示的值。 */
@@ -55,23 +59,23 @@ internal class SubtitleOffsetWriter(
     }
 
     private val lock = Any()
-    private val tracks = mutableMapOf<Long, TrackState>()
-    private val _pendingOffsets = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    private val tracks = mutableMapOf<K, TrackState>()
+    private val _pendingOffsets = MutableStateFlow<Map<K, Long>>(emptyMap())
 
-    /** 尚未被已落盘值确认的乐观偏移；key 为曲目 id。 */
-    val pendingOffsets: StateFlow<Map<Long, Long>> = _pendingOffsets.asStateFlow()
+    /** 尚未被已落盘值确认的乐观偏移；key 包含内容、字幕来源及绑定版本。 */
+    val pendingOffsets: StateFlow<Map<K, Long>> = _pendingOffsets.asStateFlow()
 
     /** 在已落盘值基础上叠加一次增量，立即返回新的乐观值。 */
-    fun step(trackId: Long, settledOffsetMs: Long, deltaMs: Long): Long =
+    fun step(trackId: K, settledOffsetMs: Long, deltaMs: Long): Long =
         change(trackId, settledOffsetMs) { current -> current + deltaMs }
 
-    /** 归零（落盘为 null，与字幕关联表的既有约定一致）。 */
-    fun reset(trackId: Long, settledOffsetMs: Long): Long = change(trackId, settledOffsetMs) { 0L }
+    /** 归零：界面值为 0，回调传 null，来源偏好持久化为 0 以覆盖旧绑定偏移。 */
+    fun reset(trackId: K, settledOffsetMs: Long): Long = change(trackId, settledOffsetMs) { 0L }
 
     /**
      * 在切换或解除字幕关联时放弃尚未完成的时间轴微调，避免旧偏移写回新关联或残留在界面上。
      */
-    fun clear(trackId: Long) {
+    fun clear(trackId: K) {
         val jobToCancel = synchronized(lock) {
             val state = tracks[trackId] ?: return
             state.epoch += 1
@@ -91,7 +95,7 @@ internal class SubtitleOffsetWriter(
     }
 
     /** 界面收到新的已落盘值时调用，用于在 Room 追上后清除覆盖。 */
-    fun sync(trackId: Long, settledOffsetMs: Long) {
+    fun sync(trackId: K, settledOffsetMs: Long) {
         synchronized(lock) {
             val state = tracks[trackId] ?: return
             reconcile(state, settledOffsetMs)
@@ -100,7 +104,7 @@ internal class SubtitleOffsetWriter(
     }
 
     /** 返回当前应显示的偏移：有乐观值时优先，否则使用已落盘值。 */
-    fun displayedOffset(trackId: Long, settledOffsetMs: Long): Long {
+    fun displayedOffset(trackId: K, settledOffsetMs: Long): Long {
         val pending = synchronized(lock) {
             val state = tracks.getOrPut(trackId) { TrackState(settledOffsetMs) }
             reconcile(state, settledOffsetMs)
@@ -110,7 +114,9 @@ internal class SubtitleOffsetWriter(
         return pending ?: settledOffsetMs
     }
 
-    private fun change(trackId: Long, settled: Long, transform: (Long) -> Long): Long {
+    private fun change(trackId: K, settled: Long, transform: (Long) -> Long): Long {
+        // An editor may switch source or adopt a new content identity during debounce.
+        pendingOffsets.value.keys.filter { it != trackId && supersedes(trackId, it) }.forEach(::clear)
         val (next, start) = synchronized(lock) {
             val state = tracks.getOrPut(trackId) { TrackState(settled) }
             reconcile(state, settled)
@@ -162,7 +168,7 @@ internal class SubtitleOffsetWriter(
         state.lastSettled = settled
     }
 
-    private fun launchWriter(trackId: Long) {
+    private fun launchWriter(trackId: K) {
         val state = synchronized(lock) {
             val current = tracks[trackId] ?: return
             if (current.starting || current.worker?.isActive == true) return
@@ -177,7 +183,7 @@ internal class SubtitleOffsetWriter(
     }
 
     /** 取出下一次要写入的目标；已写完时清除 worker 并返回 null。 */
-    private fun nextWrite(trackId: Long): Triple<Long, Long, Long>? = synchronized(lock) {
+    private fun nextWrite(trackId: K): Triple<Long, Long, Long>? = synchronized(lock) {
         val state = tracks[trackId] ?: return@synchronized null
         if (state.writtenVersion == state.version) {
             state.worker = null
@@ -190,7 +196,7 @@ internal class SubtitleOffsetWriter(
     }
 
     /** 记录失败；返回 (是否属于当前 epoch, 是否还有更新版本需要继续尝试)。 */
-    private fun recordFailure(trackId: Long, version: Long, epoch: Long): Pair<Boolean, Boolean> = synchronized(lock) {
+    private fun recordFailure(trackId: K, version: Long, epoch: Long): Pair<Boolean, Boolean> = synchronized(lock) {
         val state = tracks[trackId] ?: return@synchronized false to false
         state.inFlightTargets.remove(version)
         if (state.epoch != epoch) return@synchronized false to false
@@ -208,11 +214,17 @@ internal class SubtitleOffsetWriter(
         true to retryNewer
     }
 
-    private suspend fun runWriter(trackId: Long) {
+    private suspend fun runWriter(trackId: K) {
         while (true) {
+            if (debounceMs > 0) {
+                val before = synchronized(lock) { tracks[trackId]?.version }
+                kotlinx.coroutines.delay(debounceMs)
+                if (before != synchronized(lock) { tracks[trackId]?.version }) continue
+            }
             val (target, version, epoch) = nextWrite(trackId) ?: return
-            try {
-                persist(trackId, target.takeIf { it != 0L })
+            val committed = try {
+                val value = target.takeIf { it != 0L }
+                tryPersist?.invoke(trackId, value) ?: run { persist(trackId, value); true }
             } catch (cancelled: CancellationException) {
                 synchronized(lock) {
                     tracks[trackId]?.takeIf { it.epoch == epoch }?.inFlightTargets?.remove(version)
@@ -223,6 +235,13 @@ internal class SubtitleOffsetWriter(
                 if (!currentEpoch) return
                 publish()
                 onError(error)
+                if (!retryNewer) return
+                continue
+            }
+            if (!committed) {
+                val (currentEpoch, retryNewer) = recordFailure(trackId, version, epoch)
+                if (!currentEpoch) return
+                publish()
                 if (!retryNewer) return
                 continue
             }
@@ -256,3 +275,14 @@ internal class SubtitleOffsetWriter(
         _pendingOffsets.value = snapshot
     }
 }
+
+internal typealias SubtitleOffsetWriter = KeyedSubtitleOffsetWriter<SubtitleOffsetKey>
+
+internal fun subtitleOffsetWriter(
+    scope: CoroutineScope, persist: suspend (SubtitleOffsetKey, Long?) -> Boolean,
+    onError: (Throwable) -> Unit = {},
+) = SubtitleOffsetWriter(
+    scope, onError = onError, debounceMs = 180,
+    supersedes = { next, old -> next.trackId != null && next.trackId == old.trackId },
+    tryPersist = persist,
+)

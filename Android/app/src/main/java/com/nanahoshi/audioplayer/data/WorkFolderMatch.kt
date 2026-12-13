@@ -27,6 +27,7 @@ internal data class LocalMatchFile(
     val name: String,
     val trackId: Long?,
     val libraryFileId: Long?,
+    val localUri: String? = null,
 )
 
 internal data class LocalLevel(

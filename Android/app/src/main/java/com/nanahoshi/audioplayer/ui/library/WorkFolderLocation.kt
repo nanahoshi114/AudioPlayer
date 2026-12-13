@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.ui.library
 
 import com.nanahoshi.audioplayer.AppGraph
+import com.nanahoshi.audioplayer.data.HiddenEntries
 import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.LibrarySort
 import com.nanahoshi.audioplayer.data.TrackSource
@@ -20,7 +21,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 /** Each visit owns its results, including when the same directory is entered again. */
-internal class WorkFolderRequest(val pathIds: List<Long>, val source: TrackSource?) {
+internal class WorkFolderRequest(val pathIds: List<Long>, val source: TrackSource?, val forward: Boolean = false) {
     val folderId: Long get() = pathIds.last()
 }
 
@@ -31,17 +32,31 @@ internal data class WorkFolderLocation(
     val request: WorkFolderRequest = WorkFolderRequest(path.map { it.id }, null),
 ) {
     fun enter(folder: FolderEntity): WorkFolderLocation =
-        if (folder.parentId == request.folderId) move(path + folder) else this
+        if (folder.parentId == request.folderId && folder.id !in request.pathIds)
+            move(path + folder, forward = true) else this
+
+    fun passThroughSingleChild(
+        listing: LibraryListing, loaded: Boolean,
+        visitedFolderIds: Set<Long> = request.pathIds.toSet(),
+    ): WorkFolderLocation {
+        if (!request.forward || !loaded || listing.entries.isNotEmpty() || listing.hiddenSubtitleCount != 0) return this
+        val child = listing.folders.singleOrNull() ?: return this
+        if (child.id in visitedFolderIds || child.asmrSourceId != null || child.biliBvid != null) return this
+        val source = request.source?.name ?: path.last().contentSource
+        if (path.last().contentSource?.let { it != source } == true) return this
+        if (child.contentSource != null && child.contentSource != source) return this
+        return enter(child)
+    }
 
     fun ancestor(folderId: Long): WorkFolderLocation {
         val index = path.indexOfFirst { it.id == folderId }
         return if (index in 0 until path.lastIndex) move(path.take(index + 1)) else this
     }
 
-    fun move(path: List<FolderEntity>, source: TrackSource? = request.source): WorkFolderLocation {
+    fun move(path: List<FolderEntity>, source: TrackSource? = request.source, forward: Boolean = false): WorkFolderLocation {
         val ids = path.map { it.id }
         val next = if (request.pathIds == ids && request.source == source) request
-        else WorkFolderRequest(ids, source)
+        else WorkFolderRequest(ids, source, forward)
         return WorkFolderLocation(path, next)
     }
 }
@@ -83,6 +98,7 @@ internal fun LibraryRepository.observeFolderListing(
     sort: LibrarySort,
     source: TrackSource?,
     showSubtitleFiles: Boolean = false,
+    hidden: Flow<HiddenEntries> = flowOf(HiddenEntries()),
     subtitleTrackIds: Flow<Set<Long>?> = flowOf(null),
 ) = combine(
     combine(
@@ -93,12 +109,13 @@ internal fun LibraryRepository.observeFolderListing(
     observeFilesIn(folderId),
     observeJaFileIds(),
     subtitleTrackIds,
-) { (folders, tracks, splitEntries), files, jaFileIds, resolvedSubtitleTrackIds ->
+    hidden,
+) { (folders, tracks, splitEntries), files, jaFileIds, resolvedSubtitleTrackIds, excluded ->
     val shownTracks = if (source == null) tracks else tracks.filter { it.source == source }
     val shownFiles = if (source == null) files else files.filter { resolveLibraryFileSource(it, jaFileIds) == source }
     val hiddenSubtitleCount = if (showSubtitleFiles) 0 else shownFiles.count { isSubtitleFile(it.name) }
     val mixed = mixedEntries(
-        tracks = shownTracks,
+        tracks = shownTracks.filterNot { it.id in excluded.tracks },
         files = shownFiles,
         sort = sort,
         subtitlePool = shownFiles,
@@ -106,7 +123,7 @@ internal fun LibraryRepository.observeFolderListing(
         subtitleTrackIds = resolvedSubtitleTrackIds,
     )
     LibraryListing(
-        folders = folders.sortedForLibrary(sort),
+        folders = folders.filterNot { it.id in excluded.folders }.sortedForLibrary(sort),
         entries = orderSplitEntries(mixed, splitEntries),
         hiddenSubtitleCount = hiddenSubtitleCount,
     )

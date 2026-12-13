@@ -130,16 +130,20 @@
 
 ### 3.4 搜索栏、详情 Hero 模板、主导航与播放器规范
 
-- **通用搜索框（`ui/components/SearchField.kt`）**：采用填充 `CircleShape` 容器（常规 `surfaceContainerHigh`、禁用态 `surfaceContainer`、透明指示线），前置 `Icons.Default.Search`，单行 `ImeAction.Search`；有输入时展示清除按钮（`Icons.Default.Close`），`showSubmitButton = true` 且传入 `onSearch` 时尾部追加 `AppTonalIconButton`（`Icons.AutoMirrored.Filled.ArrowForward`）提交胶囊按钮，另保留可选 `trailing` 槽位。`OnlineSearchScreen` 作品搜索触发栏同样采用 `CircleShape` + `surfaceContainerHigh` + `minHeight = 48.dp`。
+- **通用搜索框（`ui/components/SearchField.kt`）**：采用填充 `CircleShape` 容器（常规 `surfaceContainerHigh`、禁用态 `surfaceContainer`、透明指示线），前置 `Icons.Default.Search`，单行 `ImeAction.Search`；有输入时展示清除按钮（`Icons.Default.Close`），`showSubmitButton = true` 且传入 `onSearch` 时尾部追加 `AppTonalIconButton`（`Icons.AutoMirrored.Filled.ArrowForward`）提交胶囊按钮，另保留可选 `trailing` 槽位。`OnlineSearchScreen` 三来源（作品 / B 站 / YouTube）均统一采用直接可输入的 `SearchField`（作品页尾部保留高级条件 `SearchComposer` 入口），并在跳过 `asmr.one` 时展示 `secondaryContainer` 一键重置条，开启历史隐私开关时展示最近搜索胶囊条。
 - **可折叠筛选顶栏（`ui/CollapsingTop.kt`）**：`CollapsingTop` 外层施加 `.clipToBounds()` 裁切越界内容，头部与 `pinned` 区以 `zIndex(1f)` + `.offset` + `background` 随嵌套滚动收起，并通过 `rememberSaveable(resetKey)` 保持状态，回弹动画遵循 `LocalReduceMotion`。
 - **详情页 Hero 沉浸模板（`WorkHeader.kt`、`ImmersiveWorkScaffold.kt`、`Bars.kt`、`AppRoutes.kt`）**：
   - `isEdgeToEdgeTopRoute(route)` 为 `Routes.LibraryWork`、`Routes.OnlineWork`、`Routes.BiliVideo`、`Routes.BiliCollection`、`Routes.BiliCollectionPlaylist` 与 `Routes.NowPlaying` 取消顶部 `hostPadding`（`top = 0.dp`），使封面与光晕透入状态栏。
   - `ImmersiveWorkScaffold` 配合 `ImmersiveTopBar`（滚动超过 Hero 可折叠高度 `45%` 后渐显 `surface` 底色，并支持 `fadeTitleWithContainer` 渐显标题）与 `WorkFileBrowser` 双层滚动，多选时切换为 `SelectionTopBar`。
   - `WorkHeader`、`BiliVideoHeroHeader` 与 `BiliCollectionHeroHeader` 共用 5 层 `HeroCoverBackdrop`（语义渐变兜底与高清封面 → 顶栏可读性渐变 → API 31+ `22.dp` 羽化模糊封面 → 磨砂遮罩过渡至 `background` → `topBarInset + 112.dp` 下方前景内容），可点击圈子/声优/标签/UP 主渲染为 `CircleShape` 的 `HeroInteractivePill`（最小 `48.dp` 触控区）。
-- **四底栏主导航与独立设置页（`MainShell.kt`、`AppRoutes.kt`、`MineScreen.kt`）**：
-  - 顶层底栏精简为 **4 个 Tab**：`Library`（音频库）、`Playlists`（播放列表）、`Online`（在线搜索）、`Mine`（我的），采用 **Filled（选中）/ Outlined（未选中）双态图标**（`LibraryMusic`、`QueueMusic`、`Search`、`Person`）。
-  - **「设置」（`Routes.Settings`）升格为独立二级路由**（隐藏底栏与 `MiniPlayer`，顶部为带返回的 `AppTopBar`），入口位于「我的」顶栏右上角 `Icons.Outlined.Settings` 按钮及「我的」底部「应用与设置」`SettingsGroup` 卡片（含全部设置、主题与颜色、已下载文件）。
-  - 底栏与 `MiniPlayer` 仅在 4 个 Tab 及作品/视频/合集/自建播放列表详情页展示（`showBottomDock`）。
+- **四底栏主导航、个人资产中心与独立设置页（`MainShell.kt`、`AppRoutes.kt`、`MineScreen.kt`、`AccountSettingsScreen.kt`、`PlaylistScreens.kt`）**：
+  - 顶层底栏精简为 **4 个 Tab**：`Library`（音频库）、`Playlists`（底栏短标签「列表」，顶栏标题「收藏与列表」，统一 `maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis`，确保 `360dp` 窄屏与 `2.0x` 字体缩放下单行不折行不截断）、`Online`（在线搜索）、`Mine`（我的），采用 **Filled（选中）/ Outlined（未选中）双态图标**（`LibraryMusic`、`QueueMusic`、`Search`、`Person`）。
+  - **「收藏与列表」（`Routes.Playlists`）**：顶部为「系统快捷区」（喜欢 / 稍后听 / 最近播放 / 书签，支持点击播放/跳时、直达所属作品/目录、受控清空最近播放与书签删除），下方清晰划分为「我的播放列表」（可新建/重命名/删除）与「收藏的在线合集（只读）」。
+  - **「我的」（`Routes.Mine`）重构为只读个人资产中心**：由独立 `MineAssetsViewModel` 驱动（绝不接触密码/Cookie/Token），顶部展示账号健康状态卡（正常用 `StatusTone.Success`、未配置用 `StatusTone.Neutral`、过期/失效用 `StatusTone.Error` 并附直达「账号与登录」修复按钮），下方汇总 DLsite 已购快照（`null` 显式标明未同步，不假显示 `0`）、B 站收藏与视频、YouTube 列表与音轨、已下载离线文件与缓存占用，以及「应用与设置」入口卡片。
+  - **「设置」（`Routes.Settings`）与「账号与登录」（`Routes.AccountSettings`）均为独立二级路由**（隐藏底栏与 `MiniPlayer`，顶部为带返回的 `AppTopBar`）：`AccountSettingsScreen` 承载 DLsite 网页/Cookie 登录、YouTube 账号与 B 站扫码/Cookie 配置表单，可从「我的」健康状态卡与「设置」进入。
+  - **「下载与离线中心」（`OfflineHubScreen`）**：统一承载 `Routes.Downloads`、`Routes.SubtitleTasks`、`Routes.Stored` 与 `Routes.CacheSettings`（通过 `offlineHubEntry` 精准默认选中一级页签），顶部使用 `SegmentedTabBar` 切换「进行中任务（内含下载 / 字幕任务二级分段）」｜「已下载文件（多选时顶栏切换为 `SelectionTopBar` 并锁定一级切换）」｜「存储与缓存（仅操作 `cacheDir`，绝不遍历清空 `filesDir`）」。
+  - **模型设置 3 路径引导（`ModelSettingsScreen`）**：顶部通过 3 张路径引导卡（本机离线 `ON_DEVICE`｜云端大模型 `CLOUD`｜局域网自部署 `SELF_HOSTED_LAN`，按 `whisperSetupPath` 分组）直观切换对应模型与必填配置；听写/翻译行为等高级调优项默认折叠在可展开区块中，展开动画遵循 `LocalReduceMotion`。
+  - 底栏导航（`showBottomNavBar`）与迷你播放条（`showMiniPlayer`）显隐解耦：4 个 Tab 及作品/视频/合集/自建播放列表详情页同时展示底栏与 `MiniPlayer`；已下载文件（`Stored`）、下载（`Downloads`）、字幕任务（`SubtitleTasks`）、B 站收藏夹（`Favorites`）、DLsite 已购（`Purchases`）与 YouTube 列表（`YouTubeList`）等可发起播放的二级页隐藏 `NavigationBar` 但独立保留 `MiniPlayer`（独立态外层追加 `.navigationBarsPadding()` 适配手势条安全区，并通过 `Scaffold` `hostPadding` 衔接内容区，保持单一 `"player-cover"` 共享元素挂载与 `LocalReduceMotion` 退化一致）；播放页、设置及其子页（含 `AccountSettings`）、预览与网页验证页同时隐藏两者。
 - **旗舰播放页（`NowPlayingScreen.kt`、`PlayerControls.kt`、`PlayerDialogs.kt`、`SubtitleReader.kt`）**：
   - 边缘到边缘双径向环境光晕 + 透明 `AppTopBar`；主舞台使用 `AnimatedContent` 在「封面视图」与嵌入式 `SubtitleReader(embedded = true)` 之间**原地切换**（嵌入式顶栏带收起按钮、`40.dp` 小封面与曲目标题，列表上下 `24.dp` 羽化渐变），底部 `SeekBar`、响应式 5 键控制栏与单行 `PlayerDockAction`（`CircleShape`，`heightIn(min = 52.dp)`，含定时关闭 / 字幕切换 / 章节 / 队列）固定不跳动。主舞台高度不足 `160.dp` 时收紧字幕顶栏间距，并将字幕语言切换移入字幕菜单。
   - `PlayerCollectionAction` 采用全胶囊 `CircleShape` `Surface`（`surfaceContainerHigh` + `1.dp` `outlineVariant` 描边，`widthIn(max = 260.dp)`，`heightIn(min = 48.dp)`）。

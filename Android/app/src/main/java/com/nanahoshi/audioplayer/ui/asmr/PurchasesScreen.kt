@@ -1,6 +1,7 @@
 package com.nanahoshi.audioplayer.ui.asmr
 
 import android.app.Application
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -39,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nanahoshi.audioplayer.R
@@ -61,7 +65,10 @@ import com.nanahoshi.audioplayer.ui.components.ErrorState
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SearchField
+import com.nanahoshi.audioplayer.ui.components.SelectionAction
+import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
 import com.nanahoshi.audioplayer.ui.components.WorkCard
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -233,6 +240,10 @@ class PurchasesViewModel(app: Application) : AndroidViewModel(app) {
         resolveError = { getApplication<Application>().resolveUserError(it, R.string.online_purchases_read_failed) },
     )
 
+    val local = PurchaseActions(graph, viewModelScope, { state.visiblePurchases }, { state.allPurchases })
+    val batchProgress = local.batchProgress
+    val batchRunning = local.batchRunning
+
     val allPurchases: List<DlsitePurchase> get() = state.allPurchases
     val visiblePurchases: List<DlsitePurchase> get() = state.visiblePurchases
     val query: String get() = state.query
@@ -268,39 +279,101 @@ fun PurchasesScreen(
     var overflowMenu by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val notificationPermission = rememberNotificationPermissionRequester()
+    val rows by viewModel.local.rows.collectAsStateWithLifecycle(emptyList())
+    val filter by viewModel.local.filter.collectAsStateWithLifecycle()
+    val selected by viewModel.local.selected.collectAsStateWithLifecycle()
+    val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
+    val batchRunning by viewModel.batchRunning.collectAsStateWithLifecycle(false)
+    val selecting = selected.isNotEmpty()
+
+    BackHandler(enabled = selecting && !batchRunning) {
+        viewModel.local.clear()
+    }
+
     Column(Modifier.fillMaxSize()) {
-        AppTopBar(
-            title = stringResource(R.string.mine_purchases_title),
-            onBack = onBack,
-            actions = {
-                IconButton(
-                    onClick = { viewModel.reload() },
-                    enabled = !viewModel.loading && !viewModel.syncing && viewModel.hasDlsiteSession,
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.a11y_refresh))
-                }
-                Box {
+        if (selecting) {
+            SelectionTopBar(
+                count = selected.size,
+                onClose = { if (!batchRunning) viewModel.local.clear() },
+                actions = if (batchRunning) {
+                    emptyList()
+                } else {
+                    listOf(
+                        SelectionAction(
+                            label = stringResource(R.string.online_purchases_batch_add),
+                            icon = Icons.Default.LibraryAdd,
+                            onClick = { viewModel.local.execute(PurchaseAction.ADD) },
+                        ),
+                        SelectionAction(
+                            label = stringResource(R.string.online_purchases_batch_cache),
+                            icon = Icons.Default.Download,
+                            onClick = { notificationPermission.run { viewModel.local.execute(PurchaseAction.CACHE) } },
+                        ),
+                    )
+                },
+            )
+        } else {
+            AppTopBar(
+                title = stringResource(R.string.mine_purchases_title),
+                onBack = onBack,
+                actions = {
                     IconButton(
-                        onClick = { overflowMenu = true },
-                        enabled = viewModel.hasDlsiteSession,
+                        onClick = { viewModel.reload() },
+                        enabled = !viewModel.loading && !viewModel.syncing && viewModel.hasDlsiteSession,
                     ) {
-                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_more_actions))
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.a11y_refresh))
                     }
-                    DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.online_purchases_full_sync)) },
+                    Box {
+                        IconButton(
+                            onClick = { overflowMenu = true },
                             enabled = viewModel.hasDlsiteSession,
-                            onClick = {
-                                overflowMenu = false
-                                viewModel.reload(forceFull = true)
-                            },
-                        )
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_more_actions))
+                        }
+                        DropdownMenu(expanded = overflowMenu, onDismissRequest = { overflowMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.online_purchases_full_sync)) },
+                                enabled = viewModel.hasDlsiteSession,
+                                onClick = {
+                                    overflowMenu = false
+                                    viewModel.reload(forceFull = true)
+                                },
+                            )
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
         if (viewModel.hasCache && viewModel.syncing) {
             RoundedProgress(progress = null)
+        }
+        if (batchRunning) {
+            val done = batchProgress.completed + batchProgress.failed + batchProgress.skipped
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.online_purchases_batch_progress,
+                            batchProgress.completed,
+                            batchProgress.total,
+                            batchProgress.skipped,
+                            batchProgress.failed,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    RoundedProgress(
+                        progress = if (batchProgress.total > 0) (done.toFloat() / batchProgress.total).coerceIn(0f, 1f) else null,
+                    )
+                }
+            }
         }
         when {
             viewModel.loading && viewModel.allPurchases.isEmpty() -> LoadingState(
@@ -321,12 +394,11 @@ fun PurchasesScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             else -> {
-                val visible = viewModel.visiblePurchases
                 val listState = rememberLazyListState()
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     CollapsingTop(
-                        resetKey = Triple(viewModel.query, viewModel.audioOnly, viewModel.sort),
-                        isEmpty = visible.isEmpty(),
+                        resetKey = listOf(viewModel.query, viewModel.audioOnly, viewModel.sort, filter),
+                        isEmpty = rows.isEmpty(),
                         canCollapse = listState::canCollapseHeader,
                         header = {
                             SearchField(
@@ -350,6 +422,21 @@ fun PurchasesScreen(
                                     onClick = { viewModel.changeAudioOnly(!viewModel.audioOnly) },
                                     label = stringResource(R.string.online_purchases_audio_only),
                                 )
+                                AppFilterChip(
+                                    selected = filter == PurchaseFilter.ALL,
+                                    onClick = { viewModel.local.filter.value = PurchaseFilter.ALL },
+                                    label = stringResource(R.string.online_purchases_filter_all),
+                                )
+                                AppFilterChip(
+                                    selected = filter == PurchaseFilter.NOT_IN_LIBRARY,
+                                    onClick = { viewModel.local.filter.value = PurchaseFilter.NOT_IN_LIBRARY },
+                                    label = stringResource(R.string.online_purchases_filter_not_in_library),
+                                )
+                                AppFilterChip(
+                                    selected = filter == PurchaseFilter.NOT_DOWNLOADED,
+                                    onClick = { viewModel.local.filter.value = PurchaseFilter.NOT_DOWNLOADED },
+                                    label = stringResource(R.string.online_purchases_filter_not_downloaded),
+                                )
                                 DropdownFilterButton(
                                     options = PurchaseSort.entries,
                                     selected = viewModel.sort,
@@ -358,10 +445,10 @@ fun PurchasesScreen(
                                     active = viewModel.sort != PurchaseSort.SALES_DATE_DESC,
                                 )
                                 val totalCount = viewModel.allPurchases.size
-                                val countText = if (visible.size == totalCount && viewModel.query.isBlank()) {
+                                val countText = if (rows.size == totalCount && viewModel.query.isBlank() && filter == PurchaseFilter.ALL) {
                                     stringResource(R.string.online_purchases_count, totalCount)
                                 } else {
-                                    stringResource(R.string.online_purchases_filtered_count, visible.size, totalCount)
+                                    stringResource(R.string.online_purchases_filtered_count, rows.size, totalCount)
                                 }
                                 Text(
                                     text = countText,
@@ -405,7 +492,7 @@ fun PurchasesScreen(
                             }
                         },
                     ) { topInset ->
-                        if (visible.isEmpty()) {
+                        if (rows.isEmpty()) {
                             Box(topInset.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 when {
                                     viewModel.query.isNotBlank() -> EmptyState(
@@ -413,6 +500,12 @@ fun PurchasesScreen(
                                         message = stringResource(R.string.online_purchases_empty_search_message),
                                         actionLabel = stringResource(R.string.online_purchases_clear_search),
                                         onAction = { viewModel.updateQuery("") },
+                                    )
+                                    filter != PurchaseFilter.ALL -> EmptyState(
+                                        title = stringResource(R.string.online_purchases_empty_filter_title),
+                                        message = stringResource(R.string.online_purchases_empty_filter_message),
+                                        actionLabel = stringResource(R.string.online_purchases_reset_filter),
+                                        onAction = { viewModel.local.filter.value = PurchaseFilter.ALL },
                                     )
                                     viewModel.audioOnly -> EmptyState(
                                         title = stringResource(R.string.online_purchases_empty_audio_title),
@@ -432,15 +525,22 @@ fun PurchasesScreen(
                                 modifier = topInset.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 24.dp),
                             ) {
-                                items(visible, key = { it.workno }) { item ->
+                                items(rows, key = { it.purchase.workno }) { row ->
+                                    val item = row.purchase
                                     val purchaseDate = item.salesDate.trim().take(10)
                                     val typeCode = item.workType.trim().uppercase()
                                     val extraBadges = buildList {
+                                        if (row.inLibrary) {
+                                            add(BadgeItem(stringResource(R.string.online_purchases_badge_in_library), MaterialTheme.colorScheme.primary))
+                                        }
+                                        if (row.offlineReady) {
+                                            add(BadgeItem(stringResource(R.string.online_purchases_badge_offline_ready), MaterialTheme.colorScheme.tertiary))
+                                        }
                                         if (purchaseDate.isNotEmpty()) {
                                             add(BadgeItem(purchaseDate, MaterialTheme.colorScheme.secondary))
                                         }
                                         if (typeCode.isNotEmpty() && typeCode != "SOU") {
-                                            add(BadgeItem(typeCode, MaterialTheme.colorScheme.tertiary))
+                                            add(BadgeItem(typeCode, MaterialTheme.colorScheme.onSurfaceVariant))
                                         }
                                     }
                                     WorkCard(
@@ -454,7 +554,18 @@ fun PurchasesScreen(
                                         ),
                                         coverUrl = item.coverUrl,
                                         extraBadges = extraBadges,
-                                        onClick = { onOpenWork(item.workno) },
+                                        selected = item.workno in selected,
+                                        selecting = selecting,
+                                        onClick = {
+                                            if (selecting) {
+                                                if (!batchRunning) viewModel.local.toggle(item.workno)
+                                            } else {
+                                                onOpenWork(item.workno)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (!batchRunning) viewModel.local.toggle(item.workno)
+                                        },
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                                     )
                                 }

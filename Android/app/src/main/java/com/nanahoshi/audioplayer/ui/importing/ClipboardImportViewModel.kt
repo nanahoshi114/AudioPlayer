@@ -4,6 +4,11 @@ import com.nanahoshi.audioplayer.text.resolve
 import com.nanahoshi.audioplayer.R
 
 import com.nanahoshi.audioplayer.asmr.WorkFacts
+import com.nanahoshi.audioplayer.data.db.TrackEntity
+import com.nanahoshi.audioplayer.playback.PlaybackIntent
+import com.nanahoshi.audioplayer.playback.QueuePlayable
+import com.nanahoshi.audioplayer.dlsite.RemotePlayable
+import com.nanahoshi.audioplayer.ui.library.enqueueLibraryDownloads
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -28,6 +33,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal suspend fun selectedBiliTracks(
+    request: BiliImportRequest,
+    alreadySaved: Boolean,
+    importBili: suspend (BiliImportRequest) -> List<TrackEntity>,
+    find: suspend (String, Long) -> TrackEntity?,
+): List<TrackEntity> {
+    // Import can return the entire BV, including parts outside this request.
+    if (!alreadySaved) importBili(request)
+    return request.parts.mapNotNull { part -> find(part.bvid, part.cid) }
+}
+
 internal fun importCandidate(clip: ClipData): ClipboardImportCandidate? {
     val timestamp = if (Build.VERSION.SDK_INT >= 26) clip.description.timestamp else 0
     var bareWork: ClipboardImportCandidate? = null
@@ -48,6 +64,19 @@ class ClipboardImportViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
     private val preferences = app.getSharedPreferences("clipboard_import", Context.MODE_PRIVATE)
     private var inspectJob: Job? = null
+    private suspend fun workTracks(root: Long, postId: String? = null): List<TrackEntity> {
+        val postTracks = postId?.let { graph.db.japaneseAsmr().mediaForPost(it).mapNotNull { row -> row.trackId }.toSet() }
+        val hidden = graph.hiddenEntries.snapshot(root).tracks
+        return graph.library.tracksInTree(root).filter {
+            it.id > 0 && it.id !in hidden && (postTracks == null || it.id in postTracks)
+        }
+    }
+
+    private suspend fun singleSaved(root: Long): Long? {
+        val track = graph.library.tracksInTree(root).singleOrNull() ?: return null
+        return track.id.takeIf { it > 0 && it !in graph.hiddenEntries.snapshot(root).tracks }
+    }
+
     internal val controller = ClipboardImportController(viewModelScope, object : ClipboardImportBackend {
         override suspend fun preview(target: ClipboardTarget): ClipboardImportPreview? = withContext(Dispatchers.IO) {
             when (target.source) {
@@ -65,7 +94,8 @@ class ClipboardImportViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 ClipboardSource.ASMR -> {
                     val saved = graph.library.folderBySource(target.id)
-                    if (saved != null) ClipboardImportPreview(target, saved.name, saved.coverUri, alreadySaved = true)
+                    if (saved != null) ClipboardImportPreview(target, saved.name, saved.coverUri, alreadySaved = true,
+                        singleSavedTrackId = singleSaved(saved.id))
                     else clipboardWorkPreview(target, graph.asmr::lookupCatalog, graph.dlsite::lookupProduct, graph.dlsite::isPurchased)
                 }
                 ClipboardSource.JAPANESE_ASMR -> {
@@ -75,6 +105,9 @@ class ClipboardImportViewModel(app: Application) : AndroidViewModel(app) {
                         graph.db.japaneseAsmr().mediaForPost(post.postId).any { row -> row.trackId?.let { graph.library.track(it) } != null }
                     ) {
                         return@withContext ClipboardImportPreview(target, post.title, post.coverUri, alreadySaved = true,
+                            singleSavedTrackId = singleSaved(root.id)?.takeIf { id ->
+                                graph.db.japaneseAsmr().mediaForPost(post.postId).any { it.trackId == id }
+                            },
                             jaArticle = JaArticle(post.ref(), emptyList(), emptyList()))
                     }
                     val article = try {
@@ -107,6 +140,53 @@ class ClipboardImportViewModel(app: Application) : AndroidViewModel(app) {
         }
         override suspend fun chooseBiliParts(preview: ClipboardImportPreview): List<BiliImportRequest>? =
             graph.biliImportRequests.choose(listOf(BiliVideoDetails(checkNotNull(preview.biliVideo), preview.parts)))
+
+        override suspend fun playNow(preview: ClipboardImportPreview) {
+            check(preview.canPlayDirectly)
+            val item = when (preview.target.source) {
+                ClipboardSource.BILIBILI -> graph.biliCollections.playable(preview.parts.single())
+                ClipboardSource.YOUTUBE -> with(checkNotNull(preview.youtubeVideo)) {
+                    graph.db.tracks().findYouTube(id)?.let { QueuePlayable.Saved(it) }
+                        ?: QueuePlayable.Remote(RemotePlayable(title, author, coverUrl, watchUrl,
+                            TrackSource.YOUTUBE, "https://www.youtube.com/", durationMs, id, "audio"))
+                }
+                else -> {
+                    val root = checkNotNull(graph.library.folderBySource(preview.jaArticle?.post?.rj ?: preview.target.id))
+                    val id = checkNotNull(preview.singleSavedTrackId)
+                    check(singleSaved(root.id) == id)
+                    QueuePlayable.Saved(checkNotNull(graph.library.track(id)))
+                }
+            }
+            when (item) {
+                is QueuePlayable.Saved -> {
+                    check(item.track.id > 0)
+                    graph.player.playTrack(item.track)
+                }
+                is QueuePlayable.Remote -> graph.player.dispatch(PlaybackIntent.PlaySingleNext(item))
+            }
+        }
+
+        override suspend fun watchLater(preview: ClipboardImportPreview, requests: List<BiliImportRequest>): Int {
+            val tracks = when (preview.target.source) {
+                ClipboardSource.BILIBILI -> requests.flatMap { request ->
+                    selectedBiliTracks(request, preview.alreadySaved, graph.library::importBili, graph.db.tracks()::findByBvid)
+                }
+                ClipboardSource.YOUTUBE -> listOf(graph.db.tracks().findYouTube(preview.target.id)
+                    ?: graph.library.saveYouTube(checkNotNull(preview.youtubeVideo)))
+                else -> {
+                    if (!preview.alreadySaved) save(preview, requests)
+                    val post = preview.jaArticle?.post
+                    val root = checkNotNull(graph.library.folderBySource(post?.rj ?: preview.target.id))
+                    workTracks(root.id, post?.postId)
+                }
+            }.distinctBy { it.id }
+            check(tracks.isNotEmpty() && tracks.all { it.id > 0 })
+            val identities = graph.contentResolver.resolveTracks(tracks)
+            val targets = tracks.map { CollectionTarget(checkNotNull(identities[it.id]), CollectionTargetKind.TRACK, it.title) }
+            targets.forEach { graph.collectionsRepository.setInCollection(SystemCollectionType.WATCH_LATER, it, true) }
+            val downloadable = tracks.filterNot { it.source == TrackSource.LOCAL || it.remoteUrl.isJaSplitIdentity() }
+            return if (downloadable.isEmpty()) 0 else enqueueLibraryDownloads(graph, getApplication(), downloadable) ?: 0
+        }
 
         override suspend fun save(preview: ClipboardImportPreview, biliRequests: List<BiliImportRequest>): String {
             when (preview.target.source) {
@@ -155,6 +235,20 @@ class ClipboardImportViewModel(app: Application) : AndroidViewModel(app) {
         }
     }, lastHandled = { preferences.getString("last_handled", null) },
         rememberHandled = { preferences.edit().putString("last_handled", it).apply() }, message = { graph.show(it) })
+
+    fun handleSharedText(raw: String) {
+        inspectJob?.cancel()
+        controller.handleSharedText(raw)
+    }
+
+    fun submitManualInput(raw: String) {
+        inspectJob?.cancel()
+        controller.submitManualInput(raw)
+    }
+
+    fun confirm() = controller.confirm()
+    fun playNow() = controller.playNow()
+    fun watchLaterAndDownload() = controller.watchLaterAndDownload()
 
     fun inspectClipboard() {
         if (controller.state?.busy == true) return

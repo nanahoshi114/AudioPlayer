@@ -9,26 +9,38 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -53,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,10 +73,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.playback.PlaybackPhase
 import com.nanahoshi.audioplayer.playback.PlayerUiState
+import com.nanahoshi.audioplayer.playback.TrialSessionState
 import com.nanahoshi.audioplayer.playback.playbackProgress
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalIconButton
 import com.nanahoshi.audioplayer.ui.components.CoverImage
+import com.nanahoshi.audioplayer.ui.components.StatusBadge
+import com.nanahoshi.audioplayer.ui.components.StatusTone
 import com.nanahoshi.audioplayer.ui.components.pressScale
 import com.nanahoshi.audioplayer.ui.theme.LocalDarkTheme
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
@@ -78,6 +96,7 @@ fun MiniPlayer(
     coverModifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val trialSession by viewModel.trialSession.collectAsStateWithLifecycle()
     val reduce = LocalReduceMotion.current
     val enter = if (reduce) {
         EnterTransition.None
@@ -90,13 +109,15 @@ fun MiniPlayer(
         slideOutVertically(tween(Motion.short, easing = Motion.exit)) { it / 2 } + fadeOut(tween(Motion.short, easing = Motion.exit))
     }
     AnimatedVisibility(visible = state.hasMedia, enter = enter, exit = exit) {
-        MiniPlayerCard(state, onOpen, viewModel, coverModifier)
+        MiniPlayerCard(state, trialSession, onOpen, viewModel, coverModifier)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MiniPlayerCard(
     state: PlayerUiState,
+    trialSession: TrialSessionState?,
     onOpen: () -> Unit,
     viewModel: PlayerViewModel,
     coverModifier: Modifier,
@@ -206,6 +227,36 @@ private fun MiniPlayerCard(
             },
     ) {
         Column(Modifier.background(tintBrush)) {
+            val isLoading = state.phase == PlaybackPhase.Preparing ||
+                state.phase == PlaybackPhase.Buffering ||
+                state.phase == PlaybackPhase.Recovering
+            val errorPhase = state.phase as? PlaybackPhase.Error
+            AnimatedVisibility(
+                visible = trialSession != null,
+                enter = if (reduce) EnterTransition.None else expandVertically(tween(Motion.short, easing = Motion.enter)) + fadeIn(tween(Motion.short, easing = Motion.enter)),
+                exit = if (reduce) ExitTransition.None else shrinkVertically(tween(Motion.short, easing = Motion.exit)) + fadeOut(tween(Motion.short, easing = Motion.exit)),
+            ) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 8.dp, top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusBadge(
+                        text = stringResource(R.string.player_trial_badge),
+                        tone = StatusTone.Active,
+                    )
+                    val returnDesc = stringResource(R.string.a11y_player_trial_return)
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_trial_return),
+                        onClick = viewModel::exitTrial,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.semantics { contentDescription = returnDesc },
+                    )
+                }
+            }
             Row(
                 Modifier.padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -218,8 +269,22 @@ private fun MiniPlayerCard(
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    if (state.artist.isNotBlank()) {
-                        Text(
+                    when {
+                        errorPhase != null -> Text(
+                            errorPhase.message.ifBlank { stringResource(R.string.player_status_failed) },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        isLoading -> Text(
+                            stringResource(R.string.player_buffering_cancel),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        state.artist.isNotBlank() -> Text(
                             state.artist,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -228,11 +293,48 @@ private fun MiniPlayerCard(
                         )
                     }
                 }
-                AppTonalIconButton(
-                    onClick = viewModel.client::toggle,
-                    icon = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = stringResource(if (state.isPlaying) R.string.a11y_pause else R.string.a11y_play),
-                )
+                when {
+                    isLoading -> {
+                        val loadingInteraction = remember { MutableInteractionSource() }
+                        val cancelDesc = stringResource(R.string.a11y_player_buffering_cancel)
+                        FilledTonalIconButton(
+                            onClick = viewModel.client::toggle,
+                            shape = CircleShape,
+                            interactionSource = loadingInteraction,
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .pressScale(loadingInteraction)
+                                .semantics { contentDescription = cancelDesc },
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                    state.phase == PlaybackPhase.Ended -> AppTonalIconButton(
+                        onClick = viewModel.client::toggle,
+                        icon = Icons.Default.Replay,
+                        contentDescription = stringResource(R.string.player_restart_from_beginning),
+                    )
+                    errorPhase != null -> AppTonalIconButton(
+                        onClick = viewModel::retryPlayback,
+                        icon = Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.common_retry),
+                        destructive = true,
+                    )
+                    state.phase == PlaybackPhase.Playing -> AppTonalIconButton(
+                        onClick = viewModel.client::toggle,
+                        icon = Icons.Default.Pause,
+                        contentDescription = stringResource(R.string.a11y_pause),
+                    )
+                    else -> AppTonalIconButton(
+                        onClick = viewModel.client::toggle,
+                        icon = Icons.Default.PlayArrow,
+                        contentDescription = stringResource(R.string.a11y_play),
+                    )
+                }
                 IconButton(onClick = viewModel.client::next) {
                     Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.a11y_next))
                 }

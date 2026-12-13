@@ -2,6 +2,10 @@
 
 应用名「音频播放器」，包名 `com.nanahoshi.audioplayer`，面向 Android 的多来源音频播放器；支持本机文件、asmr.one、DLsite 已购内容、Japanese ASMR、B 站及 YouTube 独立音轨，内置离/在线日文听写、中文翻译与离线缓存。
 
+播放上下文按可见曲目重建，保留重复项；单曲插播与试听不替换正式队列。音频库可按独立的进度设置提供最近未听完作品。生成字幕前只读检查音频、模型与授权，确认后才执行所需的入库、下载和听写。下载和永久入库分别授权；上传前若听写服务地址或模型变化，需重新确认。
+
+支持通过系统分享纯文本（`ACTION_SEND`）或音频库内粘贴链接 / RJ 号进入三态导入预览。音频库与作品页共享「可离线播放 / 有字幕」筛选并遵守 `LocalAudio.hasStoredCopy` 跳过播报；B 站分 P 播放遵循离线筛选，稍后听与下载只处理所选分 P。「下载与离线中心」聚合进行中任务、已下载文件与存储缓存（严守 `filesDir` 与 `cacheDir` 清理隔离），作品内支持非递归批量听写预检与模型三路径设置引导。三来源搜索与历史默认关闭，仅收录显式提交且通过隐私检查的关键词；详见 [UI 与音频库文档](docs/ui-and-library.md#phase-2c)。
+
 预编译 APK 见 [GitHub Releases](https://github.com/nanahoshi114/AudioPlayer/releases)（Android 发布标签以 `android-` 开头）。
 
 ## 前置环境与技术栈
@@ -12,7 +16,7 @@
 | Android SDK | `compileSdk 37` / `targetSdk 37` / `minSdk 24`（Android 7.0+） |
 | 目标 ABI | 仅 `arm64-v8a`（`app/build.gradle.kts` 配置 `ndk.abiFilters += "arm64-v8a"`，内含 `sherpa-onnx` 与 `onnxruntime`） |
 | 构建工具 | Gradle `9.6.0`、AGP `9.4.1`、Kotlin `2.2.10`、Gradle Daemon JDK `25`（编译目标 Java 11） |
-| 核心依赖 | Jetpack Compose（BOM `2026.02.01`）、Room `2.8.5`（Schema v25）、Media3 `1.10.1`、OkHttp `4.12.0`、Coil `2.7.0` |
+| 核心依赖 | Jetpack Compose（BOM `2026.02.01`）、Room `2.8.5`（Schema v27）、Media3 `1.10.1`、OkHttp `4.12.0`、Coil `2.7.0` |
 | 依赖镜像 | `settings.gradle.kts` 默认优先使用阿里云 Maven 镜像 |
 
 ## Quick Start
@@ -48,6 +52,13 @@ cd Android
 - **构建期**：仅需配置标准 Android SDK 路径（`ANDROID_HOME` 或 `Android/local.properties` 中的 `sdk.dir`），无自定义构建期环境变量或硬编码密钥。
 - **运行期**：无强制项；各平台登录凭证与听写/翻译 API Key 均在 App 内按需填写并加密存储。
 
+## Phase 2A / 2B 播放、库管理与个人资产
+
+- **数据与播放核心**：Room v27 增加书签、系统集合、作品内隐藏项和默认关闭的搜索历史，迁移与隐私约束见 [数据说明](docs/data-and-downloads.md)。播放服务接管定时、单次曲末及章节边界（含 JA 在线/未拆分章节边界回退与无章节反馈），支持按作品记忆倍速、循环和 PCM 16 位双声道处理；字幕支持原文、译文、双语同屏、字号/行距及按来源保存的内联调轴。
+- **Compose UI 能力**：
+  - 播放页与字幕阅读器（B01–B10 / F12）：统一「更多」菜单与返回所属作品/视频/目录、高危管理分层、响应式内联/紧凑弹窗调轴、桌面字幕开关与锁定时常驻解锁入口、B 站分 P 字幕徽标与绑定、长按字幕快捷书签、`MainShell` 底栏与 `MiniPlayer` 解耦（二级浏览页保留独立迷你播放条）。
+  - 音频库、列表与个人资产（B11–B19 / F18）：作品默认收听目录与祖先面包屑、搜索分组卡片内联命中直达、`PlaylistPickDialog` 新建并加入与空歌单直接加歌、底栏「列表」短标签与系统集合/双区管理、`MineScreen` 只读个人资产中心 + 独立 `AccountSettingsScreen`、DLsite 已购状态筛选与批量缓存进度、B 站收藏分 P 进度与临时试听、作品内非破坏性隐藏/恢复与混选范围计划，详见 [UI 与音频库文档](docs/ui-and-library.md#g2)。
+
 ## 核心使用示例
 
 以「在线作品入库 → 离线下载 → 离线听写与翻译」主链路为例：
@@ -75,8 +86,8 @@ cd Android
 
 - **根级入口**（`AppGraph.kt`、`AppNavHost.kt`、`AppRoutes.kt`、`MainShell.kt`）：`Application.onCreate` 手动依赖装配、四底栏（音频库/播放列表/在线搜索/我的，设置作为独立二级页由「我的」顶栏齿轮图标与底部「应用与设置」卡片进入）路由与全局弹层。
 - **`ui/`**：Jetpack Compose 页面与组件（音频库/作品页、播放列表、在线搜索、播放页、下载与任务、设置、剪贴板导入与主题）。
-- **`playback/`**：Media3 `PlaybackService`（`mediaPlayback` 前台服务）、队列、在线流解析及字幕加载与桌面字幕。
-- **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）、Japanese ASMR 章节切分及 Room v25 本地库（显式迁移）。
+- **`playback/`**：Media3 `PlaybackService`（`mediaPlayback` 前台服务）、混合队列事务、试听隔离与队列替换撤销、收听进度检查点、在线流解析及字幕加载与桌面字幕。
+- **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）、Japanese ASMR 章节切分及 Room v27 本地库（显式迁移）。数据库不参与系统云备份和换机传输，本地歌单也不会自动迁移。
 - **`asmr/`、`dlsite/`、`japaneseasmr/`、`bilibili/`、`youtube/`**：各在线来源的网络客户端、解析器、签名脚本与鉴权逻辑。
 
 ## 进阶配置、测试与限制

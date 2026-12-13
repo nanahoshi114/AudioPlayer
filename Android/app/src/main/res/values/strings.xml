@@ -18,6 +18,7 @@
     <string name="common_confirm">确定</string>
     <string name="common_save">保存</string>
     <string name="common_download">下载</string>
+    <string name="common_undo">撤销</string>
     <string name="common_selected_count">已选 %1$d 项</string>
     <string name="common_more_actions">更多批量操作</string>
     <string name="common_cancel_selection">取消选择</string>
@@ -26,7 +27,8 @@
 
     <!-- 底部导航与全局提示 -->
     <string name="nav_library">音频库</string>
-    <string name="nav_playlists">播放列表</string>
+    <string name="nav_playlists">列表</string>
+    <string name="nav_playlists_title">收藏与列表</string>
     <string name="nav_online">在线搜索</string>
     <string name="nav_mine">我的</string>
     <string name="nav_settings">设置</string>
@@ -43,6 +45,10 @@
     <string name="channel_audio_downloads">音频下载</string>
     <string name="channel_model_downloads">模型下载</string>
     <string name="channel_subtitle_tasks">字幕任务</string>
+    <string name="notification_permission_title">通知权限说明</string>
+    <string name="notification_permission_message">开启通知后，可在后台下载音频、模型或生成字幕时查看进度与完成提醒。不开启也可正常使用全部功能。</string>
+    <string name="notification_permission_allow">继续</string>
+    <string name="notification_permission_later">暂不</string>
 
     <!-- 无障碍描述 -->
     <string name="a11y_back">返回</string>
@@ -89,4 +95,7 @@
     <string name="a11y_show_password">显示密码</string>
     <string name="a11y_hide_password">隐藏密码</string>
     <string name="a11y_open_settings">打开设置</string>
+    <string name="a11y_open_work">打开所属作品或目录</string>
+    <string name="a11y_delete_bookmark">删除书签</string>
+    <string name="a11y_remove_collection_item">移出系统列表</string>
 </resources>

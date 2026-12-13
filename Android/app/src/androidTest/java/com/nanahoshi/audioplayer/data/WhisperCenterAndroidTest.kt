@@ -145,6 +145,7 @@ class WhisperCenterAndroidTest {
                     )
                     val row = storedQueueRow(trackId, uri, null).copy(title = "voice")
                     val requestedAt = 1_000L
+                    fixture.credentials.saveWhisper("http://127.0.0.1:18001", "fixture-token", WHISPER_MODEL_QWEN3)
                     val preparing = async {
                         fixture.whisper.startIfLocal(
                             row, translate = false, model = WHISPER_MODEL_QWEN3, requestedAt = requestedAt,

@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppNavigationTest {
+    @Test fun secondaryPlaybackRoutesKeepOnlyMiniPlayer() {
+        listOf(Routes.Stored, Routes.Downloads, Routes.SubtitleTasks, Routes.Favorites, Routes.Purchases, Routes.YouTubeList).forEach {
+            assertTrue(showMiniPlayer(it))
+            assertFalse(showBottomNavBar(it))
+            assertFalse(showBottomDock(it))
+        }
+        assertTrue(showMiniPlayer(Routes.Library))
+        assertFalse(showMiniPlayer(Routes.NowPlaying))
+        assertFalse(showMiniPlayer(null))
+    }
+
     @Test
     fun sharedPagesKeepTheTabFoundOnTheBackStack() {
         val routesByTab = mapOf(
@@ -53,19 +64,35 @@ class AppNavigationTest {
 
     @Test
     fun dockIncludesPlaylistAndCollectionAndExcludesStandalonePages() {
-        val visible = listOf(
+        val navAndMiniVisible = listOf(
             Routes.Library, Routes.Playlists, Routes.Online, Routes.Mine,
             Routes.OnlineWork, Routes.LibraryWork, Routes.BiliVideo, Routes.Playlist,
             Routes.BiliCollection, Routes.BiliCollectionPlaylist,
         )
-        val hidden = listOf(
+        val miniOnlyVisible = listOf(
             Routes.Downloads, Routes.SubtitleTasks, Routes.Stored, Routes.YouTubeList, Routes.Favorites,
-            Routes.Purchases, Routes.Settings, Routes.ModelSettings, Routes.CacheSettings, Routes.Appearance, Routes.About,
+            Routes.Purchases,
+        )
+        val bothHidden = listOf(
+            Routes.Settings, Routes.AccountSettings, Routes.ModelSettings, Routes.CacheSettings, Routes.Appearance, Routes.About,
             Routes.Preview, Routes.RemotePreview, Routes.JapaneseAsmrVerification, Routes.JaDownloadVerification,
             Routes.NowPlaying, null,
         )
-        visible.forEach { assertTrue(it, showBottomDock(it)) }
-        hidden.forEach { assertFalse(it, showBottomDock(it)) }
+        navAndMiniVisible.forEach {
+            assertTrue(it, showBottomNavBar(it))
+            assertTrue(it, showMiniPlayer(it))
+            assertTrue(it, showBottomDock(it))
+        }
+        miniOnlyVisible.forEach {
+            assertFalse(it, showBottomNavBar(it))
+            assertTrue(it, showMiniPlayer(it))
+            assertFalse(it, showBottomDock(it))
+        }
+        bothHidden.forEach {
+            assertFalse(it.orEmpty(), showBottomNavBar(it))
+            assertFalse(it.orEmpty(), showMiniPlayer(it))
+            assertFalse(it.orEmpty(), showBottomDock(it))
+        }
     }
 
     @Test
@@ -75,7 +102,7 @@ class AppNavigationTest {
         }
         val otherRoutes = listOf(
             Routes.Library, Routes.LibraryWork, Routes.Playlist, Routes.BiliCollection, Routes.OnlineWork,
-            Routes.NowPlaying, Routes.Downloads, Routes.Settings, null,
+            Routes.NowPlaying, Routes.Downloads, Routes.Settings, Routes.AccountSettings, null,
         )
         otherRoutes.forEach { assertFalse(it, returnsToLibraryOnBack(it)) }
     }
@@ -87,6 +114,8 @@ class AppNavigationTest {
         assertFalse(isSameLibraryWork(Routes.BiliVideo, 42L, 42L))
         assertFalse(isSameLibraryWork(null, null, 42L))
         assertEquals("library/work/42", Routes.libraryWork(42L))
+        assertEquals("library/bilibili/9", Routes.biliVideo(9L))
+        assertEquals("library/bilibili/9?trackId=77", Routes.biliVideo(9L, 77L))
     }
 
     @Test

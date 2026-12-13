@@ -1,5 +1,7 @@
 package com.nanahoshi.audioplayer.ui.asmr
 
+import com.nanahoshi.audioplayer.playback.QueuePlayable
+import com.nanahoshi.audioplayer.playback.PlaybackContextBuilder
 import com.nanahoshi.audioplayer.text.resolveUserError
 import com.nanahoshi.audioplayer.text.UserFacingException
 import com.nanahoshi.audioplayer.asmr.AsmrException
@@ -159,7 +161,6 @@ import com.nanahoshi.audioplayer.data.rawFileKey
 import com.nanahoshi.audioplayer.data.isAsmrAudio
 import com.nanahoshi.audioplayer.data.isContainer
 import com.nanahoshi.audioplayer.data.isSubtitleFile
-import com.nanahoshi.audioplayer.data.sortedForLibrary
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.playback.pickSubtitleName
 import com.nanahoshi.audioplayer.ui.CollapsingTop
@@ -362,6 +363,7 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
                     request.folderId,
                     LibrarySort.NAME,
                     request.source,
+                    hidden = graph.hiddenEntries.observe(request.pathIds.first()),
                     subtitleTrackIds = graph.observeWorkSubtitleTrackIds(request.folderId, request.source),
                 ).map { LoadedWorkFolder(request, it) }
             }.collect { browse ->
@@ -731,19 +733,25 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playJa(media: JaMediaRef) {
         val article = jaArticle ?: return
+        val revision = graph.player.reserveSelectionRevision()
         viewModelScope.launch {
             val post = article.post
-            val savedTrack = savedJaTrack(article, media)
-            if (savedTrack != null) {
-                graph.player.playTrack(savedTrack)
-                return@launch
+            val dao = graph.db.japaneseAsmr()
+            val matches = com.nanahoshi.audioplayer.japaneseasmr.resolveStoredJaMatches(article, post.postId, dao)
+            val items = article.media.map { candidate ->
+                val key = matches.entries.singleOrNull { it.value.media?.key == candidate.key }?.key
+                val saved = key?.let { dao.track(post.postId, it) }
+                if (saved != null) QueuePlayable.Saved(saved)
+                else QueuePlayable.Remote(com.nanahoshi.audioplayer.dlsite.RemotePlayable(
+                    candidate.title, article.voiceActors.joinToString(" / ").ifBlank { null }, post.coverUri ?: coverUrl,
+                    post.url, TrackSource.JAPANESE_ASMR, JapaneseAsmrClient.REFERER,
+                    workno = post.postId, fileKey = candidate.key, mediaKind = candidate.kind.name,
+                    mediaPathHash = candidate.pathHash,
+                ))
             }
-            val items = article.media.map { candidate -> com.nanahoshi.audioplayer.dlsite.RemotePlayable(
-                candidate.title, article.voiceActors.joinToString(" / ").ifBlank { null }, post.coverUri ?: coverUrl,
-                post.url, TrackSource.JAPANESE_ASMR, JapaneseAsmrClient.REFERER,
-                workno = post.postId, fileKey = candidate.key, mediaKind = candidate.kind.name, mediaPathHash = candidate.pathHash,
-            ) }
-            graph.player.replaceAndPlayRemote(items, article.media.indexOf(media).coerceAtLeast(0))
+            visibleContext(items, article.media.indexOf(media))?.let {
+                graph.player.dispatch(it, selectionRevision = revision)
+            }
         }
     }
 
@@ -867,13 +875,44 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
         browserStates.remove(browserIdentity)
     }
 
+    private suspend fun visibleContext(items: List<QueuePlayable>, index: Int): com.nanahoshi.audioplayer.playback.PlaybackIntent.ReplaceContext? {
+        val hidden = localRootId?.let { graph.hiddenEntries.snapshot(it) }
+        return PlaybackContextBuilder.build(items, index) { item ->
+            when (item) {
+                is QueuePlayable.Saved -> item.track.id !in hidden?.tracks.orEmpty()
+                is QueuePlayable.Remote -> com.nanahoshi.audioplayer.data.ContentIdentity.resolve(item.item)?.contentKey !in hidden?.contentKeys.orEmpty()
+            }
+        }
+    }
+
     fun playLibrary(track: TrackEntity) {
+        val request = browseRequest.value ?: return
+        val revision = graph.player.reserveSelectionRevision()
         viewModelScope.launch {
-            val request = browseRequest.value ?: return@launch
-            val tracks = graph.library.tracksIn(request.folderId).filter { it.source == request.source }
-                .sortedForLibrary(LibrarySort.NAME)
-            val index = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-            graph.player.replaceAndPlay(tracks.ifEmpty { listOf(track) }, index)
+            val tracks = graph.library.tracksIn(request.folderId)
+            PlaybackContextBuilder.tracks(
+                tracks, tracks.indexOfFirst { it.id == track.id }, LibrarySort.NAME, request.source,
+                graph.db.jaChapterSplits().entriesInFolder(request.folderId),
+                graph.hiddenEntries.snapshot(request.pathIds.first()).tracks,
+            )?.let { graph.player.dispatch(it, selectionRevision = revision) }
+        }
+    }
+
+    private fun playSiblings(items: List<com.nanahoshi.audioplayer.dlsite.RemotePlayable>, index: Int) {
+        val root = localRootId
+        val revision = graph.player.reserveSelectionRevision()
+        viewModelScope.launch {
+            val saved = root?.let { graph.library.asmrTracksInTree(it) }.orEmpty()
+            val ids = graph.contentResolver.resolveTracks(saved)
+            val candidates = saved.groupBy { ids[it.id] }
+            val mixed = items.map { item ->
+                val id = com.nanahoshi.audioplayer.data.ContentIdentity.resolve(item)
+                val track = id?.let { candidates[it]?.singleOrNull() }
+                if (track == null) QueuePlayable.Remote(item) else QueuePlayable.Saved(track)
+            }
+            visibleContext(mixed, index)?.let {
+                graph.player.dispatch(it, selectionRevision = revision)
+            }
         }
     }
 
@@ -897,13 +936,14 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
                 durationMs = sibling.durationMs,
                 workno = current.id.toString(),
                 fileKey = sibling.storageKey(parentPath),
+                workSourceId = current.sourceId,
             )
         }
-        val index = siblings.indexOfFirst { it.hash == node.hash && it.title == node.title }.coerceAtLeast(0)
+        val index = siblings.indexOfFirst { it.hash == node.hash && it.title == node.title }
         if (items.isEmpty()) {
             graph.show(R.string.online_no_playable_audio)
         } else {
-            graph.player.replaceAndPlayRemote(items, index)
+            playSiblings(items, index)
         }
     }
 
@@ -932,11 +972,11 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playPlay(entry: com.nanahoshi.audioplayer.dlsite.PlayEntry) {
         val siblings = playFiles.mapNotNull { it.audio }
-        val index = siblings.indexOfFirst { it.remoteUrl == entry.audio?.remoteUrl }.coerceAtLeast(0)
+        val index = siblings.indexOfFirst { it == entry.audio }
         if (siblings.isEmpty()) {
             graph.show(R.string.online_no_playable_audio)
         } else {
-            graph.player.replaceAndPlayRemote(siblings, index)
+            playSiblings(siblings, index)
         }
     }
 
@@ -947,9 +987,10 @@ class OnlineWorkViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playTrial(item: com.nanahoshi.audioplayer.dlsite.RemotePlayable) {
-        if (trials.isEmpty()) return
-        val index = trials.indexOfFirst { it.remoteUrl == item.remoteUrl }.coerceAtLeast(0)
-        graph.player.replaceAndPlayRemote(trials, index)
+        val trial = trials.firstOrNull { it == item } ?: return
+        val code = trial.workSourceId ?: trial.workno ?: sourceKey
+        val workKey = com.nanahoshi.audioplayer.data.WorkIds.parts(code)?.let { "dlsite:${it.prefix}:${it.prefix}${it.digits}" }
+        graph.player.playTrial(trial.copy(fileKey = null), workKey)
     }
 
     fun nodeHasSubtitle(node: AsmrNode): Boolean {

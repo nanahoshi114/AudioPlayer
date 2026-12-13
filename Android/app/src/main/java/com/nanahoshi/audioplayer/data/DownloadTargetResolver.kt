@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.data
 
+import com.nanahoshi.audioplayer.data.db.DlsiteOriginalEntryEntity
 import com.nanahoshi.audioplayer.data.db.DownloadEntity
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
@@ -10,6 +11,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private fun normalizeOriginalRelativePath(raw: String): String? {
+    if ("://" in raw || raw.startsWith('/') || raw.startsWith('\\') || '?' in raw) return null
+    val parts = raw.replace('\\', '/').split('/').filterNot { it.isEmpty() || it == "." }
+    return parts.takeIf { it.isNotEmpty() && ".." !in it }?.joinToString("/")
+}
+
+internal fun originalAudioPath(
+    workno: String, fileKey: String, entries: List<DlsiteOriginalEntryEntity>, readable: (String) -> Boolean,
+): String? {
+    val expected = WorkIds.parts(workno)?.let { it.prefix + it.digits } ?: return null
+    val rawPath = fileKey.removePrefix("original:")
+    if (rawPath == fileKey) return null
+    val normalizedPath = normalizeOriginalRelativePath(rawPath) ?: return null
+    return entries.singleOrNull { entry ->
+        WorkIds.parts(entry.workno)?.let { it.prefix + it.digits } == expected &&
+            entry.kind == "AUDIO" &&
+            normalizeOriginalRelativePath(entry.relativePath) == normalizedPath
+    }?.localPath?.takeIf(readable)
+}
 
 /** 下载任务与音频库曲目的身份解析。 */
 internal class DownloadTargetResolver(private val center: DownloadCenter) {
@@ -177,6 +198,13 @@ internal class DownloadTargetResolver(private val center: DownloadCenter) {
 
     suspend fun savedRemotePath(source: TrackSource, workKey: String, fileKey: String?): String? = withContext(Dispatchers.IO) {
         if (source == TrackSource.JAPANESE_ASMR) return@withContext japaneseRemoteCopy(workKey, fileKey).readablePath
+        val raw = rawFileKey(fileKey)
+        if (source == TrackSource.DLSITE && raw != null && raw.startsWith("original:")) {
+            val expectedWork = WorkIds.parts(workKey)?.let { it.prefix + it.digits } ?: workKey
+            return@withContext originalAudioPath(workKey, raw, db.dlsiteOriginals().entries(expectedWork)) {
+                LocalAudio.hasStoredCopy(center.appContext, it)
+            }
+        }
         val key = canonicalWorkKey(workKey)
         if (source == TrackSource.DLSITE && !fileKey.isNullOrBlank()) {
             db.dlsiteOriginals().entryForPlay(key, rawFileKey(fileKey) ?: fileKey)?.localPath

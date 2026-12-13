@@ -57,8 +57,16 @@ class DownloadStatusConverter {
         JaDownloadEntryEntity::class,
         JaDownloadPackageEntity::class,
         JaChapterSplitEntity::class,
+        ListeningProgressEntity::class,
+        RecentPlaybackEntity::class,
+        WorkListeningPrefEntity::class,
+        SubtitleOffsetPrefEntity::class,
+        UserBookmarkEntity::class,
+        SystemCollectionEntity::class,
+        HiddenWorkEntryEntity::class,
+        SearchHistoryEntity::class,
     ],
-    version = 25,
+    version = 27,
     exportSchema = false,
 )
 @TypeConverters(TrackSourceConverter::class, FileKindConverter::class, DownloadStatusConverter::class)
@@ -71,6 +79,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun tracks(): TrackDao
     abstract fun collections(): BiliCollectionDao
     abstract fun playlists(): PlaylistDao
+    abstract fun history(): HistoryAndAssetsDao
     abstract fun queue(): QueueDao
     abstract fun files(): LibraryFileDao
     abstract fun trackSubtitles(): TrackSubtitleDao
@@ -89,6 +98,11 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal val MIGRATION_24_25: Migration
             get() = com.nanahoshi.audioplayer.data.db.MIGRATION_24_25
+
+        internal val MIGRATION_26_27: Migration
+            get() = com.nanahoshi.audioplayer.data.db.MIGRATION_26_27
+        internal val MIGRATION_25_26: Migration
+            get() = com.nanahoshi.audioplayer.data.db.MIGRATION_25_26
 
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "audio_player.db")

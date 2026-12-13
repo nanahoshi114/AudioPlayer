@@ -11,6 +11,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import com.nanahoshi.audioplayer.data.LocalAudio
+import com.nanahoshi.audioplayer.data.ContentIdentity
+import com.nanahoshi.audioplayer.data.PlayableResolution
+import com.nanahoshi.audioplayer.data.localResumeAllowed
 import com.nanahoshi.audioplayer.data.JA_FILE_PREFIX
 import com.nanahoshi.audioplayer.data.isJaSplitIdentity
 import com.nanahoshi.audioplayer.data.isJaStoredFileIdentity
@@ -56,6 +59,9 @@ internal data class PlaybackTarget(
     val persistedLocal: Uri? = local,
 )
 
+internal fun TrackEntity.readableForSelection(context: Context): Boolean =
+    localResumeAllowed(source, localUri) { LocalAudio.hasStoredCopy(context, it) }
+
 internal suspend fun TrackEntity.playbackTarget(context: Context): PlaybackTarget {
     val split = remoteUrl?.takeIf { it.isJaSplitIdentity() }
     if (source == TrackSource.JAPANESE_ASMR && split != null) return splitPlaybackTarget(context, split)
@@ -78,7 +84,36 @@ internal suspend fun QueuedTrack.playbackTarget(context: Context): PlaybackTarge
     if (trackId != null && (remoteUrl.isNullOrBlank() || remoteUrl.startsWith(JA_FILE_PREFIX))) {
         return toTrack().copy(remoteUrl = remoteUrl).playbackTarget(context)
     }
+    if (source == TrackSource.ASMR || source == TrackSource.DLSITE) {
+        val identity = ContentIdentity.resolve(this)
+        if (identity != null) {
+            val resolved = (context.applicationContext as android.app.Application).graph().contentResolver.resolvePlayable(identity)
+            val path = when (resolved) {
+                is PlayableResolution.Offline -> resolved.uri
+                is PlayableResolution.Saved -> resolved.track.localUri
+                else -> null
+            }
+            if (path != null && LocalAudio.hasStoredCopy(context, path)) {
+                return PlaybackTarget(if (path.startsWith("/")) Uri.fromFile(File(path)) else path.toUri())
+            }
+        }
+    }
+    return remotePlaybackTarget(context, source, remoteUrl, workno, fileKey)
+}
+
+internal suspend fun RemotePlayable.playbackTarget(context: Context): PlaybackTarget =
+    localPath?.takeIf { LocalAudio.hasStoredCopy(context, it) }
+        ?.let { PlaybackTarget(if (it.startsWith("/")) Uri.fromFile(File(it)) else it.toUri()) }
+        ?: remotePlaybackTarget(context, source, remoteUrl, workno, fileKey)
+
+private suspend fun remotePlaybackTarget(
+    context: Context, source: TrackSource, remoteUrl: String?, workno: String?, fileKey: String?,
+): PlaybackTarget {
+    if (remoteUrl?.startsWith("/") == true && LocalAudio.hasStoredCopy(context, remoteUrl)) {
+        return PlaybackTarget(Uri.fromFile(File(remoteUrl)))
+    }
     if (source != TrackSource.JAPANESE_ASMR) return PlaybackTarget(null)
+    if (remoteUrl != null && remoteUrl.isJaSplitIdentity()) return splitPlaybackTarget(context, remoteUrl)
     val graph = (context.applicationContext as android.app.Application).graph()
     if (remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
         val rj = workno ?: return PlaybackTarget(null)
@@ -86,7 +121,7 @@ internal suspend fun QueuedTrack.playbackTarget(context: Context): PlaybackTarge
         val path = graph.db.jaDownloads().entry(rj, relativePath)?.localPath
         val file = path?.let(::File)
         val persisted = file?.let(Uri::fromFile)
-        val local = file?.takeIf { it.isFile }?.let(Uri::fromFile)
+        val local = file?.takeIf { it.isFile && it.length() > 0 }?.let(Uri::fromFile)
         return PlaybackTarget(local, persistedLocal = persisted)
     }
     val post = workno ?: return PlaybackTarget(null)
@@ -166,9 +201,7 @@ internal fun QueuedTrack.toMediaItem(target: PlaybackTarget): MediaItem {
         return mediaItem(queueItemId, target.local, title, artist, coverUri).withJaLocalCopy()
     }
     val url = remoteUrl.orEmpty()
-    if (url.startsWith("/") && File(url).isFile) {
-        return localFileItem(queueItemId, title, artist, coverUri, url)
-    }
+    if (target.local != null) return mediaItem(queueItemId, target.local, title, artist, coverUri)
     return RemotePlayable(
         title = title,
         artist = artist,
@@ -181,6 +214,7 @@ internal fun QueuedTrack.toMediaItem(target: PlaybackTarget): MediaItem {
         fileKey = fileKey,
         mediaKind = mediaKind,
         mediaPathHash = mediaPathHash,
+        workSourceId = workSourceId,
     ).toMediaItem(queueItemId)
 }
 
@@ -196,7 +230,7 @@ internal suspend fun QueuedTrack.resolveMediaItem(context: Context): ResolvedQue
 }
 
 fun RemotePlayable.toMediaItem(queueItemId: Long): MediaItem {
-    if (remoteUrl.startsWith("/") && File(remoteUrl).isFile) {
+    if (remoteUrl.startsWith("/")) {
         return localFileItem(queueItemId, title, artist, coverUri, remoteUrl)
     }
     if (source == TrackSource.JAPANESE_ASMR) {
@@ -222,7 +256,9 @@ fun RemotePlayable.toMediaItem(queueItemId: Long): MediaItem {
         .appendQueryParameter("url", remoteUrl)
         .appendQueryParameter("referer", referer)
         .appendQueryParameter("source", source.name)
-        .appendQueryParameter("workno", workno.orEmpty())
+        .appendQueryParameter("workno", if (remoteUrl == com.nanahoshi.audioplayer.data.ASMR_LOOKUP) {
+            workSourceId ?: workno.orEmpty()
+        } else workno.orEmpty())
         .appendQueryParameter("file", fileKey.orEmpty())
         .build()
     return mediaItem(queueItemId, uri, title, artist, coverUri)
@@ -260,3 +296,15 @@ private fun jaPlaybackUri(postId: String, mediaKey: String, pathHash: String?, k
         if (pathHash != null) appendQueryParameter("path", pathHash)
         appendQueryParameter("kind", kind ?: JaMediaKind.DIRECT.name)
     }.build()
+
+
+internal fun RemotePlayable.toMediaItem(queueItemId: Long, target: PlaybackTarget): MediaItem {
+    val local = target.local ?: return toMediaItem(queueItemId)
+    val media = mediaItem(queueItemId, local, title, artist, coverUri)
+    return if (source == TrackSource.JAPANESE_ASMR) media.withJaLocalCopy() else media
+}
+
+fun isTrialMediaId(mediaId: String?): Boolean = mediaId?.startsWith("trial:") == true
+
+internal fun QueuePlayable.trialMediaItem(target: PlaybackTarget): MediaItem =
+    mediaItem(0, target).buildUpon().setMediaId("trial:${java.util.UUID.randomUUID()}").build()

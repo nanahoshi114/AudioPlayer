@@ -6,32 +6,45 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.WatchLater
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,9 +52,12 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,11 +67,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.bilibili.BiliCollection
+import com.nanahoshi.audioplayer.data.CollectionTargetKind
+import com.nanahoshi.audioplayer.data.WorkReturnTarget
 import com.nanahoshi.audioplayer.data.db.BiliCollectionEntity
 import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistTrack
+import com.nanahoshi.audioplayer.data.db.RecentPlaybackEntity
+import com.nanahoshi.audioplayer.data.db.SystemCollectionEntity
+import com.nanahoshi.audioplayer.data.db.UserBookmarkEntity
 import com.nanahoshi.audioplayer.ui.bilibili.BiliCollectionScreen
+import com.nanahoshi.audioplayer.ui.components.AppFilterChip
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalButton
@@ -63,63 +86,214 @@ import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.EmptyState
+import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.LoadingState
+import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.formatDuration
+import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+
+private enum class SystemQuickTab { FAVORITES, WATCH_LATER, RECENT, BOOKMARKS }
+
+private fun onlineWorkCodeFromKey(workKey: String): String? = when {
+    workKey.startsWith("rj:") -> workKey.substringAfter("rj:").takeIf { it.isNotBlank() }
+    workKey.startsWith("dlsite:") -> workKey.substringAfterLast(':').takeIf { it.isNotBlank() }
+    workKey.startsWith("ja:rj:") -> workKey.substringAfter("ja:rj:").takeIf { it.isNotBlank() }
+    else -> null
+}
 
 @Composable
 fun PlaylistListScreen(
     onOpen: (Long) -> Unit,
     onOpenBiliCollection: (Long) -> Unit = onOpen,
+    onOpenLibraryWork: (Long) -> Unit = {},
+    onOpenBiliVideo: (Long) -> Unit = {},
+    onOpenLibraryFolder: (Long?) -> Unit = {},
+    onOpenOnlineWork: (String) -> Unit = {},
     viewModel: PlaylistViewModel = viewModel(),
 ) {
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
+    val systemTabs by viewModel.systemTabs.collectAsStateWithLifecycle(SystemTabs())
+    val recentHistoryEnabled by viewModel.recentHistoryEnabled.collectAsStateWithLifecycle()
+    val editablePlaylists by viewModel.editablePlaylists.collectAsStateWithLifecycle(emptyList())
+    val allPlaylists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
     val coverFolders by viewModel.coverFolders.collectAsStateWithLifecycle(null)
     val sources by viewModel.collectionSources.collectAsStateWithLifecycle(null)
     val sourcesByPlaylist = remember(sources) { sources?.associateBy { it.playlistId }.orEmpty() }
+    val onlinePlaylists = remember(allPlaylists, sourcesByPlaylist) {
+        allPlaylists.filter { it.id in sourcesByPlaylist }
+    }
+    var activeTab by rememberSaveable { mutableStateOf(SystemQuickTab.FAVORITES) }
+    var expandSystemTab by rememberSaveable(activeTab) { mutableStateOf(false) }
+    var confirmingClearRecent by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<PlaylistEntity?>(null) }
     var deleting by remember { mutableStateOf<PlaylistEntity?>(null) }
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     val fabExpanded by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 48 }
     }
+
+    fun navigateReturnTarget(target: WorkReturnTarget?, fallbackWorkKey: String? = null) {
+        when (target) {
+            is WorkReturnTarget.Work -> onOpenLibraryWork(target.folderId)
+            is WorkReturnTarget.BiliVideo -> onOpenBiliVideo(target.folderId)
+            is WorkReturnTarget.Folder -> onOpenLibraryFolder(target.folderId)
+            null -> {
+                val code = fallbackWorkKey?.let(::onlineWorkCodeFromKey)
+                if (code != null) onOpenOnlineWork(code) else viewModel.showTargetNotFound()
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
-        if (playlists.isEmpty()) {
-            EmptyState(
-                title = stringResource(R.string.playlist_empty_title),
-                message = stringResource(R.string.playlist_empty_message),
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                state = listState,
-                contentPadding = PaddingValues(bottom = 96.dp),
-            ) {
-                items(playlists, key = { it.id }) { playlist ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(bottom = 96.dp),
+        ) {
+            item(key = "system-quick-header") {
+                SectionHeader(stringResource(R.string.playlist_section_system))
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item(key = "tab-favorites") {
+                        val count = systemTabs.favorites.size
+                        val base = stringResource(R.string.playlist_tab_favorites)
+                        AppFilterChip(
+                            selected = activeTab == SystemQuickTab.FAVORITES,
+                            onClick = { activeTab = SystemQuickTab.FAVORITES },
+                            label = if (count > 0) "$base ($count)" else base,
+                            leadingIcon = { Icon(Icons.Default.Favorite, contentDescription = null) },
+                        )
+                    }
+                    item(key = "tab-watch-later") {
+                        val count = systemTabs.watchLater.size
+                        val base = stringResource(R.string.playlist_tab_watch_later)
+                        AppFilterChip(
+                            selected = activeTab == SystemQuickTab.WATCH_LATER,
+                            onClick = { activeTab = SystemQuickTab.WATCH_LATER },
+                            label = if (count > 0) "$base ($count)" else base,
+                            leadingIcon = { Icon(Icons.Default.WatchLater, contentDescription = null) },
+                        )
+                    }
+                    item(key = "tab-recent") {
+                        val count = systemTabs.recentPlayback.size
+                        val base = stringResource(R.string.playlist_tab_recent)
+                        AppFilterChip(
+                            selected = activeTab == SystemQuickTab.RECENT,
+                            onClick = { activeTab = SystemQuickTab.RECENT },
+                            label = if (count > 0) "$base ($count)" else base,
+                            leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                        )
+                    }
+                    item(key = "tab-bookmarks") {
+                        val count = systemTabs.bookmarks.size
+                        val base = stringResource(R.string.playlist_tab_bookmarks)
+                        AppFilterChip(
+                            selected = activeTab == SystemQuickTab.BOOKMARKS,
+                            onClick = { activeTab = SystemQuickTab.BOOKMARKS },
+                            label = if (count > 0) "$base ($count)" else base,
+                            leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                        )
+                    }
+                }
+            }
+            item(key = "system-quick-content") {
+                SystemQuickSectionCard(
+                    tab = activeTab,
+                    systemTabs = systemTabs,
+                    recentHistoryEnabled = recentHistoryEnabled,
+                    expanded = expandSystemTab,
+                    onToggleExpand = { expandSystemTab = !expandSystemTab },
+                    onPlayCollection = viewModel::play,
+                    onOpenCollection = { row ->
+                        coroutineScope.launch {
+                            val fallback = if (row.targetKind == CollectionTargetKind.WORK.name) row.targetKey else null
+                            navigateReturnTarget(viewModel.open(row), fallback)
+                        }
+                    },
+                    onRemoveCollection = viewModel::remove,
+                    onPlayRecent = viewModel::play,
+                    onOpenRecent = { row ->
+                        coroutineScope.launch {
+                            navigateReturnTarget(viewModel.openWork(row.workKey), row.workKey)
+                        }
+                    },
+                    onClearRecent = { confirmingClearRecent = true },
+                    onPlayBookmark = viewModel::play,
+                    onOpenBookmark = { row ->
+                        coroutineScope.launch {
+                            navigateReturnTarget(viewModel.openWork(row.workKey), row.workKey)
+                        }
+                    },
+                    onDeleteBookmark = { row -> viewModel.deleteBookmark(row.id) },
+                )
+            }
+            item(key = "my-playlists-header") {
+                SectionHeader(
+                    title = stringResource(R.string.playlist_section_my_playlists),
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+            if (editablePlaylists.isEmpty()) {
+                item(key = "my-playlists-empty") {
+                    EmptyState(
+                        title = stringResource(R.string.playlist_empty_title),
+                        message = stringResource(R.string.playlist_empty_message),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    )
+                }
+            } else {
+                items(editablePlaylists, key = { "editable-${it.id}" }) { playlist ->
+                    PlaylistSummaryRow(
+                        playlist = playlist,
+                        collectionEntity = null,
+                        viewModel = viewModel,
+                        folders = coverFolders,
+                        onClick = { onOpen(playlist.id) },
+                        trailingContent = {
+                            PlaylistActionsMenu(
+                                onRename = { renaming = playlist },
+                                onDelete = { deleting = playlist },
+                            )
+                        },
+                    )
+                }
+            }
+            if (onlinePlaylists.isNotEmpty()) {
+                item(key = "online-collections-header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.playlist_section_online_collections),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        LabelBadge(
+                            text = stringResource(R.string.playlist_online_readonly_badge),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(onlinePlaylists, key = { "online-${it.id}" }) { playlist ->
                     val collectionEntity = sourcesByPlaylist[playlist.id]
                     PlaylistSummaryRow(
                         playlist = playlist,
                         collectionEntity = collectionEntity,
                         viewModel = viewModel,
                         folders = coverFolders,
-                        onClick = if (sources != null) {
-                            {
-                                if (collectionEntity != null) onOpenBiliCollection(playlist.id) else onOpen(playlist.id)
-                            }
-                        } else null,
-                        trailingContent = if (sources != null && collectionEntity == null) {
-                            {
-                                PlaylistActionsMenu(
-                                    onRename = { renaming = playlist },
-                                    onDelete = { deleting = playlist },
-                                )
-                            }
-                        } else {
-                            null
-                        },
+                        onClick = if (sources != null) ({ onOpenBiliCollection(playlist.id) }) else null,
+                        trailingContent = null,
                     )
                 }
             }
@@ -130,6 +304,19 @@ fun PlaylistListScreen(
             onClick = { creating = true },
             expanded = fabExpanded,
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+        )
+    }
+    if (confirmingClearRecent) {
+        ConfirmActionDialog(
+            title = stringResource(R.string.playlist_clear_recent_confirm_title),
+            message = stringResource(R.string.playlist_clear_recent_confirm_message),
+            confirmLabel = stringResource(R.string.playlist_clear_recent),
+            destructive = true,
+            onConfirm = {
+                confirmingClearRecent = false
+                viewModel.clearRecentHistory()
+            },
+            onDismiss = { confirmingClearRecent = false },
         )
     }
     if (creating) {
@@ -166,6 +353,244 @@ fun PlaylistListScreen(
                 deleting = null
             },
             onDismiss = { deleting = null },
+        )
+    }
+}
+
+@Composable
+private fun SystemQuickSectionCard(
+    tab: SystemQuickTab,
+    systemTabs: SystemTabs,
+    recentHistoryEnabled: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onPlayCollection: (SystemCollectionEntity) -> Unit,
+    onOpenCollection: (SystemCollectionEntity) -> Unit,
+    onRemoveCollection: (SystemCollectionEntity) -> Unit,
+    onPlayRecent: (RecentPlaybackEntity) -> Unit,
+    onOpenRecent: (RecentPlaybackEntity) -> Unit,
+    onClearRecent: () -> Unit,
+    onPlayBookmark: (UserBookmarkEntity) -> Unit,
+    onOpenBookmark: (UserBookmarkEntity) -> Unit,
+    onDeleteBookmark: (UserBookmarkEntity) -> Unit,
+) {
+    val maxCollapsed = 5
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            when (tab) {
+                SystemQuickTab.FAVORITES, SystemQuickTab.WATCH_LATER -> {
+                    val items = if (tab == SystemQuickTab.FAVORITES) systemTabs.favorites else systemTabs.watchLater
+                    if (items.isEmpty()) {
+                        Text(
+                            text = stringResource(
+                                if (tab == SystemQuickTab.FAVORITES) R.string.playlist_system_empty_favorites
+                                else R.string.playlist_system_empty_watch_later,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        val shown = if (expanded) items else items.take(maxCollapsed)
+                        shown.forEachIndexed { index, row ->
+                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            val kindLabel = stringResource(
+                                if (row.targetKind == CollectionTargetKind.WORK.name) R.string.playlist_collection_kind_work
+                                else R.string.playlist_collection_kind_track,
+                            )
+                            val subtitle = row.subtitleSnapshot?.takeIf { it.isNotBlank() }?.let { "$kindLabel · $it" } ?: kindLabel
+                            ListItem(
+                                headlineContent = {
+                                    Text(row.titleSnapshot, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                supportingContent = {
+                                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                leadingContent = {
+                                    CoverImage(row.artworkUrlSnapshot, size = 40.dp, shape = MaterialTheme.shapes.small)
+                                },
+                                trailingContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { onOpenCollection(row) }) {
+                                            Icon(
+                                                Icons.Default.FolderOpen,
+                                                contentDescription = stringResource(R.string.a11y_open_work),
+                                            )
+                                        }
+                                        IconButton(onClick = { onRemoveCollection(row) }) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = stringResource(R.string.a11y_remove_collection_item),
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { onPlayCollection(row) },
+                            )
+                        }
+                        if (items.size > maxCollapsed) {
+                            SystemExpandToggle(expanded = expanded, total = items.size, onToggle = onToggleExpand)
+                        }
+                    }
+                }
+                SystemQuickTab.RECENT -> {
+                    val items = systemTabs.recentPlayback
+                    if (!recentHistoryEnabled) {
+                        Text(
+                            text = stringResource(R.string.playlist_system_recent_disabled),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else if (items.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.playlist_system_empty_recent),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            AppOutlinedButton(
+                                text = stringResource(R.string.playlist_clear_recent),
+                                onClick = onClearRecent,
+                                destructive = true,
+                            )
+                        }
+                        val shown = if (expanded) items else items.take(maxCollapsed)
+                        shown.forEachIndexed { index, row ->
+                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            ListItem(
+                                headlineContent = {
+                                    Text(row.titleSnapshot, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                supportingContent = row.subtitleSnapshot?.takeIf { it.isNotBlank() }?.let { sub ->
+                                    { Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                },
+                                leadingContent = {
+                                    CoverImage(row.artworkUrlSnapshot, size = 40.dp, shape = MaterialTheme.shapes.small)
+                                },
+                                trailingContent = {
+                                    IconButton(onClick = { onOpenRecent(row) }) {
+                                        Icon(
+                                            Icons.Default.FolderOpen,
+                                            contentDescription = stringResource(R.string.a11y_open_work),
+                                        )
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { onPlayRecent(row) },
+                            )
+                        }
+                        if (items.size > maxCollapsed) {
+                            SystemExpandToggle(expanded = expanded, total = items.size, onToggle = onToggleExpand)
+                        }
+                    }
+                }
+                SystemQuickTab.BOOKMARKS -> {
+                    val items = systemTabs.bookmarks
+                    if (items.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.playlist_system_empty_bookmarks),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        val shown = if (expanded) items else items.take(maxCollapsed)
+                        shown.forEachIndexed { index, row ->
+                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                            val headline = row.note.ifBlank {
+                                row.subtitleExcerpt?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.playlist_bookmark_untitled)
+                            }
+                            val timeText = formatDuration(row.positionMs)
+                            val excerptSub = row.subtitleExcerpt?.takeIf { it.isNotBlank() && it != headline }
+                            val supporting = if (excerptSub != null) "$timeText · $excerptSub" else timeText
+                            ListItem(
+                                headlineContent = {
+                                    Text(headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                supportingContent = {
+                                    Text(supporting, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                },
+                                leadingContent = {
+                                    Icon(
+                                        Icons.Default.Bookmark,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                trailingContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { onOpenBookmark(row) }) {
+                                            Icon(
+                                                Icons.Default.FolderOpen,
+                                                contentDescription = stringResource(R.string.a11y_open_work),
+                                            )
+                                        }
+                                        IconButton(onClick = { onDeleteBookmark(row) }) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = stringResource(R.string.a11y_delete_bookmark),
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clickable { onPlayBookmark(row) },
+                            )
+                        }
+                        if (items.size > maxCollapsed) {
+                            SystemExpandToggle(expanded = expanded, total = items.size, onToggle = onToggleExpand)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemExpandToggle(
+    expanded: Boolean,
+    total: Int,
+    onToggle: () -> Unit,
+) {
+    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppTextButton(
+            text = if (expanded) {
+                stringResource(R.string.playlist_system_collapse)
+            } else {
+                stringResource(R.string.playlist_system_expand, total)
+            },
+            onClick = onToggle,
+            trailingIcon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
         )
     }
 }

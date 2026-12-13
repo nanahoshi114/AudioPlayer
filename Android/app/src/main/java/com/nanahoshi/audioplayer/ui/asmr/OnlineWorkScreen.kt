@@ -202,6 +202,7 @@ import com.nanahoshi.audioplayer.ui.library.WorkFolderRequest
 import com.nanahoshi.audioplayer.ui.library.observeFolderListing
 import com.nanahoshi.audioplayer.ui.library.observeWorkPath
 import com.nanahoshi.audioplayer.ui.library.observeWorkSubtitleTrackIds
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -269,6 +270,7 @@ fun OnlineWorkScreen(
     viewModel: OnlineWorkViewModel = viewModel(),
 ) {
     val context = LocalContext.current
+    val notificationPermission = rememberNotificationPermissionRequester()
     var browserChoice by remember { mutableStateOf(false) }
     LaunchedEffect(sourceId, jaPost) {
         viewModel.load(sourceId, context.onMeteredNetwork(), jaPost = jaPost)
@@ -586,7 +588,7 @@ fun OnlineWorkScreen(
                         trailing = if (viewModel.saved) {
                             {
                                 AppTonalIconButton(
-                                    onClick = { viewModel.downloadJa(media) },
+                                    onClick = { notificationPermission.run { viewModel.downloadJa(media) } },
                                     icon = Icons.Default.Download,
                                     contentDescription = stringResource(R.string.a11y_download_track),
                                 )
@@ -1014,7 +1016,7 @@ private fun TrialBlock(
         } else {
             trials.forEach { clip ->
                 ListItem(
-                    headlineContent = { Text(clip.title) },
+                    headlineContent = { Text(clip.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = { Text(stringResource(R.string.online_preview_item)) },
                     leadingContent = {
                         Surface(

@@ -1,6 +1,19 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import com.nanahoshi.audioplayer.playback.TrialSessionState
+import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
+import com.nanahoshi.audioplayer.playback.ChannelMode
+import com.nanahoshi.audioplayer.playback.textAt
+import com.nanahoshi.audioplayer.data.WorkReturnTarget
+import com.nanahoshi.audioplayer.data.workReturnTarget
+import androidx.room.withTransaction
+import com.nanahoshi.audioplayer.data.CollectionTarget
+import com.nanahoshi.audioplayer.data.CollectionTargetKind
 import android.app.Application
+import com.nanahoshi.audioplayer.data.ConfirmedSubtitlePlan
+import com.nanahoshi.audioplayer.data.ContentIdentity
+import com.nanahoshi.audioplayer.data.SubtitlePrepReadiness
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -8,7 +21,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.data.DlsiteDownloadMode
-import com.nanahoshi.audioplayer.data.JA_FILE_PREFIX
 import com.nanahoshi.audioplayer.data.LocalAudio
 import com.nanahoshi.audioplayer.data.SplitPreview
 import com.nanahoshi.audioplayer.data.SplitTaskState
@@ -18,15 +30,16 @@ import com.nanahoshi.audioplayer.data.TaskKey
 import com.nanahoshi.audioplayer.data.TaskProgressSnapshot
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.WhisperStart
+import com.nanahoshi.audioplayer.data.WhisperExecutionAuthorization
+import com.nanahoshi.audioplayer.data.executionContentKey
+import com.nanahoshi.audioplayer.data.hasUnresolvedAsmrIdentity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
 import com.nanahoshi.audioplayer.data.effectiveWhisperBase
-import com.nanahoshi.audioplayer.data.isJaSplitIdentity
 import com.nanahoshi.audioplayer.data.isLocalNetworkAddress
 import com.nanahoshi.audioplayer.data.WHISPER_MODEL_GEMINI
 import com.nanahoshi.audioplayer.data.geminiWhisperEndpoint
-import com.nanahoshi.audioplayer.data.isOnDeviceWhisperModel
 import com.nanahoshi.audioplayer.data.matchesActiveWhisper
 import com.nanahoshi.audioplayer.data.matchesFailedWhisper
 import com.nanahoshi.audioplayer.graph
@@ -76,6 +89,28 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val state = graph.player.state
     val queue = graph.library.observeQueue()
     val client = graph.player
+    val trialSession: StateFlow<TrialSessionState?> = client.trialSession
+    private val readiness = MutableStateFlow<SubtitlePrepReadiness?>(null)
+    val subtitlePrepReadiness: StateFlow<SubtitlePrepReadiness?> = readiness
+    private val pending = MutableStateFlow<ConfirmedSubtitlePlan?>(null)
+    val pendingSubtitlePlan: StateFlow<ConfirmedSubtitlePlan?> = pending
+    private val wrongTarget = MutableStateFlow<ConfirmedSubtitlePlan?>(null)
+    val wrongTargetPrompt: StateFlow<ConfirmedSubtitlePlan?> = wrongTarget
+    private data class PrepRequest(
+        val row: QueuedTrack,
+        val translate: Boolean,
+        val forceRegenerate: Boolean,
+        val geminiModel: String?,
+    )
+
+    private var frozen: PrepRequest? = null
+    private var inspection: Job? = null
+    private var executing = false
+
+    fun retryPlayback() = client.retryPlayback()
+    fun playOfflineFallback() = client.playOfflineFallbackIfAvailable()
+    fun exitTrial() { client.exitTrialAndRestore() }
+
     private val currentQueueItemId = state.map { it.queueItemId }.distinctUntilChanged()
     private val collectionTracker = PlayingBiliCollection(
         viewModelScope,
@@ -93,6 +128,171 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val currentTrackFlow = combine(currentQueueItemId, queue) { id, rows ->
         rows.firstOrNull { it.queueItemId == id }?.copy(position = 0)
     }.distinctUntilChanged()
+    private val display = graph.subtitleDisplay
+    private val sharing = SharingStarted.WhileSubscribed(5_000)
+    val subtitleDisplayMode = subtitleSelection.map { it.displayMode }
+        .stateIn(viewModelScope, sharing, subtitleSelection.value.displayMode)
+    fun setSubtitleDisplayMode(mode: SubtitleDisplayMode) =
+        graph.currentSubtitles.setDisplayMode(state.value.queueItemId, mode)
+    fun cycleSubtitleDisplayMode() {
+        val modes = SubtitleDisplayMode.entries
+        setSubtitleDisplayMode(modes[(subtitleSelection.value.displayMode.ordinal + 1) % modes.size])
+    }
+
+    val subtitleOffsetMs = combine(currentQueueItemId, subtitles) { id, snapshot ->
+        snapshot.forItem(id)?.appliedOffsetMs ?: 0L
+    }.stateIn(viewModelScope, sharing, 0L)
+    fun adjustSubtitleOffset(deltaMs: Long) = graph.currentSubtitles.nudgeOffset(state.value.queueItemId, deltaMs)
+    fun resetSubtitleOffset() = graph.currentSubtitles.resetOffset(state.value.queueItemId)
+    val readerFontScale = display.readerFontScale
+    val readerLineSpacing = display.readerLineSpacing
+    fun setReaderFontScale(scale: Float) = display.setReaderFontScale(scale)
+    fun setReaderLineSpacing(scale: Float) = display.setReaderLineSpacing(scale)
+
+    fun deleteOriginalSubtitle() = deleteReaderLanguage(SubtitleLanguageDelete.ORIGINAL)
+    fun deleteTranslatedSubtitle() = deleteReaderLanguage(SubtitleLanguageDelete.CHINESE)
+    private fun deleteReaderLanguage(language: SubtitleLanguageDelete) {
+        val loaded = subtitles.value.forItem(state.value.queueItemId) ?: return
+        if (trialSession.value != null || loaded.disabledByUser) return
+        if (loaded.generatedFingerprint == null &&
+            (language != SubtitleLanguageDelete.CHINESE || loaded.overlayOutputName == null)) return
+        deleteSubtitleLanguage(loaded.generatedFingerprint, loaded.overlayOutputName, language)
+    }
+
+    fun unbindSubtitle() {
+        val id = state.value.queueItemId
+        if (trialSession.value != null || subtitles.value.forItem(id)?.hasManualBinding != true) return
+        viewModelScope.launch {
+            val row = currentRow() ?: return@launch
+            if (row.queueItemId == id && state.value.queueItemId == id) row.trackId?.let(::clearSubtitleBinding)
+        }
+    }
+
+    fun regenerateSubtitle(translate: Boolean = false) {
+        val id = state.value.queueItemId
+        if (id > 0 && trialSession.value == null && subtitles.value.forItem(id)?.disabledByUser == false) {
+            openSubtitlePrep(translate, forceRegenerate = true)
+        }
+    }
+
+    val desktopSubtitlesEnabled = display.desktop.map { it.enabled }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, display.desktop.value.enabled)
+
+    /** False means the caller must request overlay access and retry after returning. */
+    fun setDesktopSubtitlesEnabled(enabled: Boolean): Boolean {
+        val allowed = !enabled || android.provider.Settings.canDrawOverlays(getApplication<Application>())
+        display.enableDesktop(enabled && allowed)
+        return allowed
+    }
+
+    val desktopLocked = display.desktop.map { it.locked }.stateIn(viewModelScope, sharing, display.desktop.value.locked)
+    val desktopLockExplanation = R.string.desktop_lock_explanation
+    val showDesktopUnlockHint = combine(display.desktop, display.unlockHintDismissed) { desktop, dismissed ->
+        desktop.showUnlockHint && !dismissed
+    }.stateIn(viewModelScope, sharing, false)
+    fun setDesktopLocked(locked: Boolean) = display.lockDesktop(locked)
+    fun unlockDesktop() = display.unlockDesktop()
+    fun dismissDesktopUnlockHint() { display.unlockHintDismissed.value = true }
+
+    val channelMode = client.channelMode
+    val channelStatus = client.channelStatus
+    fun setChannelMode(mode: ChannelMode) = client.setChannelMode(mode)
+    val repeatMode = client.repeatMode
+    fun cycleRepeatMode() = client.cycleRepeatMode()
+    fun setRepeatMode(mode: Int) = client.setRepeatMode(mode)
+    val playbackSpeed = client.playbackSpeed
+    fun setPlaybackSpeed(speed: Float) = client.setPlaybackSpeed(speed)
+    val sleepTimerState = client.sleepTimerState
+    fun startSleepMinutes(minutes: Int) = client.startSleepTimer(minutes * 60_000L)
+    fun startSleepAtTrackEnd() = client.startSleepAtTrackEnd()
+    fun startSleepAtChapterEnd() = client.startSleepAtChapterEnd()
+    fun cancelSleepTimer() = client.cancelSleepTimer()
+
+    val currentContentKey: StateFlow<String?> = currentTrackFlow.map { row ->
+        row?.let { ContentIdentity.resolve(it) }?.contentKey
+    }.stateIn(viewModelScope, sharing, null)
+
+    val isCurrentFavorite: StateFlow<Boolean> = combine(currentTrackFlow, graph.collectionsRepository.favorites) { row, rows ->
+        val id = row?.let { ContentIdentity.resolve(it) } ?: return@combine false
+        rows.any { it.targetKind == CollectionTargetKind.TRACK.name && it.targetKey == id.contentKey }
+    }.stateIn(viewModelScope, sharing, false)
+
+    val isCurrentWatchLater: StateFlow<Boolean> = combine(currentTrackFlow, graph.collectionsRepository.watchLater) { row, rows ->
+        val id = row?.let { ContentIdentity.resolve(it) } ?: return@combine false
+        rows.any { it.targetKind == CollectionTargetKind.TRACK.name && it.targetKey == id.contentKey }
+    }.stateIn(viewModelScope, sharing, false)
+
+    val bookmarksForCurrentItem = combine(currentTrackFlow, graph.bookmarks.bookmarks) { row, bookmarks ->
+        val key = row?.let { ContentIdentity.resolve(it) }?.contentKey
+        bookmarks.filter { it.contentKey == key }
+    }.stateIn(viewModelScope, sharing, emptyList())
+
+    private val workReturnMatches = combine(currentTrackFlow, graph.db.invalidationTracker.createFlow(
+        "folders", "tracks", "japaneseasmr_posts",
+    )) { row, _ -> row }.mapLatest<QueuedTrack?, Pair<Long, WorkReturnTarget?>?> { row ->
+        row?.let { it.queueItemId to graph.library.workReturnTarget(it) }
+    }.flowOn(Dispatchers.IO).shareIn(viewModelScope, sharing, replay = 1)
+
+    val workReturnTarget: StateFlow<WorkReturnTarget?> = combine(currentQueueItemId, workReturnMatches) { id, matches ->
+        matches?.takeIf { it.first == id }?.second
+    }.stateIn(viewModelScope, sharing, null)
+
+    fun showMessage(@androidx.annotation.StringRes messageRes: Int) {
+        graph.show(messageRes)
+    }
+
+    fun deleteBookmark(id: Long) {
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            graph.bookmarks.delete(id)
+        }
+    }
+
+    fun jumpToBookmark(bookmark: com.nanahoshi.audioplayer.data.db.UserBookmarkEntity) {
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            val liveId = state.value.queueItemId
+            val row = currentRow()
+            if (trialSession.value == null && liveId > 0L && row != null && row.queueItemId == liveId &&
+                ContentIdentity.resolve(row)?.contentKey == bookmark.contentKey) {
+                client.seekTo(bookmark.positionMs)
+            } else {
+                graph.bookmarks.jump(bookmark)
+            }
+        }
+    }
+
+    fun addBookmark(note: String = "", withSubtitleExcerpt: Boolean = true, expectedContentKey: String? = null) {
+        val snapshot = state.value
+        if (trialSession.value != null || snapshot.queueItemId <= 0) return
+        val excerpt = if (withSubtitleExcerpt) subtitles.value.forItem(snapshot.queueItemId)?.cues
+            ?.textAt(snapshot.positionMs)?.takeIf { it.isNotBlank() } else null
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            val row = currentRow() ?: return@launchGuarded
+            if (row.queueItemId != snapshot.queueItemId || state.value.queueItemId != snapshot.queueItemId ||
+                trialSession.value != null) return@launchGuarded
+            if (expectedContentKey != null && ContentIdentity.resolve(row)?.contentKey != expectedContentKey) {
+                return@launchGuarded
+            }
+            if (graph.bookmarks.add(row, snapshot.positionMs, note, excerpt) != null) {
+                graph.show(R.string.player_bookmark_added)
+            }
+        }
+    }
+
+    fun addBookmarkAt(expectedContentKey: String, positionMs: Long, subtitleExcerpt: String?, note: String = "") {
+        val origin = state.value.queueItemId
+        if (origin <= 0 || trialSession.value != null || expectedContentKey.isBlank()) return
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            var added = false
+            graph.db.withTransaction {
+                val row = graph.db.queue().snapshot().singleOrNull { it.queueItemId == origin } ?: return@withTransaction
+                if (state.value.queueItemId != origin || trialSession.value != null ||
+                    ContentIdentity.resolve(row)?.contentKey != expectedContentKey) return@withTransaction
+                added = graph.bookmarks.add(row, positionMs.coerceAtLeast(0), note, subtitleExcerpt) != null
+            }
+            if (added) graph.show(R.string.player_bookmark_added)
+        }
+    }
+
     private val whisperSharing = SharingStarted.WhileSubscribed(replayExpirationMillis = 0)
     private val whisperMatches = combine(currentTrackFlow, subtitles, graph.whisper.observe(), ::Triple)
         .mapLatest { (row, subtitleState, jobs) ->
@@ -213,14 +413,20 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         graph.show(R.string.whisper_error_local_network)
     }
 
-    fun requestTranslation(target: QueuedTrack? = null) = requestSubtitleOperation(SubtitleTask.TRANSLATE, target)
+    fun requestTranslation(target: QueuedTrack? = null, snapshotLoaded: LoadedSubtitles? = null) =
+        requestSubtitleOperation(SubtitleTask.TRANSLATE, target, snapshotLoaded)
 
-    fun requestPolish(target: QueuedTrack? = null) = requestSubtitleOperation(SubtitleTask.POLISH, target)
+    fun requestPolish(target: QueuedTrack? = null, snapshotLoaded: LoadedSubtitles? = null) =
+        requestSubtitleOperation(SubtitleTask.POLISH, target, snapshotLoaded)
 
-    private fun requestSubtitleOperation(task: SubtitleTask, target: QueuedTrack? = null) {
+    private fun requestSubtitleOperation(
+        task: SubtitleTask,
+        target: QueuedTrack? = null,
+        snapshotLoaded: LoadedSubtitles? = null,
+    ) {
         // 点击瞬间的曲目身份；此后自动切歌不得改变操作对象。
         val itemId = target?.queueItemId ?: client.state.value.queueItemId
-        val loaded = subtitles.value.forItem(itemId) ?: return
+        val loaded = snapshotLoaded ?: subtitles.value.forItem(itemId) ?: return
         if (task == SubtitleTask.TRANSLATE && !loaded.canTranslate) return
         viewModelScope.launch {
             val row = target ?: graph.library.queueSnapshot().firstOrNull { it.queueItemId == itemId } ?: return@launch
@@ -246,68 +452,178 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun requestGenerate(
-        translate: Boolean,
-        forceRegenerate: Boolean = false,
-        targetRow: QueuedTrack? = null,
-    ) {
-        // 在进入协程前记录请求时间：只有此前关闭/改选的字幕关联才应被新结果覆盖。
-        val requestedAt = System.currentTimeMillis()
-        viewModelScope.launch {
-            // 先固定曲目，再进行任何挂起查询；自动切歌不能改变本次生成对象。
-            val row = targetRow ?: currentRow() ?: return@launch
-            val model = graph.credentials.resolvedWhisperModel()
-            if (isOnDeviceWhisperModel(model)) {
-                graph.whisper.missingOfflineModel(model)?.let {
-                    whisperPrompt = WhisperPrompt.NeedModelDownload(it)
+    fun requestGenerate(translate: Boolean, forceRegenerate: Boolean = false, targetRow: QueuedTrack? = null) =
+        openSubtitlePrep(translate, forceRegenerate, targetRow)
+
+    fun openSubtitlePrep(translate: Boolean, forceRegenerate: Boolean = false, targetRow: QueuedTrack? = null) {
+        if (executing) return
+        inspection?.cancel()
+        readiness.value = null
+        wrongTarget.value = null
+        pending.value = null
+        frozen = null
+        val id = state.value.queueItemId
+        inspection = viewModelScope.launch {
+            try {
+                val row = targetRow ?: graph.library.queueSnapshot().firstOrNull { it.queueItemId == id } ?: return@launch
+                if (row.hasUnresolvedAsmrIdentity()) {
+                    graph.show(R.string.player_error_missing_audio_address)
                     return@launch
                 }
-            } else if (!graph.credentials.hasWhisper(model)) {
-                whisperPrompt = WhisperPrompt.NeedSettings
-                return@launch
-            }
-            if (model == WHISPER_MODEL_GEMINI &&
-                geminiWhisperEndpoint(graph.credentials.whisperModelNameInput(model)) == null
-            ) {
-                graph.show(R.string.whisper_error_invalid_model)
-                return@launch
-            }
-            val local = graph.whisper.startIfLocal(row, translate, model, forceRegenerate, requestedAt)
-            if (local != WhisperStart.Unavailable) {
-                report(local, row, translate, requestedAt)
-                return@launch
-            }
-            if (row.source == TrackSource.LOCAL) {
+                val info = inspector.inspectReadiness(row)
+                frozen = PrepRequest(row, translate, forceRegenerate, geminiModel())
+                readiness.value = info
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 graph.show(R.string.player_no_audio_for_subtitle)
-                return@launch
             }
-            if (row.remoteUrl.isJaSplitIdentity()) {
-                graph.show(R.string.ja_error_split_file_missing)
-                return@launch
+        }
+    }
+
+    fun dismissSubtitlePrep() {
+        inspection?.cancel()
+        if (readiness.value != null) pending.value = null
+        readiness.value = null
+        if (pending.value == null && wrongTarget.value == null) frozen = null
+    }
+
+    fun parkPendingSubtitlePlan(plan: ConfirmedSubtitlePlan) {
+        if (plan.target != readiness.value?.target) return
+        pending.value = plan.copy(saveToLibraryConfirmed = false, cloudUploadConfirmed = false,
+            librarySaveConfirmed = false, downloadConfirmed = false, approvedOperations = emptySet())
+        readiness.value = null
+    }
+
+    fun resumePendingSubtitlePlan() = reinspectParkedSubtitlePrep()
+
+    fun reinspectParkedSubtitlePrep(translate: Boolean? = null, forceRegenerate: Boolean? = null) {
+        val plan = pending.value
+        val request = parkedTarget(frozen, plan) { it.row.executionContentKey() } ?: return
+        openSubtitlePrep(translate ?: plan?.wantTranslate ?: request.translate,
+            forceRegenerate ?: plan?.forceRegenerate ?: request.forceRegenerate, request.row)
+    }
+
+    fun dismissWrongTargetPrompt() {
+        wrongTarget.value = null
+        frozen = null
+    }
+
+    fun confirmWrongTargetExecution() {
+        val plan = wrongTarget.value ?: return
+        wrongTarget.value = null
+        execute(plan, originalConfirmed = true)
+    }
+
+    fun executeConfirmedSubtitlePlan(plan: ConfirmedSubtitlePlan) {
+        if (plan.target != readiness.value?.target) return
+        execute(plan.pinScope(readiness.value ?: return), originalConfirmed = false)
+    }
+
+    private fun geminiModel() = if (graph.credentials.resolvedWhisperModel() == WHISPER_MODEL_GEMINI) {
+        graph.credentials.whisperModelNameInput(WHISPER_MODEL_GEMINI)
+    } else null
+
+    private fun endpoint(model: String) = effectiveWhisperBase(model, graph.credentials.whisperBaseUrl(model))
+
+    private val inspector = SubtitleReadinessInspector(graph, getApplication<Application>())
+
+    private fun execute(plan: ConfirmedSubtitlePlan, originalConfirmed: Boolean) {
+        val request = frozen ?: return
+        val row = request.row
+        if (executing || request.translate != plan.wantTranslate || request.forceRegenerate != plan.forceRegenerate) return
+        executing = true
+        readiness.value = null
+        pending.value = null
+        viewModelScope.launch {
+            try {
+                val info = inspector.inspectReadiness(row)
+                val current = currentRow()?.let {
+                    ContentIdentity.resolve(it)?.contentKey ?: "queue:${it.queueItemId}"
+                }
+                val model = graph.credentials.resolvedWhisperModel()
+                if (plan.engineId != model || plan.endpoint != endpoint(model) || request.geminiModel != geminiModel()) {
+                    graph.show(R.string.whisper_error_endpoint_changed)
+                    frozen = request.copy(geminiModel = geminiModel())
+                    readiness.value = info
+                    return@launch
+                }
+                val decision = subtitleDecision(plan, info, current, model, endpoint(model), originalConfirmed)
+                when (decision) {
+                    SubtitleDecision.RECHECK -> { readiness.value = info; return@launch }
+                    SubtitleDecision.WRONG_TARGET -> { wrongTarget.value = plan; return@launch }
+                    SubtitleDecision.IMPORT_AND_DOWNLOAD -> importSubtitleTarget(row)
+                    else -> Unit
+                }
+                val saved = inspector.subtitleTrack(row)
+                val target = row.copy(trackId = saved?.id)
+                if (decision != SubtitleDecision.LOCAL && saved == null) {
+                    readiness.value = inspector.inspectReadiness(row)
+                    graph.show(R.string.player_add_to_library_first)
+                    return@launch
+                }
+                // A network import may have taken long enough for the engine/endpoint to change.
+                if (graph.credentials.resolvedWhisperModel() != model || endpoint(model) != plan.endpoint ||
+                    request.geminiModel != geminiModel()
+                ) {
+                    graph.show(R.string.whisper_error_endpoint_changed)
+                    frozen = request.copy(geminiModel = geminiModel())
+                    readiness.value = inspector.inspectReadiness(row)
+                    return@launch
+                }
+                val confirmedEndpoint = if (model == WHISPER_MODEL_GEMINI) {
+                    geminiWhisperEndpoint(request.geminiModel)
+                } else plan.endpoint
+                val authorization = WhisperExecutionAuthorization(
+                    plan.target.contentKey, model, confirmedEndpoint,
+                    if (model == WHISPER_MODEL_GEMINI) requireNotNull(confirmedEndpoint).substringAfterLast('/') else model,
+                    plan.cloudUploadConfirmed,
+                )
+                val result = if (decision == SubtitleDecision.LOCAL) {
+                    graph.whisper.startIfLocal(target, plan.wantTranslate, model, plan.forceRegenerate, plan.requestedAtMs, authorization)
+                } else {
+                    val mode = if (info.dlsiteNeedsModeChoice) DlsiteDownloadMode.valueOf(checkNotNull(plan.dlsiteMode))
+                        else DlsiteDownloadMode.PARTIAL
+                    graph.whisper.startAfterDownload(target, plan.wantTranslate, model, mode,
+                        plan.forceRegenerate, plan.requestedAtMs, authorization)
+                }
+                report(result, target, plan.wantTranslate, plan.requestedAtMs)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                graph.show(R.string.player_subtitle_create_failed)
+            } finally {
+                executing = false
+                if (readiness.value == null && wrongTarget.value == null) frozen = null
             }
-            if (row.remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
-                graph.show(R.string.ja_error_work_file_missing)
-                return@launch
+        }
+    }
+
+    private suspend fun importSubtitleTarget(row: QueuedTrack) {
+        when (row.source) {
+            TrackSource.ASMR -> {
+                val code = requireNotNull(row.workSourceId ?: row.workno)
+                val work = graph.asmr.loadWork(code)
+                graph.library.ensureAsmrWork(work)
             }
-            val saved = graph.downloads.libraryTrack(row)
-            if (saved?.remoteUrl.isJaSplitIdentity()) {
-                graph.show(R.string.ja_error_split_file_missing)
-                return@launch
+            TrackSource.DLSITE -> {
+                val code = requireNotNull(row.workSourceId ?: row.workno)
+                val product = graph.dlsite.showcase(code)
+                val tree = graph.dlsite.playTree(code, product.circle, product.coverUrl)
+                graph.library.saveOnlineWork(product.facts().copy(sourceId = code), product.coverUrl, null,
+                    tree, emptyList(), TrackSource.DLSITE)
             }
-            if (saved?.remoteUrl?.startsWith(JA_FILE_PREFIX) == true) {
-                graph.show(R.string.ja_error_work_file_missing)
-                return@launch
+            TrackSource.JAPANESE_ASMR -> graph.library.importJapaneseAsmrPost(
+                graph.japaneseAsmr.article(requireNotNull(row.workno)),
+            )
+            TrackSource.BILIBILI -> {
+                val bvid = requireNotNull(row.bvid ?: row.workno)
+                val cid = requireNotNull(row.cid ?: row.fileKey?.toLongOrNull())
+                val part = graph.bilibili.videoDetails(bvid).parts.single { it.bvid == bvid && it.cid == cid }
+                graph.library.importParts(listOf(part))
             }
-            if (saved == null && graph.downloads.japaneseRoot(row) == null) {
-                graph.show(R.string.player_add_to_library_first)
-                return@launch
-            }
-            val target = row.copy(trackId = saved?.id ?: row.trackId)
-            if (saved?.source == TrackSource.DLSITE) {
-                downloadAndGenerate(target, translate, model, forceRegenerate, requestedAt)
-            } else {
-                whisperPrompt = WhisperPrompt.NeedDownload(target, translate, model, forceRegenerate, requestedAt)
-            }
+            TrackSource.YOUTUBE -> graph.library.saveYouTube(graph.youtube.videoInfo(requireNotNull(row.youtubeVideoId ?: row.workno)))
+            TrackSource.LOCAL -> return
         }
     }
 
@@ -339,7 +655,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSubtitleBinding(trackId: Long) {
         if (trackId <= 0L) return
-        subtitlePickerActions.offsetWriter.clear(trackId)
         viewModelScope.launch {
             graph.subtitleBindings.clearBinding(trackId)
         }
@@ -354,31 +669,32 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmWhisperDownload() {
         val prompt = whisperPrompt as? WhisperPrompt.NeedDownload ?: return
         whisperPrompt = null
-        viewModelScope.launch {
-            // 确认下载仍落在发起时快照的曲目上。
-            downloadAndGenerate(
-                prompt.row, prompt.translate, prompt.model, prompt.forceRegenerate, prompt.requestedAt,
-            )
-        }
+        openSubtitlePrep(prompt.translate, prompt.forceRegenerate, prompt.row)
     }
 
-    private suspend fun downloadAndGenerate(
-        row: QueuedTrack,
-        translate: Boolean,
-        model: String,
-        forceRegenerate: Boolean = false,
-        requestedAt: Long = System.currentTimeMillis(),
-    ) {
-        var mode = DlsiteDownloadMode.PARTIAL
-        val isPurchasedDlsite = row.source == TrackSource.DLSITE && ((row.trackId ?: 0L) > 0L || !row.fileKey.isNullOrBlank())
-        if (isPurchasedDlsite) {
-            val track = row.trackId?.takeIf { it > 0L }?.let { graph.db.tracks().getById(it) }
-            mode = graph.dlsiteDownloadRequests.choose(
-                listOf(row.title),
-                allowPartial = if (track != null) !track.fileHash.isNullOrBlank() else !row.fileKey.isNullOrBlank(),
-            ) ?: return
+    fun toggleFavorite(kind: CollectionTargetKind = CollectionTargetKind.TRACK) =
+        toggleCollection(kind, true)
+
+    fun toggleWatchLater(kind: CollectionTargetKind = CollectionTargetKind.TRACK) =
+        toggleCollection(kind, false)
+
+    private fun toggleCollection(kind: CollectionTargetKind, favorite: Boolean) {
+        if (trialSession.value != null) {
+            graph.show(R.string.player_collection_trial_disabled)
+            return
         }
-        report(graph.whisper.startAfterDownload(row, translate, model, mode, forceRegenerate, requestedAt), row, translate, requestedAt)
+        val origin = state.value.queueItemId
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            val row = currentRow() ?: return@launchGuarded
+            if (row.queueItemId != origin || state.value.queueItemId != origin || trialSession.value != null) {
+                return@launchGuarded
+            }
+            val identity = ContentIdentity.resolve(row)
+                ?: return@launchGuarded graph.show(R.string.player_error_missing_audio_address)
+            val target = CollectionTarget(identity, kind, row.title)
+            if (favorite) graph.collectionsRepository.toggleFavorite(target)
+            else graph.collectionsRepository.toggleWatchLater(target)
+        }
     }
 
     private suspend fun currentRow() =

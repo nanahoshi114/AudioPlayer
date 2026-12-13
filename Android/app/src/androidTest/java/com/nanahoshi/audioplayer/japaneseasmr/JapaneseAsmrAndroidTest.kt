@@ -207,7 +207,7 @@ class JapaneseAsmrAndroidTest {
             assertEquals(id, upgraded.whisper().done().single().trackId)
             fun schema(db: AppDatabase): List<String> = buildList {
                 val sql = db.openHelper.writableDatabase
-                assertEquals(25, sql.version)
+                assertEquals(27, sql.version)
                 for (table in listOf("downloads", "queue_items", "japaneseasmr_posts", "japaneseasmr_media",
                     "japaneseasmr_download_works", "japaneseasmr_download_entries", "japaneseasmr_download_packages")) {
                     for (pragma in listOf("table_info", "index_list")) {

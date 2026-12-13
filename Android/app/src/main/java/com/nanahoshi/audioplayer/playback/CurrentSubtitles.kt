@@ -16,11 +16,20 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal data class SubtitleSelection(val queueItemId: Long = -1, val chinese: Boolean = true)
+internal data class SubtitleSelection(
+    val queueItemId: Long = -1,
+    val displayMode: SubtitleDisplayMode = SubtitleDisplayMode.TRANSLATED,
+) {
+    constructor(queueItemId: Long = -1, chinese: Boolean) : this(
+        queueItemId, if (chinese) SubtitleDisplayMode.TRANSLATED else SubtitleDisplayMode.ORIGINAL,
+    )
+    val chinese get() = displayMode != SubtitleDisplayMode.ORIGINAL
+}
 
 internal data class CurrentSubtitleState(
     val queueItemId: Long = -1,
     val loaded: LoadedSubtitles? = null,
+    val settledOffsetMs: Long = loaded?.appliedOffsetMs ?: 0L,
 ) {
     fun forItem(id: Long): LoadedSubtitles? = loaded.takeIf { queueItemId == id }
 }
@@ -29,6 +38,8 @@ internal class CurrentSubtitles(
     scope: CoroutineScope,
     queue: Flow<List<QueuedTrack>>,
     changes: Flow<Unit>,
+    private val offsets: com.nanahoshi.audioplayer.ui.components.KeyedSubtitleOffsetWriter<SubtitleOffsetKey>? = null,
+    private val observeOffset: ((SubtitleOffsetKey) -> Flow<Long?>)? = null,
     load: suspend (QueuedTrack) -> LoadedSubtitles,
 ) {
     private val _selection = MutableStateFlow(SubtitleSelection())
@@ -52,7 +63,18 @@ internal class CurrentSubtitles(
             pending = launch {
                 val loaded = row?.let { load(it) } ?: LoadedSubtitles(emptyList(), false, false)
                 ensureActive()
-                if (selection.value.queueItemId == id) send(CurrentSubtitleState(id, loaded))
+                val key = loaded.offsetKey
+                if (key == null || offsets == null || observeOffset == null) {
+                    if (selection.value.queueItemId == id) send(CurrentSubtitleState(id, loaded))
+                } else {
+                    combine(observeOffset(key), offsets.pendingOffsets) { saved, pending ->
+                        val settled = saved ?: loaded.appliedOffsetMs
+                        offsets.sync(key, settled)
+                        (pending[key] ?: settled) to settled
+                    }.distinctUntilChanged().collect { (value, settled) ->
+                        if (selection.value.queueItemId == id) send(CurrentSubtitleState(id, loaded.withOffset(value), settled))
+                    }
+                }
             }
         }
     }.stateIn(
@@ -67,7 +89,23 @@ internal class CurrentSubtitles(
     }
 
     fun showChinese(queueItemId: Long, chinese: Boolean) {
-        _selection.update { if (it.queueItemId == queueItemId) it.copy(chinese = chinese) else it }
+        setDisplayMode(queueItemId, if (chinese) SubtitleDisplayMode.TRANSLATED else SubtitleDisplayMode.ORIGINAL)
+    }
+
+    fun setDisplayMode(queueItemId: Long, mode: SubtitleDisplayMode) {
+        _selection.update { if (it.queueItemId == queueItemId) it.copy(displayMode = mode) else it }
+    }
+
+    fun nudgeOffset(queueItemId: Long, deltaMs: Long) = adjust(queueItemId, deltaMs)
+    fun resetOffset(queueItemId: Long) = adjust(queueItemId, null)
+
+    private fun adjust(id: Long, delta: Long?): Long? {
+        if (selection.value.queueItemId != id) return null
+        val snapshot = state.value
+        val loaded = snapshot.forItem(id) ?: return null
+        val key = loaded.offsetKey ?: return null
+        return if (delta == null) offsets?.reset(key, snapshot.settledOffsetMs)
+        else offsets?.step(key, snapshot.settledOffsetMs, delta)
     }
 
     fun refresh() {

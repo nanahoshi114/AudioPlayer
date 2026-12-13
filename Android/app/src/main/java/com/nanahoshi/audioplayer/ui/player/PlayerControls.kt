@@ -66,11 +66,25 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.media3.common.Player
+import com.nanahoshi.audioplayer.playback.ChannelMode
+import kotlin.math.abs
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,6 +118,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
@@ -120,6 +135,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.playback.PlaybackPhase
 import com.nanahoshi.audioplayer.playback.PlayerUiState
 import com.nanahoshi.audioplayer.data.TaskKey
 import com.nanahoshi.audioplayer.data.TaskKind
@@ -218,18 +234,32 @@ internal fun WhisperProgress(
 
 @Composable
 internal fun PlayButton(
-    playing: Boolean,
+    phase: PlaybackPhase,
     onClick: () -> Unit,
     horizontalPadding: Dp = 10.dp,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val reduce = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
+    val isLoading = phase == PlaybackPhase.Preparing ||
+        phase == PlaybackPhase.Buffering ||
+        phase == PlaybackPhase.Recovering
+    val isError = phase is PlaybackPhase.Error
+    val activeShape = phase == PlaybackPhase.Playing || isLoading
     val corner by animateDpAsState(
-        targetValue = if (playing) 24.dp else 36.dp,
+        targetValue = if (activeShape) 24.dp else 36.dp,
         animationSpec = if (reduce) snap() else spring(dampingRatio = 0.7f, stiffness = 420f),
         label = "playButtonCorner",
     )
+    val containerColor = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val contentColor = if (isError) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+    val a11yLabel = when {
+        isLoading -> stringResource(R.string.a11y_player_buffering_cancel)
+        phase == PlaybackPhase.Ended -> stringResource(R.string.player_restart_from_beginning)
+        isError -> stringResource(R.string.common_retry)
+        phase == PlaybackPhase.Playing -> stringResource(R.string.a11y_pause)
+        else -> stringResource(R.string.a11y_play)
+    }
     Surface(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -237,21 +267,46 @@ internal fun PlayButton(
         },
         interactionSource = interaction,
         shape = RoundedCornerShape(corner),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
+        color = containerColor,
+        contentColor = contentColor,
         shadowElevation = 4.dp,
         modifier = Modifier
             .padding(horizontal = horizontalPadding)
             .size(72.dp)
             .pressScale(interaction)
-            .semantics { role = Role.Button },
+            .semantics {
+                role = Role.Button
+                contentDescription = a11yLabel
+            },
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = stringResource(if (playing) R.string.a11y_pause else R.string.a11y_play),
-                modifier = Modifier.size(36.dp),
-            )
+            when {
+                isLoading -> CircularProgressIndicator(
+                    modifier = Modifier.size(30.dp),
+                    color = contentColor,
+                    strokeWidth = 3.dp,
+                )
+                phase == PlaybackPhase.Ended -> Icon(
+                    Icons.Default.Replay,
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp),
+                )
+                isError -> Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp),
+                )
+                phase == PlaybackPhase.Playing -> Icon(
+                    Icons.Default.Pause,
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp),
+                )
+                else -> Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
         }
     }
 }
@@ -381,6 +436,210 @@ internal fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+internal fun repeatModeLabelRes(repeatMode: Int): Int = when (repeatMode) {
+    Player.REPEAT_MODE_ONE -> R.string.player_repeat_one
+    Player.REPEAT_MODE_ALL -> R.string.player_repeat_all
+    else -> R.string.player_repeat_off
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PlayerQuickBar(
+    repeatMode: Int,
+    onCycleRepeatMode: () -> Unit,
+    playbackSpeed: Float,
+    channelMode: ChannelMode,
+    onOpenAudioTuning: () -> Unit,
+    isFavorite: Boolean,
+    favoriteEnabled: Boolean = true,
+    onToggleFavorite: () -> Unit,
+    bookmarkCount: Int,
+    onOpenBookmarks: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val repeatLabel = stringResource(repeatModeLabelRes(repeatMode))
+    val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
+    val tuningActive = abs(playbackSpeed - 1f) >= 0.02f || channelMode != ChannelMode.NORMAL
+    val speedLabel = stringResource(R.string.player_speed_short, formatSpeedShort(playbackSpeed))
+    val tuningA11y = stringResource(R.string.a11y_player_audio_tuning)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onCycleRepeatMode,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                contentDescription = stringResource(R.string.a11y_player_repeat_mode, repeatLabel),
+                tint = if (repeatActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val interaction = remember { MutableInteractionSource() }
+        Surface(
+            onClick = onOpenAudioTuning,
+            interactionSource = interaction,
+            shape = CircleShape,
+            color = if (tuningActive) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+            },
+            contentColor = if (tuningActive) {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            border = if (tuningActive) {
+                null
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            },
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .pressScale(interaction)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = tuningA11y
+                },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    Icons.Default.Speed,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = speedLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(
+            onClick = onToggleFavorite,
+            enabled = favoriteEnabled,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = if (isFavorite && favoriteEnabled) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = stringResource(
+                    when {
+                        !favoriteEnabled -> R.string.player_collection_trial_disabled
+                        isFavorite -> R.string.a11y_player_unfavorite
+                        else -> R.string.a11y_player_favorite
+                    },
+                ),
+                tint = when {
+                    !favoriteEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    isFavorite -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+        IconButton(
+            onClick = onOpenBookmarks,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = if (bookmarkCount > 0) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                contentDescription = stringResource(R.string.a11y_player_bookmarks),
+                tint = if (bookmarkCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun DesktopSubtitleLockedBanner(
+    explanationRes: Int,
+    showUnlockHint: Boolean,
+    onUnlock: () -> Unit,
+    onDismissHint: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val unlockDesc = stringResource(R.string.a11y_desktop_unlock_button)
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Surface(
+            onClick = onUnlock,
+            interactionSource = interaction,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .pressScale(interaction)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = unlockDesc
+                },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    Icons.Default.LockOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = stringResource(R.string.player_desktop_subtitle_locked_pill),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (showUnlockHint) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(explanationRes),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismissHint) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.a11y_dismiss_hint),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

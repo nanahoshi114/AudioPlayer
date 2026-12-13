@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.data
 import androidx.room.withTransaction
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
+import com.nanahoshi.audioplayer.data.db.TrackSubtitleBindingEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -10,6 +11,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+
+internal data class RemovalCleanup(val detached: List<TrackSubtitleBindingEntity>, val subtitleRemoved: Boolean)
 
 /** 音频库本地删除的查询、计划与执行。 */
 internal class LibraryRemovalOps(private val repo: LibraryRepository) {
@@ -107,37 +110,40 @@ internal class LibraryRemovalOps(private val repo: LibraryRepository) {
         fileIds: List<Long> = emptyList(),
     ): Unit = withContext(Dispatchers.IO) {
         withContext(NonCancellable) {
-            val (detachedBindings, subtitleFileRemoved) = db.withTransaction {
-                val folders = db.folders().all()
-                val policy = LibraryRemovalPolicy(folders)
-                val explicitFiles = fileIds.chunked(900).flatMap { db.files().getByIds(it) }
-                val parents = trackIds.chunked(900).flatMap { db.tracks().getByIds(it) }.map { it.folderId } +
-                    explicitFiles.map { it.folderId }
-                if (!policy.allows(parents, folderIds.toSet())) throw LibraryRemovalRejected()
-                val removedFolders = repo.descendantFolderIds(folders, folderIds.toSet())
-                val removedTracks = repo.trackIdsIn(removedFolders) + trackIds
-                val removedFiles = (removedFolders.chunked(900).flatMap { db.files().inFolders(it) } + explicitFiles)
-                    .distinctBy { it.id }
-                val trackBindings = removedTracks.chunked(900).flatMap { db.trackSubtitles().getForTracks(it) }
-                val fileBindings = removedFiles.map { it.id }.chunked(900).flatMap { db.trackSubtitles().getForFileIds(it) }
-                val detached = (trackBindings + fileBindings).distinctBy { it.id }
-                val subtitleRemoved = removedFiles.any { isSubtitleFile(it.name) }
-                for (job in db.downloads().active()) {
-                    if (job.trackId in removedTracks || job.workFolderId in removedFolders) {
-                        db.downloads().stopActive(job.id, DOWNLOAD_LIBRARY_REQUIRED)
-                    }
-                }
-                removedFolders.chunked(900).forEach { db.downloads().invalidateJaWorkVerification(it) }
-                removedFolders.chunked(900).forEach { db.jaChapterSplits().detachFolders(it) }
-                removedTracks.chunked(900).forEach { db.jaChapterSplits().detachTracks(it) }
-                folderIds.forEach { db.folders().delete(it) }
-                trackIds.forEach { db.tracks().delete(it) }
-                fileIds.forEach { db.files().delete(it) }
-                repo.compactQueue()
-                detached to subtitleRemoved
-            }
-            repo.onBindingsDetached?.invoke(detachedBindings, subtitleFileRemoved)
+            val cleanup = db.withTransaction { deleteRows(trackIds, folderIds, fileIds) }
+            repo.finishRemoval(cleanup)
         }
+    }
+
+    /** Called only inside the caller's Room transaction. File cleanup waits until commit. */
+    suspend fun deleteRows(trackIds: List<Long>, folderIds: List<Long>, fileIds: List<Long>): RemovalCleanup {
+        val folders = db.folders().all()
+        val policy = LibraryRemovalPolicy(folders)
+        val explicitFiles = fileIds.chunked(900).flatMap { db.files().getByIds(it) }
+        val parents = trackIds.chunked(900).flatMap { db.tracks().getByIds(it) }.map { it.folderId } +
+            explicitFiles.map { it.folderId }
+        if (!policy.allows(parents, folderIds.toSet())) throw LibraryRemovalRejected()
+        val removedFolders = repo.descendantFolderIds(folders, folderIds.toSet())
+        val removedTracks = repo.trackIdsIn(removedFolders) + trackIds
+        val removedFiles = (removedFolders.chunked(900).flatMap { db.files().inFolders(it) } + explicitFiles)
+            .distinctBy { it.id }
+        val trackBindings = removedTracks.chunked(900).flatMap { db.trackSubtitles().getForTracks(it) }
+        val fileBindings = removedFiles.map { it.id }.chunked(900).flatMap { db.trackSubtitles().getForFileIds(it) }
+        val detached = (trackBindings + fileBindings).distinctBy { it.id }
+        val subtitleRemoved = removedFiles.any { isSubtitleFile(it.name) }
+        for (job in db.downloads().active()) {
+            if (job.trackId in removedTracks || job.workFolderId in removedFolders) {
+                db.downloads().stopActive(job.id, DOWNLOAD_LIBRARY_REQUIRED)
+            }
+        }
+        removedFolders.chunked(900).forEach { db.downloads().invalidateJaWorkVerification(it) }
+        removedFolders.chunked(900).forEach { db.jaChapterSplits().detachFolders(it) }
+        removedTracks.chunked(900).forEach { db.jaChapterSplits().detachTracks(it) }
+        folderIds.forEach { db.folders().delete(it) }
+        trackIds.forEach { db.tracks().delete(it) }
+        fileIds.forEach { db.files().delete(it) }
+        repo.compactQueue()
+        return RemovalCleanup(detached, subtitleRemoved)
     }
 
     suspend fun deleteFile(id: Long) = withContext(Dispatchers.IO) {

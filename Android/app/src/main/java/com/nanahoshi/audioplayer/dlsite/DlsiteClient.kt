@@ -271,6 +271,8 @@ class DlsiteClient internal constructor(
         synchronized(introCache) { introCache[canonicalWorkno(intro.workno)] = intro }
     }
 
+    internal val sessionExpired = kotlinx.coroutines.flow.MutableStateFlow(false)
+    internal val accountRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val sessionGeneration = AtomicLong(0)
     private val sessionLock = Any()
     private var loginAttempt = 0L
@@ -620,7 +622,8 @@ class DlsiteClient internal constructor(
                 storedSnapshot = serialized to verified
                 activeJar = session.jar
                 owned = ids
-                sessionGeneration.incrementAndGet()
+                sessionExpired.value = false
+                accountRevision.value = sessionGeneration.incrementAndGet()
                 clearSessionCaches()
             }
         }
@@ -631,7 +634,8 @@ class DlsiteClient internal constructor(
         storedSnapshot = null
         activeJar = null
         owned = null
-        sessionGeneration.incrementAndGet()
+        sessionExpired.value = false
+        accountRevision.value = sessionGeneration.incrementAndGet()
         clearSessionCaches()
     }
 
@@ -1132,7 +1136,12 @@ class DlsiteClient internal constructor(
                         }.build()
                         null
                     } else {
-                        if (response.code == 401 || (session != null && url.host == "login.dlsite.com")) throw loginExpired()
+                        if (response.code == 401 || (session != null && url.host == "login.dlsite.com")) {
+                            synchronized(sessionLock) {
+                                if (session != null && session.jar === activeJar) sessionExpired.value = true
+                            }
+                            throw loginExpired()
+                        }
                         if (!response.isSuccessful) connectionError(response.code)
                         parse(response).also { if (session != null) checkGeneration(session.generation) }
                     }

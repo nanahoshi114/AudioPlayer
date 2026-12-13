@@ -1,8 +1,13 @@
 package com.nanahoshi.audioplayer.playback
 
-import com.nanahoshi.audioplayer.data.db.DownloadStatus
+import com.nanahoshi.audioplayer.data.isQualifiedAudioKey
+import com.nanahoshi.audioplayer.data.isReconnectSentinel
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
+
+internal fun matchesGeneratedIdentity(expected: String?, stored: String?): Boolean =
+    expected?.isReconnectSentinel() != true &&
+        (stored?.isQualifiedAudioKey() != true || expected == null || stored == expected)
 
 internal sealed interface GeneratedState {
     data class Ready(val document: GeneratedSubtitles, val fingerprint: String) : GeneratedState
@@ -11,13 +16,14 @@ internal sealed interface GeneratedState {
 }
 
 internal suspend fun SubtitleSource.findGeneratedJob(row: QueuedTrack): WhisperJobEntity? {
+    val key = subtitleIdentity(row)
     val jobs = buildList {
         row.trackId?.let { db.whisper().latestDoneForTrack(it) }?.let(::add)
-        subtitleIdentity(row)
+        key
             ?.let { db.whisper().latestDoneForUrl(it) }?.let(::add)
         storedAudioPath(row)?.let { db.whisper().latestDoneForPath(it) }?.let(::add)
     }
-    return jobs.maxByOrNull { it.id }
+    return jobs.filter { matchesGeneratedIdentity(key, it.awaitRemoteUrl) }.maxByOrNull { it.id }
 }
 
 internal suspend fun SubtitleSource.relatedDone(row: QueuedTrack): List<WhisperJobEntity> {
@@ -26,7 +32,8 @@ internal suspend fun SubtitleSource.relatedDone(row: QueuedTrack): List<WhisperJ
     subtitleIdentity(row)
         ?.let { found += db.whisper().doneForUrl(it) }
     listOfNotNull(row.localUri, storedAudioPath(row)).distinct().forEach { found += db.whisper().doneForPath(it) }
-    return found.distinctBy { it.id }
+    val key = subtitleIdentity(row)
+    return found.distinctBy { it.id }.filter { matchesGeneratedIdentity(key, it.awaitRemoteUrl) }
 }
 
 internal suspend fun SubtitleSource.generatedState(row: QueuedTrack): GeneratedState {

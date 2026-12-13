@@ -37,6 +37,7 @@ import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -44,6 +45,20 @@ import kotlinx.coroutines.withContext
 fun CacheScreen(
     onBack: () -> Unit,
     viewModel: CacheViewModel = viewModel(),
+) {
+    Column(Modifier.fillMaxSize()) {
+        AppTopBar(title = stringResource(R.string.cache_title), onBack = onBack)
+        CacheSettingsBody(
+            viewModel = viewModel,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+internal fun CacheSettingsBody(
+    viewModel: CacheViewModel = viewModel(),
+    modifier: Modifier = Modifier,
 ) {
     val limit by viewModel.limitBytes.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
@@ -54,42 +69,39 @@ fun CacheScreen(
     } else {
         stringResource(R.string.cache_usage, formatCacheBytes(used))
     }
-    Column(Modifier.fillMaxSize()) {
-        AppTopBar(title = stringResource(R.string.cache_title), onBack = onBack)
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
-        ) {
-            SettingsGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                ListItem(
-                    headlineContent = { Text(usageText) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                HorizontalDivider()
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.cache_limit_title)) },
-                    supportingContent = { Text(stringResource(R.string.cache_limit_summary, cacheLimitLabel(limit))) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).clickable { picking = true },
-                )
-            }
-            AppPrimaryButton(
-                text = stringResource(R.string.settings_clear_cache),
-                onClick = viewModel::clear,
-                enabled = !viewModel.clearing,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 24.dp),
+    ) {
+        SettingsGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            ListItem(
+                headlineContent = { Text(usageText) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
-            if (viewModel.cleared) {
-                Text(stringResource(R.string.cache_cleared), modifier = Modifier.padding(horizontal = 16.dp))
-            }
-            Text(
-                stringResource(R.string.cache_note),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+            HorizontalDivider()
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.cache_limit_title)) },
+                supportingContent = { Text(stringResource(R.string.cache_limit_summary, cacheLimitLabel(limit))) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).clickable { picking = true },
             )
         }
+        AppPrimaryButton(
+            text = stringResource(R.string.settings_clear_cache),
+            onClick = viewModel::clear,
+            enabled = !viewModel.clearing,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        if (viewModel.cleared) {
+            Text(stringResource(R.string.cache_cleared), modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        Text(
+            stringResource(R.string.cache_note),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+        )
     }
     if (picking) {
         SettingsRadioDialog(
@@ -117,9 +129,11 @@ class CacheViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var cleared by mutableStateOf(false)
         private set
+    private var refreshJob: Job? = null
 
     fun refresh() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             usedBytes = withContext(Dispatchers.IO) { cache.usage() }
         }
     }
@@ -137,6 +151,7 @@ class CacheViewModel(app: Application) : AndroidViewModel(app) {
             clearing = true
             cleared = false
             try {
+                // OfflineHubTab.CACHE owns cacheDir only; downloads and staging are not cache.
                 cache.clearAll()
                 usedBytes = withContext(Dispatchers.IO) { cache.usage() }
                 cleared = true

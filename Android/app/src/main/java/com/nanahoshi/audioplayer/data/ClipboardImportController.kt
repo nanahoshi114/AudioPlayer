@@ -26,7 +26,13 @@ internal data class ClipboardImportPreview(
     val jaExternalUrl: String? = null,
     val jaDetailsOnly: Boolean = false,
     val jaVerificationPage: String? = null,
+    val singleSavedTrackId: Long? = null,
 ) {
+    val canPlayDirectly: Boolean get() = !detailsOnly && when (target.source) {
+        ClipboardSource.YOUTUBE -> youtubeVideo != null
+        ClipboardSource.BILIBILI -> parts.singleOrNull()?.cid?.let { it > 0 } == true
+        else -> alreadySaved && (singleSavedTrackId ?: 0) > 0
+    }
     val jaBrowserUrl get() = jaVerificationPage ?: jaExternalUrl
     val detailsOnly get() = dlsiteWork?.purchased == false || jaDetailsOnly || jaBrowserUrl != null
     val multiPartBili get() = target.source == ClipboardSource.BILIBILI && parts.size > 1
@@ -46,6 +52,8 @@ internal data class ClipboardImportState(
             (preview.target.source != ClipboardSource.BILIBILI || preview.parts.isNotEmpty())
 }
 internal interface ClipboardImportBackend {
+    suspend fun playNow(preview: ClipboardImportPreview): Unit = error("Unsupported")
+    suspend fun watchLater(preview: ClipboardImportPreview, requests: List<BiliImportRequest>): Int = error("Unsupported")
     suspend fun preview(target: ClipboardTarget): ClipboardImportPreview?
     suspend fun chooseBiliParts(preview: ClipboardImportPreview): List<BiliImportRequest>?
     suspend fun save(preview: ClipboardImportPreview, biliRequests: List<BiliImportRequest>): String
@@ -84,6 +92,21 @@ internal class ClipboardImportController(
     private var pendingFingerprint: String? = null
     private var jaVerification: Pair<String, ClipboardImportPreview>? = null
 
+    fun handleSharedText(raw: String) = submitManualInput(raw)
+
+    fun submitManualInput(raw: String) {
+        if (state?.busy == true) {
+            message(TextRef.Res(R.string.import_busy_notice))
+            return
+        }
+        dismiss()
+        val input = raw.take(MAX_IMPORT_CLIPBOARD_LENGTH).trim()
+        val candidate = if (input.startsWith("content:", true) || input.startsWith("intent:", true)) null
+            else clipboardImportTarget(input)?.let { ClipboardImportCandidate(it) } ?: clipboardBareWorkCandidate(input)
+        if (candidate == null) message(TextRef.Res(R.string.import_unrecognized))
+        else loadPreview(candidate, null)
+    }
+
     fun offer(candidate: ClipboardImportCandidate) {
         if (state?.busy == true) return
         val fingerprint = candidate.fingerprint
@@ -108,16 +131,18 @@ internal class ClipboardImportController(
         else rememberHandled(fingerprint)
     }
 
-    private fun loadPreview(candidate: ClipboardImportCandidate, fingerprint: String) {
+    private fun loadPreview(candidate: ClipboardImportCandidate, fingerprint: String?) {
         val token = generation
         pendingFingerprint = fingerprint
         job = scope.launch {
             try {
                 val preview = backend.preview(candidate.target)
                 if (token != generation) return@launch
-                rememberHandled(fingerprint)
+                fingerprint?.let(rememberHandled)
                 if (preview != null) {
                     state = ClipboardImportState(preview)
+                } else if (fingerprint == null) {
+                    message(TextRef.Res(R.string.import_unrecognized))
                 } else if (candidate.requiresLookupConfirmation) {
                     message(TextRef.Res(R.string.clipboard_no_work))
                 }
@@ -177,8 +202,16 @@ internal class ClipboardImportController(
         )
     }
 
-    fun confirm() {
-        val current = state?.takeIf { it.canImport } ?: return
+    private enum class Action { SAVE, PLAY, LATER }
+
+    fun confirm() = execute(Action.SAVE)
+    fun playNow() = execute(Action.PLAY)
+    fun watchLaterAndDownload() = execute(Action.LATER)
+
+    private fun execute(action: Action) {
+        val current = state?.takeUnless { it.busy || it.preview.detailsOnly } ?: return
+        if (action == Action.SAVE && !current.canImport) return
+        if (action == Action.PLAY && !current.preview.canPlayDirectly) return
         val preview = current.preview
         val token = generation
         val retry = current.copy(error = null)
@@ -187,22 +220,28 @@ internal class ClipboardImportController(
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 ensureActive()
-                val requests = if (preview.target.source == ClipboardSource.BILIBILI) {
+                val requests = if (action != Action.PLAY && preview.target.source == ClipboardSource.BILIBILI) {
                     backend.chooseBiliParts(preview) ?: return@launch
                 } else emptyList()
                 ensureActive()
                 if (token != generation) return@launch
                 state = retry.copy(stage = ClipboardImportStage.SAVING)
-                val result = backend.save(preview, requests)
+                val result = when (action) {
+                    Action.SAVE -> TextRef.Raw(backend.save(preview, requests))
+                    Action.PLAY -> { backend.playNow(preview); null }
+                    Action.LATER -> TextRef.Res(R.string.import_later_result, listOf(backend.watchLater(preview, requests)))
+                }
                 ensureActive()
                 if (token == generation) {
                     state = null
-                    message(TextRef.Raw(result))
+                    result?.let(message)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (token == generation) state = retry.copy(error = TextRef.Res(R.string.clipboard_add_failed))
+                if (token == generation) state = retry.copy(error = TextRef.Res(
+                    if (action == Action.SAVE) R.string.clipboard_add_failed else R.string.import_operation_failed,
+                ))
             } finally {
                 if (token == generation && state?.busy == true) state = retry
             }

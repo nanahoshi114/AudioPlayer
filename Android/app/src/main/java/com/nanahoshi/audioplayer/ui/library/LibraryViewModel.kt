@@ -1,5 +1,8 @@
 package com.nanahoshi.audioplayer.ui.library
 
+import com.nanahoshi.audioplayer.playback.QueuePlayable
+import com.nanahoshi.audioplayer.playback.PlaybackContextBuilder
+import com.nanahoshi.audioplayer.playback.PlaybackIntent
 import com.nanahoshi.audioplayer.text.resolveUserError
 import com.nanahoshi.audioplayer.asmr.AsmrErrorKind
 import com.nanahoshi.audioplayer.text.resolveNoUrl
@@ -8,13 +11,20 @@ import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingException
 
+import androidx.room.withTransaction
+import com.nanahoshi.audioplayer.data.entryWorkKey
+import com.nanahoshi.audioplayer.data.HiddenEntries
+import com.nanahoshi.audioplayer.data.WorkEntryKind
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import android.app.Application
+import android.content.Context
+import com.nanahoshi.audioplayer.AppGraph
 import android.net.Uri
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nanahoshi.audioplayer.asmr.AsmrException
-import com.nanahoshi.audioplayer.asmr.AsmrPreview
 import com.nanahoshi.audioplayer.asmr.WorkFacts
 import com.nanahoshi.audioplayer.bilibili.BilibiliException
 import com.nanahoshi.audioplayer.data.BatchExternalPair
@@ -24,7 +34,10 @@ import com.nanahoshi.audioplayer.data.DeleteResult
 import com.nanahoshi.audioplayer.data.DlsiteDownloadMode
 import com.nanahoshi.audioplayer.data.FormatConflict
 import com.nanahoshi.audioplayer.data.LibrarySort
+import com.nanahoshi.audioplayer.data.db.ListeningProgressEntity
 import com.nanahoshi.audioplayer.data.LocalAudio
+import com.nanahoshi.audioplayer.data.PlayableResolution
+import com.nanahoshi.audioplayer.data.localResumeAllowed
 import com.nanahoshi.audioplayer.data.LocalRemoval
 import com.nanahoshi.audioplayer.data.LocalRemovalPlan
 import com.nanahoshi.audioplayer.data.SplitPreview
@@ -35,7 +48,6 @@ import com.nanahoshi.audioplayer.data.idsToDrop
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.WorkFill
 import com.nanahoshi.audioplayer.data.isSubtitleFile
-import com.nanahoshi.audioplayer.data.orderSplitTracks
 import com.nanahoshi.audioplayer.data.loadWorkSubtitleCatalog
 import com.nanahoshi.audioplayer.data.localRemoval
 import com.nanahoshi.audioplayer.data.resolveLibraryFileSource
@@ -60,7 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -76,14 +87,52 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class ContinueTargetKind { WORK, FOLDER, BILIBILI_VIDEO }
+
+internal val FolderEntity.continueKind: ContinueTargetKind
+    get() = when {
+        !biliBvid.isNullOrBlank() -> ContinueTargetKind.BILIBILI_VIDEO
+        !asmrSourceId.isNullOrBlank() -> ContinueTargetKind.WORK
+        else -> ContinueTargetKind.FOLDER
+    }
+
+data class ContinueListeningWorkUi(
+    val folderId: Long, val workKey: String, val targetKind: ContinueTargetKind, val title: String, val coverUri: String?,
+    val trackTitle: String, val positionMs: Long, val durationMs: Long,
+)
+
+data class WorkContinueHintUi(
+    val folderId: Long?, val trackId: Long?, val contentKey: String,
+    val trackTitle: String, val positionMs: Long, val durationMs: Long,
+)
+
+private data class IndexedAudio(val root: FolderEntity, val track: TrackEntity, val workKey: String)
+
+private data class ListeningState(
+    val recent: List<ListeningMatch> = emptyList(),
+    val current: ListeningMatch? = null,
+    val lastFolderId: Long? = null,
+)
+
+private data class ListeningMatch(
+    val root: FolderEntity, val track: TrackEntity, val progress: ListeningProgressEntity,
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
     private val appContext = app.applicationContext
+    private val batchWhisper = LibraryBatchWhisper(graph, appContext)
     val removalPolicy = graph.library.observeAllFolders().map {
         com.nanahoshi.audioplayer.data.LibraryRemovalPolicy(it)
     }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), null)
     val currentFolderId = MutableStateFlow<Long?>(null)
+    val pendingLibraryFolder = graph.pendingLibraryFolder.asStateFlow()
+    fun consumePendingLibraryFolder(request: com.nanahoshi.audioplayer.PendingLibraryFolder) {
+        if (graph.pendingLibraryFolder.compareAndSet(request, null)) {
+            goToFolder(request.folderId)
+        }
+    }
     private val listStates = mutableMapOf<LibraryListKey, LazyListState>()
 
     internal fun listState(key: LibraryListKey): LazyListState =
@@ -103,14 +152,243 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val playlists = graph.library.observePlaylists()
     val sourceFilter = MutableStateFlow(LibrarySourceFilter.ALL)
     val searchQuery = MutableStateFlow("")
+    val onlineRjSuggestion: StateFlow<String?> = combine(searchQuery, currentFolderId, ::onlineLookupSuggestion)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val workFileSource = MutableStateFlow<TrackSource?>(null)
     val workSources = MutableStateFlow<List<TrackSource>>(emptyList())
     val workRootId = MutableStateFlow<Long?>(null)
+    private val listeningSharing = SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0)
+    private val listeningState = graph.privacyPreferences.resumeProgressEnabled.flatMapLatest { enabled ->
+        if (!enabled) return@flatMapLatest flowOf(ListeningState())
+        // Build the identity index on library changes, not on each five-second checkpoint.
+        val index = combine(graph.library.observeTracks(), graph.library.observeAllFolders()) { tracks, folders ->
+            val byId = folders.associateBy { it.id }
+            val identities = graph.contentResolver.resolveTracks(tracks)
+            tracks.mapNotNull { track ->
+                val identity = identities[track.id] ?: return@mapNotNull null
+                val folder = byId[track.folderId] ?: return@mapNotNull null
+                val seen = mutableSetOf<Long>()
+                val root = generateSequence(folder) { byId[it.parentId] }.takeWhile { seen.add(it.id) }
+                    .firstOrNull { it.asmrSourceId != null || it.biliBvid != null } ?: folder
+                identity.contentKey to IndexedAudio(root, track, identity.workKey)
+            }.groupBy({ it.first }, { it.second })
+        }
+        val changes = graph.db.invalidationTracker.createFlow("listening_progress", "work_listening_prefs")
+        combine(index, changes, workRootId, workFileSource) { tracks, _, root, source ->
+            fun match(progress: ListeningProgressEntity): ListeningMatch? {
+                val matches = tracks[progress.contentKey] ?: return null
+                val item = matches.firstOrNull { it.track.id == progress.trackId } ?: matches.singleOrNull() ?: return null
+                return ListeningMatch(item.root, item.track, progress)
+            }
+            // Skip detached rows without loading the entire history in the usual case.
+            val repository = graph.listeningProgress
+            var limit = 3
+            var recent: List<ListeningMatch>
+            do {
+                val rows = repository.continueListeningWorks(limit)
+                recent = rows.mapNotNull(::match).distinctBy { it.root.id }.take(3)
+                if (rows.size < limit || limit == Int.MAX_VALUE) break
+                limit = (limit * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            } while (recent.size < 3 && tracks.isNotEmpty())
+            if (root == null) return@combine ListeningState(recent)
+            val candidates = tracks.values.asSequence().flatten()
+                .filter { it.root.id == root && (source == null || it.track.source == source) }.toList()
+            val latest = candidates.map { it.workKey }.distinct().mapNotNull { repository.workListeningHint(it) }
+                .maxByOrNull { it.lastPlayedAtMs }
+            val current = latest?.takeIf { !it.completed && it.positionMs > 0 }?.let(::match)
+                ?.takeIf { it.root.id == root }
+            val last = latest?.let { repository.workPref(it.workKey)?.lastFolderId }
+                ?.takeIf { id -> candidates.any { it.track.folderId == id } }
+            ListeningState(recent, current, last ?: current?.track?.folderId)
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, listeningSharing, ListeningState())
+
+    val continueListeningWorks: StateFlow<List<ContinueListeningWorkUi>> = listeningState.map { state ->
+        state.recent.map { (root, track, progress) ->
+            ContinueListeningWorkUi(root.id, progress.workKey, root.continueKind, root.name, root.coverUri ?: track.coverUri,
+                track.title, progress.positionMs, progress.durationMs)
+        }
+    }.stateIn(viewModelScope, listeningSharing, emptyList())
+
+    val workContinueHint: StateFlow<WorkContinueHintUi?> = listeningState.map { state ->
+        val match = state.current
+        match?.run {
+            WorkContinueHintUi(track.folderId, track.id, progress.contentKey, track.title,
+                progress.positionMs, progress.durationMs)
+        }
+    }.stateIn(viewModelScope, listeningSharing, null)
+
+    val workLastFolderId: StateFlow<Long?> = listeningState.map { it.lastFolderId }
+        .stateIn(viewModelScope, listeningSharing, null)
+
+    fun resumeContinueListeningWork(item: ContinueListeningWorkUi) {
+        resumeMatch(listeningState.value.recent.firstOrNull {
+            it.root.id == item.folderId && it.progress.workKey == item.workKey
+        })
+    }
+
+    fun resumeCurrentWork() {
+        resumeMatch(listeningState.value.current?.takeIf { it.root.id == workRootId.value })
+    }
+
+    private fun resumeMatch(match: ListeningMatch?) {
+        fun unavailable() { graph.show(R.string.player_error_missing_audio_address) }
+        if (match == null) return unavailable()
+        val revision = graph.player.reserveSelectionRevision()
+        fun unavailableIfCurrent() {
+            if (graph.player.isSelectionRevisionCurrent(revision)) unavailable()
+        }
+        viewModelScope.launch {
+            val track = graph.library.track(match.track.id) ?: return@launch unavailableIfCurrent()
+            val progress = graph.listeningProgress.workListeningHint(match.progress.workKey) ?: return@launch
+            if (progress.completed || progress.contentKey != match.progress.contentKey) return@launch
+            val valid = withContext(Dispatchers.IO) {
+                val id = graph.contentResolver.resolveTracks(listOf(track))[track.id] ?: return@withContext false
+                if (id.contentKey != progress.contentKey ||
+                    !localResumeAllowed(track.source, track.localUri) { LocalAudio.hasStoredCopy(appContext, it) }
+                ) return@withContext false
+                when (val resolved = graph.contentResolver.resolvePlayable(id)) {
+                    is PlayableResolution.Saved -> resolved.track.id == track.id
+                    is PlayableResolution.Offline -> LocalAudio.hasStoredCopy(appContext, resolved.uri)
+                    is PlayableResolution.Remote -> true
+                    PlayableResolution.Unavailable -> false
+                }
+            }
+            if (!valid) return@launch unavailableIfCurrent()
+            val siblings = graph.library.tracksIn(track.folderId)
+            val intent = when (match.root.continueKind) {
+                ContinueTargetKind.BILIBILI_VIDEO -> {
+                    val parts = playableTracks(siblings.filter { it.bvid == match.root.biliBvid })
+                        .sortedWith(compareBy({ it.page ?: Int.MAX_VALUE }, { it.id }))
+                    PlaybackContextBuilder.tracks(parts, parts.indexOfFirst { it.id == track.id })
+                }
+                ContinueTargetKind.WORK -> folderContext(track, siblings, track.source, match.root.id)
+                ContinueTargetKind.FOLDER -> folderContext(track, siblings, null, null)
+            } ?: return@launch if (offlineOnly.value) Unit else unavailableIfCurrent()
+            if (graph.privacyPreferences.resumeProgressEnabled.value) {
+                graph.player.dispatch(intent.copy(explicitPositionMs = progress.positionMs), selectionRevision = revision)
+            }
+        }
+    }
+
     internal val workLocation = MutableStateFlow<WorkFolderLocation?>(null)
     internal val workMissing = MutableStateFlow(false)
     private var openedWorkId: Long? = null
     val showSubtitleFiles = graph.librarySort.showSubtitleFiles
     private var workPathJob: Job? = null
+    val showHiddenEntries = MutableStateFlow(false)
+    internal val hiddenWorkEntries = workRootId.flatMapLatest { root ->
+        if (root == null) flowOf(HiddenEntries()) else graph.hiddenEntries.observe(root)
+    }
+
+    fun toggleHiddenEntries() { showHiddenEntries.value = !showHiddenEntries.value }
+
+    fun setEntryHidden(kind: WorkEntryKind, id: Long, hidden: Boolean) {
+        val root = workLocation.value?.path?.first()?.id ?: return
+        launch {
+            if (!graph.hiddenEntries.setHidden(root, kind, id, hidden)) graph.show(R.string.library_operation_failed)
+        }
+    }
+
+    internal val workDefaultFolderId: StateFlow<Long?> = combine(
+        workRootId,
+        workFileSource,
+        graph.db.invalidationTracker.createFlow("work_listening_prefs", "folders", "hidden_work_entries"),
+    ) { rootId, source, _ -> rootId to source }
+        .mapLatest { (rootId, source) ->
+            if (rootId == null) return@mapLatest null
+            withContext(Dispatchers.IO) {
+                val root = graph.library.folder(rootId) ?: return@withContext null
+                val pref = graph.listeningProgress.workPref(root.entryWorkKey()) ?: return@withContext null
+                if (pref.defaultFolderId == null && pref.defaultFolderKey == null) return@withContext null
+                val tree = graph.hiddenEntries.index(rootId)
+                    ?: return@withContext pref.defaultFolderId?.takeIf { it != rootId }
+                val hidden = graph.hiddenEntries.snapshot(rootId)
+                val path = tree.defaultPath(pref, source, hidden)
+                path.lastOrNull()?.id?.takeIf { it != rootId }
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun setDefaultListeningFolder() = changeDefault(false)
+    fun clearDefaultListeningFolder() = changeDefault(true)
+
+    private fun changeDefault(clear: Boolean) {
+        val location = workLocation.value ?: return
+        launch {
+            var updated: Int? = null
+            graph.db.withTransaction {
+                val tree = graph.hiddenEntries.index(location.path.first().id) ?: return@withTransaction
+                val id = location.request.folderId
+                if (clear || id == location.path.first().id) {
+                    graph.listeningProgress.clearDefaultFolder(tree.workKey)
+                    updated = R.string.library_default_folder_cleared
+                } else if (tree.key(WorkEntryKind.FOLDER, id) != null && tree.paths[id]?.map { it.id } == location.request.pathIds) {
+                    graph.listeningProgress.setDefaultFolder(tree.workKey, id, tree.folders.getValue(id))
+                    updated = R.string.library_default_folder_set
+                } else {
+                    graph.show(R.string.library_operation_failed)
+                }
+            }
+            updated?.let(graph::show)
+        }
+    }
+
+    private suspend fun initialDirectory(rootId: Long) {
+        val current = workLocation.value ?: return
+        if (current.request.folderId != rootId || current.path.size != 1) return
+        val source = current.request.source
+        val (path, fallback) = graph.db.withTransaction {
+            val pref = graph.listeningProgress.workPref(current.path.first().entryWorkKey())
+            if (pref?.defaultFolderId == null && pref?.defaultFolderKey == null) return@withTransaction current.path to false
+            val tree = graph.hiddenEntries.index(rootId) ?: return@withTransaction current.path to true
+            val hidden = tree.hidden(graph.db.history().hiddenEntries(tree.workKey))
+            val path = tree.defaultPath(pref, source, hidden)
+            val valid = graph.library.originalContentsByFolder()
+            val visible = path.zipWithNext().all { (parent, child) ->
+                child.contentSource != TrackSource.DLSITE.name || valid[parent.id]?.folders?.contains(child.id) != false
+            }
+            if (!visible) current.path to true else path to (path.size == 1)
+        }
+        if (workLocation.value?.request !== current.request) return
+        val next = WorkFolderLocation(path, WorkFolderRequest(path.map { it.id }, source, forward = !fallback))
+        updateWorkLocation(next)
+        passForward(next)
+    }
+
+    // Consume once per explicit entry, never on later Room invalidations or Back.
+    private suspend fun passForward(start: WorkFolderLocation) {
+        var current = start
+        while (current.request.forward && workLocation.value?.request === current.request) {
+            val request = current.request
+            // Inspect the actual level, not just the filtered projection.
+            val listing = graph.library.observeFolderListing(
+                request.folderId, LibrarySort.NAME, request.source, showSubtitleFiles.value,
+            ).first()
+            if (workLocation.value?.request !== request) return
+            val next = current.passThroughSingleChild(listing, loaded = true)
+            if (next === current) return
+            if (!showHiddenEntries.value && next.request.folderId in graph.hiddenEntries.snapshot(request.pathIds.first()).folders) return
+            if (workLocation.value?.request !== request) return
+            updateWorkLocation(next)
+            current = next
+        }
+    }
+
+    val offlineOnly = graph.libraryOfflineOnly
+    val withSubtitlesOnly = graph.libraryWithSubtitlesOnly
+    fun toggleOfflineOnly() = setOfflineOnly(!offlineOnly.value)
+    fun setOfflineOnly(enabled: Boolean) { offlineOnly.value = enabled }
+    fun toggleWithSubtitlesOnly() = setWithSubtitlesOnly(!withSubtitlesOnly.value)
+    fun setWithSubtitlesOnly(enabled: Boolean) { withSubtitlesOnly.value = enabled }
+    fun clearExtraFilters() {
+        setOfflineOnly(false)
+        setWithSubtitlesOnly(false)
+    }
+
+    private val extras = libraryFilterFlags(offlineOnly, withSubtitlesOnly)
+
     internal val workListing = combine(
         workLocation.map { it?.request }.distinctUntilChanged(),
         showSubtitleFiles,
@@ -122,8 +400,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 sort = LibrarySort.NAME,
                 source = request.source,
                 showSubtitleFiles = showSubtitles,
+                hidden = showHiddenEntries.flatMapLatest { show ->
+                    if (show) flowOf(HiddenEntries()) else hiddenWorkEntries
+                },
                 subtitleTrackIds = graph.observeWorkSubtitleTrackIds(request.folderId, request.source),
-            ).map { LoadedWorkFolder(request, it) }
+            ).combine(extras.flatMapLatest { (offline, subtitles) ->
+                graph.libraryMatches(appContext, offline, subtitles, request.source)
+            }) { list, matches -> LoadedWorkFolder(request, matches.apply(list)) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val chapterResolver = JaChapterResolver(graph.db, context = appContext)
@@ -169,8 +452,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val listingSort = combine(sort, workRootId) { global, root ->
         effectiveLibrarySort(global, root)
     }
-    val pendingAsmr = MutableStateFlow<AsmrPreview?>(null)
-    private var rjLookup: Job? = null
     private var openJob: Job? = null
     private var sourceCheckJob: Job? = null
     private var openGeneration = 0
@@ -182,6 +463,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         workFileSource,
     ) { folderId, filter, query, sortMode, workSource ->
         LibraryRequest(libraryListKey(folderId, filter, query), query.trim(), sortMode, workSource)
+    }.combine(extras) { request, (offline, subtitles) ->
+        request.copy(listKey = request.listKey.copy(offlineOnly = offline, withSubtitlesOnly = subtitles))
     }.flatMapLatest { request ->
         val (folderId, filter, isSearching) = request.listKey
         when {
@@ -210,7 +493,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 filteredListing(filter, request.sort, folders, tracks)
             }
             else -> graph.library.observeFolderListing(folderId, request.sort, request.workSource)
-        }.map { LoadedLibraryListing(request.listKey, it) }
+        }.combine(graph.libraryMatches(appContext, request.listKey.offlineOnly,
+            request.listKey.withSubtitlesOnly, request.workSource)) { list, matches ->
+            LoadedLibraryListing(request.listKey, matches.apply(list))
+        }
     }
     val biliAuthors = graph.library.observeTracks().map { tracks ->
         tracks.filter { it.source == TrackSource.BILIBILI && it.folderId != null }
@@ -269,9 +555,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             val listings = workLocation.map { it == null }.distinctUntilChanged()
                 .flatMapLatest { ordinary -> if (ordinary) listing else emptyFlow() }
             listings.collect { current ->
-                current.listing.folders.forEach { folder ->
-                    if (folder.asmrSourceId == null || !folder.workMeta.isNullOrBlank()) return@forEach
-                    if (!metaRequested.add(folder.id)) return@forEach
+                current.prefetchMissingMeta { folder ->
+                    if (!metaRequested.add(folder.id)) return@prefetchMissingMeta
                     viewModelScope.launch {
                         try {
                             graph.library.ensureWorkMeta(folder.id)
@@ -288,9 +573,38 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openWork(folderId: Long) {
-        if (openedWorkId == folderId) return
+    suspend fun openInlineHitFolder(hit: InlineTrackHit): InlineHitDestination? {
+        val destination = graph.db.withTransaction {
+            val track = graph.db.tracks().getById(hit.track.id) ?: return@withTransaction null
+            if (track.folderId != hit.folderId || track.source != hit.source) return@withTransaction null
+            val folders = graph.db.folders().all().associateBy { it.id }
+            val root = workRootOf(track.folderId, folders) ?: folders[track.folderId] ?: return@withTransaction null
+            val target = InlineTrackHit(track, hit.workFolderId).destination(root)
+            if (target is InlineHitDestination.Work) {
+                val path = graph.hiddenEntries.index(root.id)?.paths?.get(target.targetFolderId)
+                    ?: return@withTransaction null
+                if (path.drop(1).any { it.contentSource != null && it.contentSource != target.source.name }) {
+                    return@withTransaction null
+                }
+            }
+            target
+        }
+        graph.pendingWorkDestination.set(destination as? InlineHitDestination.Work)
+        return destination
+    }
+
+    fun consumePendingWorkDestination(folderId: Long): InlineHitDestination.Work? {
+        val pending = graph.pendingWorkDestination.get()?.takeIf { it.workRootId == folderId } ?: return null
+        return if (graph.pendingWorkDestination.compareAndSet(pending, null)) pending else null
+    }
+
+    fun openWork(folderId: Long) = openDestination(folderId, consumePendingWorkDestination(folderId))
+
+    private fun openDestination(folderId: Long, hit: InlineHitDestination.Work?) {
+        if (hit == null && openedWorkId == folderId) return
+        batchWhisper.dismiss()
         openedWorkId = folderId
+        showHiddenEntries.value = false
         workPathJob?.cancel()
         workMissing.value = false
         workPathJob = viewModelScope.launch {
@@ -299,8 +613,31 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 markWorkMissing()
                 return@launch
             }
-            workLocation.value = WorkFolderLocation(listOf(folder))
-            openFolder(folder)
+            if (hit == null) {
+                workLocation.value = WorkFolderLocation(listOf(folder))
+                openFolder(folder)
+            } else {
+                openJob?.cancel()
+                sourceCheckJob?.cancel()
+                openGeneration++
+                val location = graph.db.withTransaction {
+                    val tree = graph.hiddenEntries.index(folderId) ?: return@withTransaction null
+                    val track = graph.db.tracks().getById(hit.trackId) ?: return@withTransaction null
+                    val path = tree.paths[hit.targetFolderId] ?: return@withTransaction null
+                    if (folder.asmrSourceId == null || track.folderId != hit.targetFolderId || track.source != hit.source ||
+                        path.drop(1).any { it.contentSource != null && it.contentSource != hit.source.name }) {
+                        return@withTransaction null
+                    }
+                    val hidden = track.id in tree.hidden(graph.db.history().hiddenEntries(tree.workKey)).tracks
+                    Triple(WorkFolderLocation(path, WorkFolderRequest(path.map { it.id }, hit.source)),
+                        hidden, (tree.tracks.values.map { it.source } + hit.source).distinct())
+                } ?: return@launch markWorkMissing()
+                val (destination, showHidden, sources) = location
+                workRootId.value = folderId
+                workSources.value = sources
+                showHiddenEntries.value = showHidden
+                updateWorkLocation(destination)
+            }
             workLocation.map { it?.request }.distinctUntilChanged()
                 .flatMapLatest { request ->
                     if (request == null) emptyFlow() else graph.library.observeWorkPath(request)
@@ -339,6 +676,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (next === location) return
         resetFolderScroll(folder.id)
         updateWorkLocation(next)
+        launch { passForward(next) }
     }
 
     internal fun goToWorkAncestor(folderId: Long) {
@@ -356,13 +694,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun openFolder(folder: FolderEntity) {
         resetFolderScroll(folder.id)
         searchQuery.value = ""
-        pendingAsmr.value = null
-        rjLookup?.cancel()
         currentFolderId.value = folder.id
         clearSelection()
         openJob?.cancel()
         openGeneration += 1
         val generation = openGeneration
+        val initialRequest = workLocation.value?.request
         val work = !folder.asmrSourceId.isNullOrBlank()
         if (work) {
             sourceCheckJob?.cancel()
@@ -383,7 +720,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     graph.show(R.string.library_work_files_not_found)
                 }
                 if (work && generation == openGeneration && workRootId.value == folder.id) {
-                    applyWorkSources(folder.id)
+                    applyWorkSources(folder.id, initialRequest)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -428,7 +765,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun applyWorkSources(folderId: Long) {
+    private suspend fun applyWorkSources(folderId: Long, initialRequest: WorkFolderRequest?) {
         val sources = graph.library.prepareWorkSources(folderId) ?: return
         val choices = buildList {
             if (sources.hasPlay || sources.purchased == true) add(TrackSource.DLSITE)
@@ -441,7 +778,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             sources.hasJapaneseAsmr -> TrackSource.JAPANESE_ASMR
             else -> null
         }
+        val untouched = initialRequest != null && workLocation.value?.request === initialRequest
         if (default != null) showWorkSources(default, choices)
+        if (untouched) initialDirectory(folderId)
         if (sources.hasPlay || sources.purchased != null) return
         // 购买状态在后台确认，保持当前来源。
         sourceCheckJob = viewModelScope.launch {
@@ -490,37 +829,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateSearch(text: String) {
         searchQuery.value = text
-        pendingAsmr.value = null
-        rjLookup?.cancel()
         clearSelection()
-        val digits = text.trim()
-        if (currentFolderId.value != null || !RJ_QUERY.matches(digits)) return
-        rjLookup = viewModelScope.launch {
-            delay(350)
-            if (currentFolderId.value != null || searchQuery.value.trim() != digits) return@launch
-            if (graph.library.allFolders().any { it.matchesRj(digits) }) return@launch
-            val preview = try {
-                graph.asmr.preview(digits)
-            } catch (_: Exception) {
-                null
-            } ?: return@launch
-            if (currentFolderId.value != null || searchQuery.value.trim() != digits) return@launch
-            if (graph.library.allFolders().any { it.matchesRj(digits) }) return@launch
-            pendingAsmr.value = preview
-        }
-    }
-
-    fun confirmAsmrPreview() {
-        val preview = pendingAsmr.value ?: return
-        pendingAsmr.value = null
-        launch {
-            graph.library.importAsmr(preview.sourceId, currentFolderId.value)
-            graph.show(R.string.library_added_to_library)
-        }
-    }
-
-    fun dismissAsmrPreview() {
-        pendingAsmr.value = null
     }
 
     fun up() {
@@ -534,10 +843,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goToFolder(targetFolderId: Long?) {
-        if (currentFolderId.value == targetFolderId) return
         searchQuery.value = ""
-        pendingAsmr.value = null
-        rjLookup?.cancel()
+        if (currentFolderId.value == targetFolderId) return
         openJob?.cancel()
         sourceCheckJob?.cancel()
         openGeneration += 1
@@ -565,9 +872,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         workSources.value = emptyList()
     }
 
-    fun importFile(uri: Uri, play: Boolean) = launch {
-        val track = graph.library.importFile(uri, currentFolderId.value)
-        if (play) graph.player.playTrack(track) else graph.show(R.string.library_imported)
+    fun importFile(uri: Uri, play: Boolean) {
+        val revision = if (play) graph.player.reserveSelectionRevision() else null
+        launch {
+            val track = graph.library.importFile(uri, currentFolderId.value)
+            if (play) {
+                graph.player.dispatch(PlaybackIntent.PlaySingleNext(QueuePlayable.Saved(track)), selectionRevision = revision)
+            } else graph.show(R.string.library_imported)
+        }
     }
 
     fun importFolder(uri: Uri, keepStructure: Boolean) = launch {
@@ -591,28 +903,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadSelection() = launch {
-        val tracks = selectedTracks()
-        val count = downloadTracks(tracks) ?: return@launch
+        val plan = selectionPlan()
+        val count = downloadTracks(plan.downloadable) ?: return@launch
         clearSelection()
-        if (count == 0) graph.show(R.string.library_no_audio_to_download)
+        val skipped = plan.skipped + plan.tracks.size - plan.downloadable.size
+        if (skipped > 0) graph.show(R.string.library_selection_summary, plan.downloadable.size, skipped)
+        else if (count == 0) graph.show(R.string.library_no_audio_to_download)
         else graph.show(R.string.library_added_download_count, count)
     }
 
-    private suspend fun downloadTracks(tracks: List<TrackEntity>, skipSplits: Boolean = true): Int? {
-        val dlsite = tracks.filter { it.source == TrackSource.DLSITE && !LocalAudio.hasStoredCopy(appContext, it.localUri) }
-        if (dlsite.isEmpty()) return graph.downloads.enqueue(tracks, skipSplits = skipSplits)
-        val works = linkedSetOf<String>()
-        for (track in dlsite) {
-            val workno = graph.downloads.requestWorkno(track) ?: throw UserFacingException(TextRef.Res(R.string.library_missing_work_id))
-            works.add(workno)
-        }
-        val mode = graph.dlsiteDownloadRequests.choose(
-            works.toList(),
-            allowPartial = dlsite.all { !it.fileHash.isNullOrBlank() },
-        ) ?: return null
-        if (mode == DlsiteDownloadMode.PARTIAL) return graph.downloads.enqueue(tracks, skipSplits = skipSplits)
-        return graph.downloads.enqueueWithDlsiteArchives(works, tracks)
-    }
+    private suspend fun downloadTracks(tracks: List<TrackEntity>, skipSplits: Boolean = true) =
+        enqueueLibraryDownloads(graph, appContext, tracks, skipSplits)
 
     internal data class AudioSelection(val tracks: Set<Long>, val folders: Set<Long>, val source: TrackSource?)
 
@@ -728,15 +1029,25 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshJapaneseArticles(rootId: Long) = cacheFlow.refreshJapaneseArticles(rootId)
 
 
+    fun createPlaylistAndAdd(name: String, track: TrackEntity? = null) = launch {
+        val plan = if (track == null) selectionPlan() else LibrarySelectionPlan(listOf(track), 0)
+        if (plan.tracks.isEmpty()) return@launch graph.show(R.string.library_no_audio_to_add)
+        graph.library.createPlaylistAndAdd(name, plan.tracks.map { it.id })
+        if (track == null) clearSelection()
+        playlistNotice(plan)
+    }
+
     fun addSelectionToPlaylist(playlistId: Long) = launch {
-        val tracks = selectedTracks()
+        val plan = selectionPlan()
+        if (plan.tracks.isEmpty()) return@launch graph.show(R.string.library_no_audio_to_add)
+        graph.library.addToPlaylist(playlistId, plan.tracks.map { it.id })
         clearSelection()
-        if (tracks.isEmpty()) {
-            graph.show(R.string.library_no_audio_to_add)
-            return@launch
-        }
-        graph.library.addTracksToPlaylist(playlistId, tracks.map { it.id })
-        graph.show(R.string.library_added_playlist)
+        playlistNotice(plan)
+    }
+
+    private fun playlistNotice(plan: LibrarySelectionPlan) {
+        if (plan.skipped > 0) graph.show(R.string.library_selection_summary, plan.tracks.size, plan.skipped)
+        else graph.show(R.string.library_added_playlist)
     }
 
     fun toggleSort() {
@@ -788,6 +1099,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun beginSelection(trackId: Long? = null, folderId: Long? = null, fileId: Long? = null) {
+        batchWhisper.dismiss()
         if (trackSelection.isEmpty && folderSelection.isEmpty && fileSelection.isEmpty) {
             trackSelection.replace(listOfNotNull(trackId).toSet())
             folderSelection.replace(listOfNotNull(folderId).toSet())
@@ -801,82 +1113,178 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toggleTrack(id: Long) = trackSelection.toggle(id)
+    fun toggleTrack(id: Long) {
+        batchWhisper.dismiss()
+        trackSelection.toggle(id)
+    }
 
-    fun toggleFolder(id: Long) = folderSelection.toggle(id)
+    fun toggleFolder(id: Long) {
+        batchWhisper.dismiss()
+        folderSelection.toggle(id)
+    }
 
-    fun toggleFile(id: Long) = fileSelection.toggle(id)
+    fun toggleFile(id: Long) {
+        batchWhisper.dismiss()
+        fileSelection.toggle(id)
+    }
 
+    // Both ordinary navigation and work path/source changes clear selection here.
     fun clearSelection() {
+        batchWhisper.dismiss()
         trackSelection.clear()
         folderSelection.clear()
         fileSelection.clear()
     }
 
-    fun playNextSelection() = launch {
-        val tracks = selectedTracks()
+    private suspend fun playableTracks(items: List<TrackEntity>) = playbackPlan(items, 0).items
+
+    private suspend fun playbackPlan(items: List<TrackEntity>, selected: Int): OfflineQueue<TrackEntity> {
+        if (!offlineOnly.value) return OfflineQueue(items, 0, selected)
+        val result = withContext(Dispatchers.IO) {
+            offlineQueue(items, selected) { track -> LocalAudio.hasStoredCopy(appContext, track.localUri) }
+        }
+        result.notice?.let { graph.show(it, result.skipped) }
+        return result
+    }
+
+    fun playNextSelection() = enqueueSelection(true)
+    fun appendSelection() = enqueueSelection(false)
+
+    private fun enqueueSelection(next: Boolean) = launch {
+        val plan = selectionPlan()
         clearSelection()
-        if (tracks.isEmpty()) {
+        if (plan.tracks.isEmpty()) {
             graph.show(R.string.library_no_audio_to_add)
             return@launch
         }
-        graph.player.playNext(tracks)
-    }
-
-    fun appendSelection() = launch {
-        val tracks = selectedTracks()
-        clearSelection()
-        if (tracks.isEmpty()) {
+        val selected = if (withSubtitlesOnly.value) {
+            val matches = graph.libraryMatches(appContext, false, true, workFileSource.value).first()
+            plan.tracks.filter { matches.accepts(it.id) }
+        } else plan.tracks
+        if (selected.isEmpty()) {
             graph.show(R.string.library_no_audio_to_add)
             return@launch
         }
-        graph.player.append(tracks)
+        val items = playableTracks(selected).map(QueuePlayable::Saved)
+        if (items.isEmpty()) return@launch
+        graph.player.dispatch(if (next) PlaybackIntent.InsertNext(items) else PlaybackIntent.AppendToQueue(items))
+        val skipped = plan.skipped + plan.tracks.size - selected.size
+        if (skipped > 0 && items.size == selected.size) {
+            graph.show(R.string.library_selection_summary, items.size, skipped)
+        }
     }
 
-    fun play(track: TrackEntity) {
+    fun playInlineHit(hit: InlineTrackHit) {
+        val revision = graph.player.reserveSelectionRevision()
         viewModelScope.launch {
-            val folderId = currentFolderId.value
-            if (folderId == null) {
-                graph.player.playTrack(track)
+            if (hit.track.id in graph.hiddenEntries.snapshot(hit.workFolderId).tracks) {
+                graph.show(R.string.library_no_audio_to_add)
                 return@launch
             }
-            // 作品文件夹里同一路径会有 DLsite 和 asmr.one 两首，队列只放当前显示的那一套。
-            val source = workFileSource.value
-            val splitEntries = withContext(Dispatchers.IO) {
-                graph.db.jaChapterSplits().entriesInFolder(folderId)
+            if (playableTracks(listOf(hit.track)).isNotEmpty()) {
+                graph.player.dispatch(PlaybackIntent.PlaySingleNext(QueuePlayable.Saved(hit.track)), revision)
             }
-            val rawTracks = graph.library.tracksIn(folderId)
-                .filter { source == null || it.source == source }
-                .sortedForLibrary(effectiveLibrarySort(graph.librarySort.sort.value, workRootId.value))
-            val tracks = orderSplitTracks(rawTracks, splitEntries)
-            val index = tracks.indexOfFirst { it.id == track.id }
-            if (index < 0) {
-                // 搜索结果里点到不在当前文件夹或不在当前来源的曲目时，只播放这一首。
-                graph.player.replaceAndPlay(listOf(track))
-                return@launch
-            }
-            graph.player.replaceAndPlay(tracks, index)
         }
     }
 
-    fun playNext(track: TrackEntity) {
-        graph.player.playNext(listOf(track))
+    fun play(track: TrackEntity, visibleTracks: List<TrackEntity> = emptyList()) {
+        if (currentFolderId.value == null || track.folderId != currentFolderId.value || visibleTracks.isEmpty()) {
+            val revision = graph.player.reserveSelectionRevision()
+            viewModelScope.launch {
+                if (playableTracks(listOf(track)).isNotEmpty()) {
+                    graph.player.dispatch(PlaybackIntent.PlaySingleNext(QueuePlayable.Saved(track)), revision)
+                }
+            }
+        } else playInWork(track, visibleTracks)
     }
 
-    fun append(track: TrackEntity) {
-        graph.player.append(listOf(track))
+    fun playInWork(track: TrackEntity, visibleTracks: List<TrackEntity>) {
+        val source = workFileSource.value
+        val revision = graph.player.reserveSelectionRevision()
+        viewModelScope.launch {
+            folderContext(track, visibleTracks, source, explicitHiddenClick = showHiddenEntries.value)?.let {
+                graph.player.dispatch(it, selectionRevision = revision)
+            }
+        }
     }
 
-    private suspend fun selectedTracks(): List<TrackEntity> {
+    private suspend fun folderContext(
+        track: TrackEntity,
+        tracks: List<TrackEntity>,
+        source: TrackSource?,
+        root: Long? = workRootId.value,
+        explicitHiddenClick: Boolean = false,
+    ): PlaybackIntent.ReplaceContext? {
+        val folder = track.folderId ?: return null
+        val order = effectiveLibrarySort(sort.value, root)
+        val splits = graph.db.jaChapterSplits().entriesInFolder(folder)
+        val siblings = tracks.filter { it.folderId == folder }
+        val hidden = root?.let { graph.hiddenEntries.snapshot(it) } ?: HiddenEntries()
+        val excluded = hidden.excludedForClick(track.id, explicitHiddenClick)
+        val visible = siblings.filter { it.id !in excluded && (source == null || it.source == source) }
+        val selected = visible.indexOfFirst { it.id == track.id }
+        if (selected < 0) return null
+        val playable = playbackPlan(visible, selected)
+        if (playable.startIndex < 0) return null
+        return PlaybackContextBuilder.tracks(playable.items, playable.startIndex, order, source, splits)
+    }
+
+    fun playNext(track: TrackEntity) = launch {
+        if (playableTracks(listOf(track)).isNotEmpty()) {
+            graph.player.dispatch(PlaybackIntent.InsertNext(listOf(QueuePlayable.Saved(track))))
+        }
+    }
+
+    fun append(track: TrackEntity) = launch {
+        if (playableTracks(listOf(track)).isNotEmpty()) {
+            graph.player.dispatch(PlaybackIntent.AppendToQueue(listOf(QueuePlayable.Saved(track))))
+        }
+    }
+
+    suspend fun selectionPlan(): LibrarySelectionPlan {
+        val selectedFolders = selectedFolderIds.value
+        val selectedTracks = selectedTrackIds.value
+        val files = selectedFileIds.value.size
+        val source = workFileSource.value
         val tracks = graph.library.orderedSelection(
-            currentFolderId.value,
-            selectedFolderIds.value,
-            selectedTrackIds.value,
+            currentFolderId.value, selectedFolders, selectedTracks,
             effectiveLibrarySort(graph.librarySort.sort.value, workRootId.value),
         )
-        val source = workFileSource.value
-        return if (source == null) tracks else tracks.filter { it.source == source }
+        val folders = graph.library.allFolders()
+        val byId = folders.associateBy { it.id }
+        val roots = tracks.mapNotNull { workRootOf(it.folderId, byId)?.id }.distinct()
+        val hidden = roots.flatMap { graph.hiddenEntries.snapshot(it).tracks }.toSet()
+        return librarySelectionPlan(folders, tracks, selectedFolders, selectedTracks, source, files, hidden)
     }
+
+    val batchSubtitlePrep = batchWhisper.summary
+
+    fun prepareBatchWhisper(selection: Boolean) = launch {
+        val request = workLocation.value?.request ?: return@launch
+        val root = request.pathIds.first()
+        batchWhisper.prepare(root, request.source) {
+            directBatchTracks(
+                request.folderId, request.source, effectiveLibrarySort(sort.value, root),
+                if (selection) selectedTrackIds.value else null,
+                if (selection) selectedFolderIds.value else emptySet(),
+                graph.library::tracksIn,
+            )
+        }
+    }
+
+    fun dismissBatchWhisper() = batchWhisper.dismiss()
+
+    fun confirmBatchWhisper(
+        shown: BatchSubtitlePrepSummary,
+        downloadConfirmed: Boolean = false,
+        cloudUploadConfirmed: Boolean = false,
+        dlsiteMode: DlsiteDownloadMode? = null,
+    ) = launch {
+        val count = batchWhisper.confirm(shown, downloadConfirmed, cloudUploadConfirmed, dlsiteMode) ?: return@launch
+        graph.show(R.string.batch_whisper_result, count, shown.total - count)
+    }
+
+    private suspend fun selectedTracks() = selectionPlan().tracks
 
     fun showMessage(@StringRes id: Int) = graph.show(id)
 
@@ -933,4 +1341,35 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+}
+
+internal inline fun LoadedLibraryListing.prefetchMissingMeta(fetch: (FolderEntity) -> Unit) {
+    if (key.isSearching) return
+    listing.folders.filter { it.asmrSourceId != null && it.workMeta.isNullOrBlank() }.forEach(fetch)
+}
+
+internal fun libraryFilterFlags(offlineOnly: StateFlow<Boolean>, withSubtitlesOnly: StateFlow<Boolean>) =
+    combine(offlineOnly, withSubtitlesOnly) { offline, subtitles -> offline to subtitles }
+
+internal suspend fun enqueueLibraryDownloads(
+    graph: AppGraph,
+    appContext: Context,
+    tracks: List<TrackEntity>,
+    skipSplits: Boolean = true,
+): Int? {
+    val dlsite = withContext(Dispatchers.IO) {
+        tracks.filter { it.source == TrackSource.DLSITE && !LocalAudio.hasStoredCopy(appContext, it.localUri) }
+    }
+    if (dlsite.isEmpty()) return graph.downloads.enqueue(tracks, skipSplits = skipSplits)
+    val works = linkedSetOf<String>()
+    for (track in dlsite) {
+        val workno = graph.downloads.requestWorkno(track) ?: throw UserFacingException(TextRef.Res(R.string.library_missing_work_id))
+        works.add(workno)
+    }
+    val mode = graph.dlsiteDownloadRequests.choose(
+        works.toList(),
+        allowPartial = dlsite.all { !it.fileHash.isNullOrBlank() },
+    ) ?: return null
+    if (mode == DlsiteDownloadMode.PARTIAL) return graph.downloads.enqueue(tracks, skipSplits = skipSplits)
+    return graph.downloads.enqueueWithDlsiteArchives(works, tracks)
 }

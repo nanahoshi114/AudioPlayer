@@ -5,6 +5,14 @@ import com.nanahoshi.audioplayer.data.whisperModelLabelRes
 import com.nanahoshi.audioplayer.R
 import androidx.compose.ui.res.stringResource
 import android.app.Application
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,12 +26,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SecretTextField
+import com.nanahoshi.audioplayer.ui.components.StatusBadge
+import com.nanahoshi.audioplayer.ui.components.StatusTone
+import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -62,6 +81,7 @@ import com.nanahoshi.audioplayer.data.isOnDeviceWhisperModel
 import com.nanahoshi.audioplayer.data.normalizeGeminiModel
 import com.nanahoshi.audioplayer.data.whisperModelLabel
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,11 +89,17 @@ fun ModelSettingsScreen(
     onBack: () -> Unit,
     viewModel: ModelSettingsViewModel = viewModel(),
 ) {
+    val notificationPermission = rememberNotificationPermissionRequester()
     var activeHelp by remember { mutableStateOf<ModelHelpTopic?>(null) }
     var confirmClearWhisper by remember { mutableStateOf(false) }
     var confirmClearTranslate by remember { mutableStateOf(false) }
     var showWhisperToken by rememberSaveable { mutableStateOf(false) }
     var showTranslateToken by rememberSaveable { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    val selectedPath = whisperSetupPath(viewModel.whisperModel)
+    val reduceMotion = LocalReduceMotion.current
+    val advancedEnter = if (reduceMotion) EnterTransition.None else fadeIn() + expandVertically()
+    val advancedExit = if (reduceMotion) ExitTransition.None else fadeOut() + shrinkVertically()
     // 切换模型或平台后重新隐藏口令，避免复用上一项的可视状态。
     LaunchedEffect(viewModel.whisperModel) { showWhisperToken = false }
     LaunchedEffect(viewModel.translatePlatform) { showTranslateToken = false }
@@ -87,6 +113,21 @@ fun ModelSettingsScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "whisper-setup-paths") {
+                WhisperSetupPathSelector(
+                    selectedPath = selectedPath,
+                    onSelectPath = { path ->
+                        if (path != selectedPath) {
+                            val defaultModel = when (path) {
+                                WhisperSetupPath.ON_DEVICE -> SENSE_VOICE_MODEL
+                                WhisperSetupPath.CLOUD -> WHISPER_MODEL_QWEN
+                                WhisperSetupPath.SELF_HOSTED_LAN -> WHISPER_MODEL_QWEN3
+                            }
+                            viewModel.selectWhisperModel(defaultModel)
+                        }
+                    },
+                )
+            }
             item(key = "whisper") {
                 SettingsCard(
                     title = stringResource(R.string.settings_whisper_card_title),
@@ -94,6 +135,7 @@ fun ModelSettingsScreen(
                     onHelp = { activeHelp = ModelHelpTopic.WHISPER_CONFIG },
                 ) {
                     WhisperModelField(
+                        path = selectedPath,
                         model = viewModel.whisperModel,
                         onModel = viewModel::selectWhisperModel,
                     )
@@ -104,7 +146,7 @@ fun ModelSettingsScreen(
                         OfflineModelPanel(
                             model = offlineModel,
                             state = state,
-                            onDownload = { viewModel.downloadOfflineModel(offlineModel, it) },
+                            onDownload = { source -> notificationPermission.run { viewModel.downloadOfflineModel(offlineModel, source) } },
                             onCancel = manager::cancelDownload,
                             onDelete = { viewModel.deleteOfflineModel(offlineModel) },
                         )
@@ -170,43 +212,6 @@ fun ModelSettingsScreen(
                     }
                 }
             }
-            if (viewModel.whisperModel == WHISPER_MODEL_GEMINI) {
-                item(key = "whisper-behavior") {
-                    SettingsCard(
-                        title = stringResource(R.string.settings_whisper_behavior_title),
-                        helpDescription = stringResource(R.string.a11y_whisper_behavior_help),
-                        onHelp = { activeHelp = ModelHelpTopic.WHISPER_BEHAVIOR },
-                    ) {
-                        SettingsInlineSwitchRow(
-                            title = stringResource(R.string.settings_whisper_gemini_bilingual),
-                            checked = viewModel.whisperGeminiBilingual,
-                            onCheckedChange = viewModel::setWhisperGeminiBilingual,
-                        )
-                        SettingsInlineSwitchRow(
-                            title = stringResource(R.string.settings_deep_thinking),
-                            checked = viewModel.whisperGeminiThinking,
-                            onCheckedChange = viewModel::setWhisperGeminiThinking,
-                        )
-                        if (viewModel.whisperGeminiThinking) {
-                            ThinkingEffortOptions(
-                                efforts = TranslatePlatform.GOOGLE_AI_STUDIO.efforts,
-                                selectedEffort = viewModel.whisperGeminiEffort,
-                                onSelect = viewModel::setWhisperGeminiEffort,
-                            )
-                        }
-                        SettingsInlineSwitchRow(
-                            title = stringResource(R.string.settings_google_relax_safety),
-                            checked = viewModel.whisperGeminiRelaxSafety,
-                            onCheckedChange = viewModel::setWhisperGeminiRelaxSafety,
-                        )
-                        SettingsInlineSwitchRow(
-                            title = stringResource(R.string.settings_simplify_fillers),
-                            checked = viewModel.whisperGeminiSimplifyFillers,
-                            onCheckedChange = viewModel::setWhisperGeminiSimplifyFillers,
-                        )
-                    }
-                }
-            }
             item(key = "translate-config") {
                 SettingsCard(
                     title = stringResource(R.string.settings_translate_card_title),
@@ -248,67 +253,149 @@ fun ModelSettingsScreen(
                     SaveStatus(viewModel.translateModified, viewModel.translateSaved)
                 }
             }
-            item(key = "translate-behavior") {
-                SettingsCard(
-                    title = stringResource(R.string.settings_translate_behavior_title),
-                    helpDescription = stringResource(R.string.a11y_translate_behavior_help),
-                    onHelp = { activeHelp = ModelHelpTopic.TRANSLATE_BEHAVIOR },
-                ) {
-                    Text(
-                        stringResource(
-                            R.string.settings_translate_behavior_platform,
-                            stringResource(viewModel.activeTranslatePlatform.labelRes),
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    SettingsInlineSwitchRow(
-                        title = stringResource(R.string.settings_deep_thinking),
-                        checked = viewModel.translateThinking,
-                        onCheckedChange = viewModel::setThinking,
-                    )
-                    if (viewModel.translateThinking) {
-                        ThinkingEffortOptions(
-                            efforts = viewModel.activeTranslatePlatform.efforts,
-                            selectedEffort = viewModel.translateEffort,
-                            onSelect = viewModel::setEffort,
-                        )
+            item(key = "advanced-parameters") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { advancedExpanded = !advancedExpanded }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_model_advanced_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_model_advanced_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = stringResource(
+                                    if (advancedExpanded) R.string.a11y_collapse_advanced_settings
+                                    else R.string.a11y_expand_advanced_settings,
+                                ),
+                            )
+                        }
                     }
-                    if (viewModel.activeTranslatePlatform == TranslatePlatform.GOOGLE_AI_STUDIO) {
-                        SettingsInlineSwitchRow(
-                            title = stringResource(R.string.settings_google_relax_safety),
-                            checked = viewModel.translateGoogleRelaxSafety,
-                            onCheckedChange = viewModel::setGoogleRelaxSafety,
-                        )
-                    }
-                    SettingsInlineSwitchRow(
-                        title = stringResource(R.string.settings_auto_polish),
-                        checked = viewModel.translateAutoPolish,
-                        onCheckedChange = viewModel::setAutoPolish,
-                    )
-                    SettingsInlineSwitchRow(
-                        title = stringResource(R.string.settings_simplify_fillers),
-                        checked = viewModel.translateSimplifyFillers,
-                        onCheckedChange = viewModel::setSimplifyFillers,
-                    )
-                    SettingsInlineSwitchRow(
-                        title = stringResource(R.string.settings_japanese_proofread),
-                        checked = viewModel.translateJapaneseProofread,
-                        onCheckedChange = viewModel::setJapaneseProofread,
-                    )
-                    SettingsInlineSwitchRow(
-                        title = stringResource(R.string.settings_japanese_merge),
-                        checked = viewModel.translateJapaneseMerge,
-                        onCheckedChange = viewModel::setJapaneseMerge,
-                    )
-                    if (viewModel.translateJapaneseMerge) {
-                        SettingsInlineSwitchRow(
-                            title = stringResource(R.string.settings_translate_tuning),
-                            checked = viewModel.translateAutoCorrect,
-                            onCheckedChange = viewModel::setAutoCorrect,
-                            modifier = Modifier.padding(start = 16.dp),
-                        )
+                    AnimatedVisibility(
+                        visible = advancedExpanded,
+                        enter = advancedEnter,
+                        exit = advancedExit,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (viewModel.whisperModel == WHISPER_MODEL_GEMINI) {
+                                SettingsCard(
+                                    title = stringResource(R.string.settings_whisper_behavior_title),
+                                    helpDescription = stringResource(R.string.a11y_whisper_behavior_help),
+                                    onHelp = { activeHelp = ModelHelpTopic.WHISPER_BEHAVIOR },
+                                ) {
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_whisper_gemini_bilingual),
+                                        checked = viewModel.whisperGeminiBilingual,
+                                        onCheckedChange = viewModel::setWhisperGeminiBilingual,
+                                    )
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_deep_thinking),
+                                        checked = viewModel.whisperGeminiThinking,
+                                        onCheckedChange = viewModel::setWhisperGeminiThinking,
+                                    )
+                                    if (viewModel.whisperGeminiThinking) {
+                                        ThinkingEffortOptions(
+                                            efforts = TranslatePlatform.GOOGLE_AI_STUDIO.efforts,
+                                            selectedEffort = viewModel.whisperGeminiEffort,
+                                            onSelect = viewModel::setWhisperGeminiEffort,
+                                        )
+                                    }
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_google_relax_safety),
+                                        checked = viewModel.whisperGeminiRelaxSafety,
+                                        onCheckedChange = viewModel::setWhisperGeminiRelaxSafety,
+                                    )
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_simplify_fillers),
+                                        checked = viewModel.whisperGeminiSimplifyFillers,
+                                        onCheckedChange = viewModel::setWhisperGeminiSimplifyFillers,
+                                    )
+                                }
+                            }
+                            SettingsCard(
+                                title = stringResource(R.string.settings_translate_behavior_title),
+                                helpDescription = stringResource(R.string.a11y_translate_behavior_help),
+                                onHelp = { activeHelp = ModelHelpTopic.TRANSLATE_BEHAVIOR },
+                            ) {
+                                Text(
+                                    stringResource(
+                                        R.string.settings_translate_behavior_platform,
+                                        stringResource(viewModel.activeTranslatePlatform.labelRes),
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                                SettingsInlineSwitchRow(
+                                    title = stringResource(R.string.settings_deep_thinking),
+                                    checked = viewModel.translateThinking,
+                                    onCheckedChange = viewModel::setThinking,
+                                )
+                                if (viewModel.translateThinking) {
+                                    ThinkingEffortOptions(
+                                        efforts = viewModel.activeTranslatePlatform.efforts,
+                                        selectedEffort = viewModel.translateEffort,
+                                        onSelect = viewModel::setEffort,
+                                    )
+                                }
+                                if (viewModel.activeTranslatePlatform == TranslatePlatform.GOOGLE_AI_STUDIO) {
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_google_relax_safety),
+                                        checked = viewModel.translateGoogleRelaxSafety,
+                                        onCheckedChange = viewModel::setGoogleRelaxSafety,
+                                    )
+                                }
+                                SettingsInlineSwitchRow(
+                                    title = stringResource(R.string.settings_auto_polish),
+                                    checked = viewModel.translateAutoPolish,
+                                    onCheckedChange = viewModel::setAutoPolish,
+                                )
+                                SettingsInlineSwitchRow(
+                                    title = stringResource(R.string.settings_simplify_fillers),
+                                    checked = viewModel.translateSimplifyFillers,
+                                    onCheckedChange = viewModel::setSimplifyFillers,
+                                )
+                                SettingsInlineSwitchRow(
+                                    title = stringResource(R.string.settings_japanese_proofread),
+                                    checked = viewModel.translateJapaneseProofread,
+                                    onCheckedChange = viewModel::setJapaneseProofread,
+                                )
+                                SettingsInlineSwitchRow(
+                                    title = stringResource(R.string.settings_japanese_merge),
+                                    checked = viewModel.translateJapaneseMerge,
+                                    onCheckedChange = viewModel::setJapaneseMerge,
+                                )
+                                if (viewModel.translateJapaneseMerge) {
+                                    SettingsInlineSwitchRow(
+                                        title = stringResource(R.string.settings_translate_tuning),
+                                        checked = viewModel.translateAutoCorrect,
+                                        onCheckedChange = viewModel::setAutoCorrect,
+                                        modifier = Modifier.padding(start = 16.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -624,17 +711,108 @@ class ModelSettingsViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-private fun WhisperModelField(model: String, onModel: (String) -> Unit) {
+private fun WhisperSetupPathSelector(
+    selectedPath: WhisperSetupPath,
+    onSelectPath: (WhisperSetupPath) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.settings_whisper_path_title),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        WhisperSetupPath.entries.forEach { path ->
+            val selected = path == selectedPath
+            val (titleRes, descRes, icon) = when (path) {
+                WhisperSetupPath.ON_DEVICE -> Triple(
+                    R.string.settings_whisper_path_on_device_title,
+                    R.string.settings_whisper_path_on_device_desc,
+                    Icons.Default.PhoneAndroid,
+                )
+                WhisperSetupPath.CLOUD -> Triple(
+                    R.string.settings_whisper_path_cloud_title,
+                    R.string.settings_whisper_path_cloud_desc,
+                    Icons.Default.Cloud,
+                )
+                WhisperSetupPath.SELF_HOSTED_LAN -> Triple(
+                    R.string.settings_whisper_path_lan_title,
+                    R.string.settings_whisper_path_lan_desc,
+                    Icons.Default.Router,
+                )
+            }
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { onSelectPath(path) },
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, contentDescription = null)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(titleRes),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            if (selected) {
+                                StatusBadge(
+                                    text = stringResource(R.string.settings_whisper_path_selected),
+                                    tone = StatusTone.Active,
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(descRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhisperModelField(path: WhisperSetupPath, model: String, onModel: (String) -> Unit) {
+    val options = when (path) {
+        WhisperSetupPath.ON_DEVICE -> listOf(SENSE_VOICE_MODEL, PARAKEET_MODEL)
+        WhisperSetupPath.CLOUD -> listOf(WHISPER_MODEL_QWEN, WHISPER_MODEL_GEMINI)
+        WhisperSetupPath.SELF_HOSTED_LAN -> listOf(WHISPER_MODEL_QWEN3)
+    }
     SettingsOptionDropdown(
         label = stringResource(R.string.settings_model_label),
         valueText = stringResource(whisperModelLabelRes(model) ?: R.string.settings_model_sensevoice),
-        options = listOf(
-            WHISPER_MODEL_QWEN,
-            WHISPER_MODEL_GEMINI,
-            WHISPER_MODEL_QWEN3,
-            SENSE_VOICE_MODEL,
-            PARAKEET_MODEL,
-        ),
+        options = options,
         optionText = { id -> stringResource(whisperModelLabelRes(id) ?: R.string.settings_model_sensevoice) },
         onSelect = onModel,
     )

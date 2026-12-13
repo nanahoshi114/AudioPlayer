@@ -6,7 +6,7 @@ import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
-import com.nanahoshi.audioplayer.japaneseasmr.jaAudioIdentity
+import com.nanahoshi.audioplayer.data.overlayIdentity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.withLock
@@ -76,7 +76,8 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
                 val file = generatedFile(fingerprint)
                 val canClearFingerprint = file.name != ".json" && file.name !in pending &&
                     db.whisper().forFingerprint(fingerprint).let { fpJobs ->
-                        !fingerprintIsActive(fingerprint, fpJobs) &&
+                        fpJobs.none { other -> other.status == DownloadStatus.DONE && matchingJobs.none { it.id == other.id } } &&
+                            !fingerprintIsActive(fingerprint, fpJobs) &&
                             !hasSurvivingTrack(fpJobs.filter { it.status == DownloadStatus.DONE }, effectiveExcludedTrackIds)
                     }
                 if (!canClearFingerprint) {
@@ -89,7 +90,7 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
 
             val identities = (listOf(input, row) + recoveredOverlayIdentities(row, scoped)).distinct()
             val removable = identities.filterNot { identity ->
-                val url = identity.jaAudioIdentity() ?: identity.remoteUrl
+                val url = identity.overlayIdentity()
                 val usesUrl = identity.trackId == null || url?.startsWith("japaneseasmr://audio?") == true ||
                     url.isJaStoredFileIdentity()
                 usesUrl && hasOtherRemoteUrlExcluding(url, effectiveExcludedTrackIds)
@@ -98,7 +99,7 @@ internal suspend fun SubtitleSource.removeGenerated(input: QueuedTrack, excluded
             removalOverlayBases(removable, bili).flatMap { overlayVersions(it) }.distinct()
                 .filter { it.name !in pending }.forEach { it.delete() }
             removable.mapNotNull { it.trackId }.distinct().forEach { db.translations().deleteInactiveForTrack(it) }
-            removable.mapNotNull { it.remoteUrl }.filter { it.isNotBlank() }.distinct().forEach {
+            removable.mapNotNull { it.overlayIdentity() }.filter { it.isNotBlank() }.distinct().forEach {
                 if (!hasOtherRemoteUrlExcluding(it, effectiveExcludedTrackIds)) db.translations().deleteInactiveForUrl(it)
             }
             if (bili != null) db.translations().deleteInactiveForBili(bili.first, bili.second)

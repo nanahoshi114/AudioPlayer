@@ -23,6 +23,8 @@ import com.nanahoshi.audioplayer.data.CacheStore
 import com.nanahoshi.audioplayer.data.CredentialStore
 import com.nanahoshi.audioplayer.data.DEFAULT_CACHE_LIMIT_BYTES
 import com.nanahoshi.audioplayer.data.DownloadCenter
+import com.nanahoshi.audioplayer.data.ListeningProgressRepository
+import com.nanahoshi.audioplayer.data.PrivacyPreferences
 import com.nanahoshi.audioplayer.data.LibraryPreferences
 import com.nanahoshi.audioplayer.data.TranslateCenter
 import com.nanahoshi.audioplayer.data.WorkContextResolver
@@ -56,6 +58,8 @@ import okhttp3.OkHttpClient
 
 class AppGraph(app: Application) {
     private val appContext = app.applicationContext
+    val libraryOfflineOnly = MutableStateFlow(false)
+    val libraryWithSubtitlesOnly = MutableStateFlow(false)
     val messages = MutableStateFlow<String?>(null)
 
     /** 资源化提示入口；解析后仍走现有的 Snackbar 通道。 */
@@ -115,6 +119,11 @@ class AppGraph(app: Application) {
             "operation=${event.operation} host=${event.hostBucket} http=${event.statusCode} challenge=${event.challengeKind} error=${event.errorType} elapsedMs=${event.elapsedMs}",
         )
     })
+    val contentResolver = com.nanahoshi.audioplayer.data.ContentIdentityResolver(app, db)
+    val privacyPreferences = PrivacyPreferences(app)
+    val listeningProgress = ListeningProgressRepository(db.history(), privacyPreferences)
+    internal val pendingWorkDestination =
+        java.util.concurrent.atomic.AtomicReference<com.nanahoshi.audioplayer.ui.library.InlineHitDestination.Work?>()
     val librarySort = LibraryPreferences(app)
     val appearance = AppearancePreferences(app)
     val cache = CacheStore(app) { app.imageLoader }
@@ -183,8 +192,16 @@ class AppGraph(app: Application) {
         app, db, credentials, downloads, translator, subtitles, offlineWhisperModels, subtitleTaskRequests, subtitleRecovery,
         subtitleBindings = subtitleBindings, http = httpRoot, workContextResolver = workContextResolver, cache = cache,
     )
+    private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private fun activeOffsetKey(): com.nanahoshi.audioplayer.playback.SubtitleOffsetKey? =
+        currentSubtitles.state.value.forItem(currentSubtitles.selection.value.queueItemId)?.offsetKey
+
+    internal val subtitleOffsets = com.nanahoshi.audioplayer.ui.components.subtitleOffsetWriter(
+        subtitleScope, persist = { key, value -> subtitleBindings.persistOffset(key, value, ::activeOffsetKey) },
+        onError = { show(R.string.player_offset_save_failed) },
+    )
     internal val currentSubtitles = CurrentSubtitles(
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        subtitleScope,
         library.observeQueue(),
         combine(
             whisper.observe().map { jobs ->
@@ -194,14 +211,29 @@ class AppGraph(app: Application) {
             translator.updates,
             subtitleDisplay.crossSourceFallback,
             db.invalidationTracker.createFlow(
-                "track_subtitles", "library_files", "dlsite_original_entries", "japaneseasmr_download_entries",
+                // Binding changes signal subtitles.revision; offset writes have their own flow.
+                "library_files", "dlsite_original_entries", "japaneseasmr_download_entries",
                 "japaneseasmr_chapter_splits",
             ),
         ) { _, _, _, _, _ -> Unit },
-        subtitles::load,
+        offsets = subtitleOffsets,
+        observeOffset = { db.history().observeOffset(it.contentKey, it.subtitleSourceKey) },
+        load = subtitles::load,
     )
-    val player = PlayerClient(app, library) { messages.value = it }
+    val player = PlayerClient(app, library, privacyPreferences, listeningProgress) { messages.value = it }
+    val bookmarks = com.nanahoshi.audioplayer.data.BookmarkRepository(db.history(), contentResolver, player)
+    val hiddenEntries = com.nanahoshi.audioplayer.data.HiddenWorkEntriesRepository(db, contentResolver)
+    val collectionsRepository = com.nanahoshi.audioplayer.data.SystemCollectionRepository(
+        db, privacyPreferences, contentResolver, player, bookmarks, library, hiddenEntries,
+    )
+    val searchHistory = com.nanahoshi.audioplayer.data.SearchHistoryRepository(db.history(), privacyPreferences)
+    val pendingLibraryFolder = MutableStateFlow<PendingLibraryFolder?>(null)
+    fun requestLibraryFolder(folderId: Long?) {
+        pendingLibraryFolder.value = PendingLibraryFolder(System.nanoTime(), folderId)
+    }
 }
+
+data class PendingLibraryFolder(val token: Long, val folderId: Long?)
 
 class AudioPlayerApplication : Application(), ImageLoaderFactory {
     lateinit var graph: AppGraph

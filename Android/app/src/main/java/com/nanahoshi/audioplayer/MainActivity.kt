@@ -30,19 +30,40 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+import com.nanahoshi.audioplayer.data.MAX_IMPORT_CLIPBOARD_LENGTH
+
+internal fun consumeShare(
+    fresh: Boolean,
+    text: CharSequence?,
+    subject: CharSequence?,
+    suppressClipboard: () -> Unit,
+    clear: () -> Unit,
+    submit: (String) -> Unit,
+) {
+    suppressClipboard()
+    clear()
+    if (fresh) {
+        val body = text?.take(MAX_IMPORT_CLIPBOARD_LENGTH)?.toString().orEmpty()
+        submit(body.ifBlank { subject?.take(MAX_IMPORT_CLIPBOARD_LENGTH)?.toString().orEmpty() })
+    }
+}
+
+internal data class TaskPageRequest(val token: Long, val route: String)
+
 class MainActivity : ComponentActivity() {
     private val clipboardImport by lazy { ViewModelProvider(this)[ClipboardImportViewModel::class.java] }
     private var clipboardCheckedThisEntry = false
-    private val openTaskPage = MutableStateFlow<String?>(null)
+    private var nextTaskPageToken = 0L
+    private val openTaskPage = MutableStateFlow<TaskPageRequest?>(null)
 
     override fun onStart() {
         super.onStart()
         application.graph().subtitleDisplay.appVisible.value = true
-        clipboardCheckedThisEntry = false
     }
 
     override fun onStop() {
         application.graph().subtitleDisplay.appVisible.value = false
+        clipboardCheckedThisEntry = false
         super.onStop()
     }
 
@@ -67,7 +88,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 进程死亡后从最近任务恢复会重投原启动 Intent；只在全新启动时处理通知动作，避免重放导航。
-        if (savedInstanceState == null) handleDownloadNotification(intent)
+        clipboardCheckedThisEntry = savedInstanceState?.getBoolean("clipboardChecked") == true
+        nextTaskPageToken = savedInstanceState?.getLong(KEY_TASK_PAGE_TOKEN, 0L) ?: 0L
+        handleEntry(intent, savedInstanceState == null)
         val client = application.graph().player
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -122,7 +145,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleDownloadNotification(intent)
+        handleEntry(intent, true)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("clipboardChecked", clipboardCheckedThisEntry)
+        outState.putLong(KEY_TASK_PAGE_TOKEN, nextTaskPageToken)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun handleEntry(intent: Intent, fresh: Boolean) {
+        if (intent.action != Intent.ACTION_SEND) {
+            if (fresh) handleDownloadNotification(intent)
+            return
+        }
+        fun extra(key: String) = if (fresh && intent.type == "text/plain")
+            runCatching { intent.getCharSequenceExtra(key) }.getOrNull() else null
+        consumeShare(fresh, extra(Intent.EXTRA_TEXT), extra(Intent.EXTRA_SUBJECT),
+            suppressClipboard = { clipboardCheckedThisEntry = true },
+            clear = {
+                intent.action = null
+                intent.replaceExtras(null as Bundle?)
+                intent.clipData = null
+                intent.data = null
+            },
+            submit = clipboardImport::handleSharedText,
+        )
     }
 
     private fun handleDownloadNotification(intent: Intent) {
@@ -132,6 +180,10 @@ class MainActivity : ComponentActivity() {
             else -> return
         }
         intent.action = null
-        openTaskPage.value = destination
+        openTaskPage.value = TaskPageRequest(++nextTaskPageToken, destination)
+    }
+
+    private companion object {
+        private const val KEY_TASK_PAGE_TOKEN = "task_page_token"
     }
 }

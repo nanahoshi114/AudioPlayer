@@ -90,6 +90,7 @@ internal class DesktopSubtitleWindow(
     private val toggle = button(R.drawable.ic_desktop_pause, context.getString(R.string.a11y_pause), onToggle)
     private val next = button(R.drawable.ic_desktop_skip_next, context.getString(R.string.a11y_next), onNext)
     private val lock = button(R.drawable.ic_desktop_lock, context.getString(R.string.desktop_subtitle_lock)) {
+        android.widget.Toast.makeText(context, R.string.desktop_lock_explanation, android.widget.Toast.LENGTH_LONG).show()
         preferences.lockDesktop(true)
     }
     private val close = button(R.drawable.ic_desktop_close, context.getString(R.string.desktop_subtitle_close)) {

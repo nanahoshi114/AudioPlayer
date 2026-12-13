@@ -430,7 +430,7 @@ class TranslateCenter internal constructor(
         TranslationJobEntity(
             title = row.title.ifBlank { appContext.getString(R.string.translate_audio_label) },
             trackId = row.trackId?.takeIf { it > 0L },
-            remoteUrl = row.jaAudioIdentity() ?: row.remoteUrl?.takeUnless { row.source == TrackSource.JAPANESE_ASMR }?.takeIf { it.isNotBlank() },
+            remoteUrl = row.overlayIdentity()?.takeUnless { row.source == TrackSource.JAPANESE_ASMR && row.jaAudioIdentity() == null }?.takeIf { it.isNotBlank() },
             queueItemId = row.queueItemId,
             status = DownloadStatus.QUEUED,
             error = null,

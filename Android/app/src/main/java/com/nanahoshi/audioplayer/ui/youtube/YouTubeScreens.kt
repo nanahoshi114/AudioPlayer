@@ -57,6 +57,8 @@ import com.nanahoshi.audioplayer.data.db.DownloadStatus
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.dlsite.RemotePlayable
 import com.nanahoshi.audioplayer.graph
+import com.nanahoshi.audioplayer.playback.PlaybackIntent
+import com.nanahoshi.audioplayer.playback.QueuePlayable
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.asString
 import com.nanahoshi.audioplayer.text.resIdOrNull
@@ -100,6 +102,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 internal data class YouTubeVideoState(
@@ -179,17 +182,38 @@ class YouTubeViewModel(app: Application) : AndroidViewModel(app) {
         graph.launchGuarded(viewModelScope, R.string.youtube_error_operation_failed, onFinally = onFinally, block = block)
     }
 
-    fun play(video: YouTubeVideo) = action {
-        val track = graph.db.tracks().findYouTube(video.id)
-        if (track != null) graph.player.replaceAndPlay(listOf(track))
-        else graph.player.replaceAndPlayRemote(
-            listOf(
+    private suspend fun YouTubeVideo.toQueuePlayable(): QueuePlayable {
+        val track = graph.db.tracks().findYouTube(id)?.takeIf { it.id > 0L }
+        return if (track != null) {
+            QueuePlayable.Saved(track)
+        } else {
+            QueuePlayable.Remote(
                 RemotePlayable(
-                    video.title, video.author, video.coverUrl, video.watchUrl, TrackSource.YOUTUBE,
-                    "https://www.youtube.com/", video.durationMs, video.id, "audio",
+                    title, author, coverUrl, watchUrl, TrackSource.YOUTUBE,
+                    "https://www.youtube.com/", durationMs, id, "audio",
                 ),
-            ),
-        )
+            )
+        }
+    }
+
+    fun play(video: YouTubeVideo, asPlaylistContext: Boolean = false) {
+        val revision = graph.player.reserveSelectionRevision()
+        action {
+            if (asPlaylistContext) {
+                val snapshot = videos
+                val startIndex = snapshot.indexOfFirst { it.id == video.id }.coerceAtLeast(0)
+                val items = withContext(Dispatchers.IO) {
+                    (snapshot.ifEmpty { listOf(video) }).map { it.toQueuePlayable() }
+                }
+                graph.player.dispatch(
+                    PlaybackIntent.ReplaceContext(items, startIndex = startIndex),
+                    selectionRevision = revision,
+                )
+            } else {
+                val playable = withContext(Dispatchers.IO) { video.toQueuePlayable() }
+                graph.player.dispatch(PlaybackIntent.PlaySingleNext(playable), selectionRevision = revision)
+            }
+        }
     }
 
     fun saveSelection() {
@@ -231,6 +255,9 @@ fun YouTubeBrowser(
     onBack: (() -> Unit)? = null,
     topBarOwnerKey: String? = null,
     viewModel: YouTubeViewModel = viewModel(key = "youtube:${playlistId ?: "search"}"),
+    onExplicitSearch: (String) -> Unit = {},
+    searchHistory: List<com.nanahoshi.audioplayer.data.db.SearchHistoryEntity> = emptyList(),
+    onClearSearchHistory: () -> Unit = {},
 ) {
     val videoStates by viewModel.videoStates.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -286,11 +313,22 @@ fun YouTubeBrowser(
                             value = viewModel.query,
                             onValueChange = { viewModel.query = it },
                             placeholder = stringResource(R.string.youtube_search_hint),
-                            onSearch = { viewModel.search() },
+                            onSearch = { onExplicitSearch(viewModel.query); viewModel.search() },
                             showSubmitButton = true,
                             submitEnabled = !viewModel.loading,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         )
+                        if (searchHistory.isNotEmpty()) {
+                            com.nanahoshi.audioplayer.ui.asmr.SearchHistoryBar(
+                                entries = searchHistory,
+                                onPick = { picked ->
+                                    viewModel.query = picked
+                                    onExplicitSearch(picked)
+                                    viewModel.search()
+                                },
+                                onClear = onClearSearchHistory,
+                            )
+                        }
                     }
                 },
                 pinned = {
@@ -419,7 +457,10 @@ fun YouTubeBrowser(
                                 },
                                 colors = ListItemDefaults.colors(containerColor = containerColor),
                                 modifier = Modifier.combinedClickable(
-                                    onClick = { if (selecting) viewModel.toggle(video.id) else viewModel.play(video) },
+                                    onClick = {
+                                        if (selecting) viewModel.toggle(video.id)
+                                        else viewModel.play(video, asPlaylistContext = playlistId != null)
+                                    },
                                     onLongClick = { viewModel.toggle(video.id) },
                                 ),
                             )

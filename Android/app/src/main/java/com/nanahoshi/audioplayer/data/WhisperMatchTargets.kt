@@ -18,9 +18,30 @@ internal fun stagedFilePath(filesDir: File, contentUri: String): String {
     return File(filesDir, "$WHISPER_STAGING_DIRECTORY/$hash").absolutePath
 }
 
-internal fun QueuedTrack.whisperRemoteIdentity(): String? =
-    if (source == TrackSource.JAPANESE_ASMR) jaAudioIdentity()
-    else remoteUrl?.takeIf { it.isNotBlank() && (source != TrackSource.BILIBILI || it.startsWith("/")) }
+internal fun QueuedTrack.whisperRemoteIdentity(): String? = when (source) {
+    TrackSource.JAPANESE_ASMR -> jaAudioIdentity()
+    TrackSource.ASMR, TrackSource.DLSITE, TrackSource.YOUTUBE, TrackSource.BILIBILI ->
+        ContentIdentity.resolve(this)?.contentKey
+            ?: remoteUrl?.takeIf { source == TrackSource.BILIBILI && it.startsWith("/") }
+    TrackSource.LOCAL -> remoteUrl?.takeIf { it.startsWith("/") || it.isQualifiedAudioKey() }
+}
+
+internal fun QueuedTrack.overlayIdentity(): String? = when (source) {
+    TrackSource.ASMR, TrackSource.DLSITE -> whisperRemoteIdentity()
+    else -> jaAudioIdentity() ?: remoteUrl?.takeUnless { it.isReconnectSentinel() }
+}
+
+internal fun String.isQualifiedAudioKey() =
+    (startsWith("asmr:") && ":key:" in this) || (startsWith("dlsite:") && (":play:" in this || ":orig:" in this)) ||
+        startsWith("bili:") || startsWith("yt:")
+
+internal fun String.isReconnectSentinel() = this == ASMR_LOOKUP ||
+    trimEnd('/') == com.nanahoshi.audioplayer.dlsite.DlsiteClient.PLAY_REFERER.trimEnd('/')
+
+internal fun QueuedTrack.downloadLookupUrl() = remoteUrl?.takeUnless {
+    it.isReconnectSentinel() ||
+        source == TrackSource.BILIBILI || source == TrackSource.YOUTUBE
+}
 
 internal data class WhisperMatchTargets(
     val trackIds: Set<Long>,
@@ -28,11 +49,14 @@ internal data class WhisperMatchTargets(
     val localPaths: Set<String>,
     val generatedFingerprint: String?,
 ) {
-    fun matches(job: WhisperJobEntity): Boolean =
-        job.trackId in trackIds ||
-            (remoteIdentity != null && job.awaitRemoteUrl == remoteIdentity) ||
+    fun matches(job: WhisperJobEntity): Boolean {
+        if (job.awaitRemoteUrl?.isQualifiedAudioKey() == true && remoteIdentity?.isQualifiedAudioKey() == true &&
+            job.awaitRemoteUrl != remoteIdentity) return false
+        return job.trackId in trackIds ||
+            (remoteIdentity != null && !remoteIdentity.isReconnectSentinel() && job.awaitRemoteUrl == remoteIdentity) ||
             job.localPath in localPaths ||
             (generatedFingerprint != null && job.fingerprint == generatedFingerprint)
+    }
 }
 
 /** Collects job keys from known locations without opening or staging the audio. */

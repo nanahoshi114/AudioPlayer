@@ -62,6 +62,11 @@
     <string name="online_connection_failed">暂时无法连接</string>
     <string name="online_source_error">%1$s：%2$s</string>
     <string name="online_search">搜索</string>
+    <string name="online_skip_asmr_banner">当前站点、语言或排除 AI 条件会跳过 asmr.one 收录。</string>
+    <string name="online_skip_asmr_reset">一键重置</string>
+    <string name="online_search_history_title">最近搜索</string>
+    <string name="online_search_history_clear">清空全部历史</string>
+    <string name="a11y_online_advanced_filters">编辑标签、声优或社团条件</string>
     <string name="online_popular">热门</string>
     <string name="online_filter_subtitle">有字幕</string>
     <string name="online_filter_all_ages">全年龄</string>
@@ -70,6 +75,8 @@
     <string name="online_not_listed">asmr.one 未收录</string>
     <string name="online_no_matching_tags">没有匹配的标签</string>
     <string name="online_add_tag_title">加入标签</string>
+    <string name="online_tag_clear">清空</string>
+    <string name="online_tag_confirm_count">确认 (%1$d)</string>
     <string name="online_filter">筛选</string>
     <string name="online_input_text">输入文字</string>
     <string name="online_add_kind">加入%1$s</string>
@@ -210,4 +217,46 @@
     <string name="mine_all_settings">全部设置</string>
     <string name="mine_all_settings_summary">外观、存储、听写翻译、桌面字幕与关于</string>
     <string name="mine_appearance_summary">主题模式、动态取色与封面强调色</string>
+
+    <!-- Phase 2B：个人资产中心与账号设置（B16） -->
+    <string name="settings_accounts_title">账号与登录</string>
+    <string name="settings_accounts_summary">管理 DLsite、B 站与 YouTube 登录状态</string>
+    <string name="mine_section_account_health">账号状态</string>
+    <string name="mine_section_personal_assets">个人资产</string>
+    <string name="mine_section_storage_cache">离线与缓存</string>
+    <string name="mine_health_healthy">状态正常</string>
+    <string name="mine_health_unconfigured">未配置</string>
+    <string name="mine_health_expired">已过期</string>
+    <string name="mine_health_expired_notice">检测到账号凭据已失效或刷新失败，请前往账号设置重新验证。</string>
+    <string name="mine_health_unconfigured_notice">配置 DLsite、B 站或 YouTube 账号后，可同步已购、收藏夹与列表。</string>
+    <string name="mine_health_all_good_notice">已配置的账号状态正常，可随时同步个人资产。</string>
+    <string name="mine_action_fix_accounts">前往账号设置修复</string>
+    <string name="mine_action_manage_accounts">账号与登录设置</string>
+    <string name="mine_asset_dlsite_title">DLsite 已购作品</string>
+    <string name="mine_asset_dlsite_count">本机快照 %1$d 部作品</string>
+    <string name="mine_asset_dlsite_snapshot_missing">尚未同步本机已购快照，点此查看并同步</string>
+    <string name="mine_asset_dlsite_unconfigured">未登录或凭据已过期，请先配置账号</string>
+    <string name="mine_asset_bili_title">B 站收藏夹与合集</string>
+    <string name="mine_asset_bili_summary">已入库 %1$d 个视频 · 已收藏 %2$d 个合集</string>
+    <string name="mine_asset_youtube_title">YouTube 列表与音轨</string>
+    <string name="mine_asset_youtube_summary">%1$d 个关联列表 · %2$d 首已入库音轨</string>
+    <string name="mine_asset_youtube_liked">喜欢的视频</string>
+    <string name="mine_asset_youtube_watch_later">稍后观看</string>
+    <string name="mine_asset_stored_summary">%1$d 个离线文件 · 占用 %2$s</string>
+    <string name="mine_asset_cache_title">缓存占用</string>
+    <string name="mine_asset_cache_summary">当前缓存 %1$s，清理缓存不影响已下载文件</string>
+    <string name="mine_assets_loading">正在读取个人资产…</string>
+
+    <!-- Phase 2B：DLsite 已购筛选与批量操作（B17） -->
+    <string name="online_purchases_filter_all">全部状态</string>
+    <string name="online_purchases_filter_not_in_library">未入库</string>
+    <string name="online_purchases_filter_not_downloaded">未离线</string>
+    <string name="online_purchases_badge_in_library">已入库</string>
+    <string name="online_purchases_badge_offline_ready">已有离线</string>
+    <string name="online_purchases_batch_add">加入音频库</string>
+    <string name="online_purchases_batch_cache">缓存原包</string>
+    <string name="online_purchases_batch_progress">正在处理 %1$d / %2$d（跳过 %3$d，失败 %4$d）</string>
+    <string name="online_purchases_empty_filter_title">当前筛选下没有作品</string>
+    <string name="online_purchases_empty_filter_message">可以切换状态筛选查看其他已购作品。</string>
+    <string name="online_purchases_reset_filter">显示全部状态</string>
 </resources>

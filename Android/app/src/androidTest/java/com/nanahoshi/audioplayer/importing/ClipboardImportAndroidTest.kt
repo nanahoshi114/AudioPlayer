@@ -38,7 +38,7 @@ class ClipboardImportAndroidTest {
                 parts = listOf(BiliPart(target.id, 42, 1, "one", "UP", 1000, "")))))
         var imports = 0
         compose.setContent { MaterialTheme {
-            ClipboardImportDialog(state, {}, { imports++ }, {})
+            ClipboardImportDialog(state, {}, { imports++ }, onOpenDetails = {})
         } }
         compose.onNodeWithText(strings.getString(R.string.import_confirm_title)).assertIsDisplayed()
         compose.onNodeWithText("视频标题").assertIsDisplayed()
@@ -58,7 +58,7 @@ class ClipboardImportAndroidTest {
         val parts = listOf(BiliPart(target.id, 42, 1, "one", "UP", 1000, ""), BiliPart(target.id, 43, 2, "two", "UP", 1000, ""))
         val state = ClipboardImportState(ClipboardImportPreview(target, "标题", null, parts = parts))
         var choices = 0
-        compose.setContent { MaterialTheme { ClipboardImportDialog(state, {}, { choices++ }, {}) } }
+        compose.setContent { MaterialTheme { ClipboardImportDialog(state, {}, { choices++ }, onOpenDetails = {}) } }
         compose.onNodeWithText("P2 · two").assertDoesNotExist()
         compose.onNodeWithText(strings.getString(R.string.import_choose_mode)).assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1, choices) }

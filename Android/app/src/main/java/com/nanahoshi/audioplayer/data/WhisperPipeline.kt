@@ -25,6 +25,27 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     private val downloads get() = center.downloads
     private val subtitles get() = center.subtitles
 
+    private fun verify(
+        row: QueuedTrack, model: String, authorization: WhisperExecutionAuthorization?,
+    ): String? {
+        val live = if (authorization != null && model == WHISPER_MODEL_GEMINI) {
+            geminiWhisperEndpoint(center.credentials.whisperModelNameInput(model))
+                ?: throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
+        } else requestEndpoint(model)
+        if (authorization == null) {
+            if (!isOnDeviceWhisperModel(model) && (isCloudWhisperModel(model) || !isLocalNetworkAddress(live))) {
+                throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
+            }
+            return live
+        }
+        val effective = if (model == WHISPER_MODEL_GEMINI) live.orEmpty().substringAfterLast('/') else model
+        if (model != center.credentials.resolvedWhisperModel() ||
+            !authorization.permits(row.executionContentKey(), model, live, effective) ||
+            (!isOnDeviceWhisperModel(model) && !center.credentials.hasWhisper(model))
+        ) throw UserFacingException(TextRef.Res(R.string.whisper_error_endpoint_changed))
+        return authorization.confirmedEndpoint
+    }
+
     internal suspend fun startWithFile(
         row: QueuedTrack,
         file: File,
@@ -33,12 +54,14 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         submission: WhisperCenter.Submission,
         forceRegenerate: Boolean,
         requestedAt: Long,
+        authorization: WhisperExecutionAuthorization?,
     ): WhisperStart {
         try {
             if (!file.isFile) return WhisperStart.Unavailable
             val fingerprint = sha256(file)
             return center.taskLock.withLock {
                 startLocked(
+                    row, authorization,
                     title = row.title.ifBlank { center.appContext.getString(R.string.whisper_audio_label) },
                     file = file,
                     trackId = row.trackId?.takeIf { it > 0L },
@@ -64,8 +87,10 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         dlsiteMode: DlsiteDownloadMode,
         forceRegenerate: Boolean = false,
         requestedAt: Long = System.currentTimeMillis(),
+        authorization: WhisperExecutionAuthorization?,
     ): WhisperStart = center.submitStart(audio = !row.remoteUrl.isJaSplitIdentity()) { submission ->
-        val endpoint = requestEndpoint(model)
+        val endpoint = verify(row, model, authorization)
+        submission.verifyAuthorization = { verify(row, model, authorization) }
         val libraryTrack = downloads.libraryTrack(row)
         val split = row.remoteUrl?.takeIf { it.isJaSplitIdentity() }
             ?: libraryTrack?.remoteUrl?.takeIf { it.isJaSplitIdentity() }
@@ -73,16 +98,18 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             val savedRow = row.copy(trackId = libraryTrack?.id, remoteUrl = split)
             val file = center.matcher.existingFile(savedRow)
                 ?: return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.ja_error_split_file_missing))
-            return@submitStart startWithFile(savedRow, file, translate, model, submission, forceRegenerate, requestedAt)
+            return@submitStart startWithFile(savedRow, file, translate, model, submission, forceRegenerate, requestedAt, authorization)
         }
-        val track = libraryTrack ?: downloads.prepareJapaneseTrack(row)
+        val track = libraryTrack ?: (if (authorization == null) downloads.prepareJapaneseTrack(row) else null)
             ?: return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.download_error_library_required))
         val savedRow = row.copy(trackId = track.id)
-        val archive = track.source == TrackSource.DLSITE &&
-            (dlsiteMode == DlsiteDownloadMode.ARCHIVE || track.fileHash.isNullOrBlank())
+        if (track.source == TrackSource.DLSITE && !supportsDownloadMode(dlsiteMode, track.fileHash)) {
+            return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.player_error_dlsite_original_missing))
+        }
+        val archive = track.source == TrackSource.DLSITE && dlsiteMode == DlsiteDownloadMode.ARCHIVE
         val ready = if (archive) center.stagingOps.materialize(downloads.originalPathForTrack(track.id)) else center.matcher.existingFile(savedRow)
         if (ready != null) {
-            return@submitStart startWithFile(savedRow, ready, translate, model, submission, forceRegenerate, requestedAt)
+            return@submitStart startWithFile(savedRow, ready, translate, model, submission, forceRegenerate, requestedAt, authorization)
         }
         if (row.remoteUrl?.startsWith("japaneseasmr://file?") == true) {
             return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.ja_error_work_file_missing))
@@ -91,15 +118,16 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             center.missingOfflineModel(model)?.let { return@withLock WhisperStart.NeedModelDownload(it) }
             if (db.whisper().activeForTrack(track.id) != null) return@withLock WhisperStart.AlreadyRunning
             val download = checkNotNull(submission.audio).run {
+                verify(savedRow, model, authorization)
                 if (archive) {
                     val workno = downloads.requestWorkno(track) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
                     downloads.enqueueDlsiteArchive(workno, row.title).id
-                } else downloads.enqueueTrack(track.id).id
+                } else downloads.enqueueTrack(track.id, allowArchiveFallback = false).id
             }
             if (download == null) {
                 val file = center.matcher.existingFile(savedRow) ?: return@withLock WhisperStart.Unavailable
                 try {
-                    return@withLock startLocked(row.title, file, track.id, savedRow.whisperRemoteIdentity(),
+                    return@withLock startLocked(savedRow, authorization, row.title, file, track.id, savedRow.whisperRemoteIdentity(),
                         !translate, sha256(file), model, submission, forceRegenerate, requestedAt)
                 } finally {
                     center.stagingOps.releaseStaged(file.absolutePath)
@@ -244,12 +272,14 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         val track = selectedTrack ?: oldDownload?.let { downloads.retryTrack(it) } ?: error(DOWNLOAD_LIBRARY_REQUIRED)
         if (track.id != job.trackId) requireRetryAvailable(job, resolvedTrackId = track.id)
         val id = checkNotNull(submission.audio).run {
-            if (track.source == TrackSource.DLSITE &&
-                (dlsiteMode == DlsiteDownloadMode.ARCHIVE || track.fileHash.isNullOrBlank())) {
+            if (track.source == TrackSource.DLSITE && !supportsDownloadMode(dlsiteMode, track.fileHash)) {
+                throw UserFacingException(TextRef.Res(R.string.player_error_dlsite_original_missing))
+            }
+            if (track.source == TrackSource.DLSITE && dlsiteMode == DlsiteDownloadMode.ARCHIVE) {
                 downloads.enqueueDlsiteArchive(downloads.requestWorkno(track) ?: error(DOWNLOAD_LIBRARY_REQUIRED), job.title).id
             } else if (oldDownload?.status == DownloadStatus.FAILED && oldDownload.kind != "DLSITE_ARCHIVE") {
                 downloads.retry(oldDownload.id)
-            } else downloads.enqueueTrack(track.id).id
+            } else downloads.enqueueTrack(track.id, allowArchiveFallback = false).id
         }
         if (id == null) throw UserFacingException(TextRef.Res(R.string.whisper_audio_missing_playback))
         return submission.enqueueTranscription {
@@ -304,6 +334,8 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     }
 
     private suspend fun startLocked(
+        row: QueuedTrack,
+        authorization: WhisperExecutionAuthorization?,
         title: String,
         file: File,
         trackId: Long?,
@@ -315,14 +347,15 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         forceRegenerate: Boolean,
         requestedAt: Long,
     ): WhisperStart {
+        val endpoint = verify(row, model, authorization)
+        submission.verifyAuthorization = { verify(row, model, authorization) }
         if (!file.isFile) return WhisperStart.Unavailable
         center.missingOfflineModel(model)?.let { return WhisperStart.NeedModelDownload(it) }
         if (trackId != null && db.whisper().activeForTrack(trackId) != null) return WhisperStart.AlreadyRunning
-        if (trackId == null && remoteUrl != null && db.whisper().activeForUrl(remoteUrl) != null) {
+        if (remoteUrl != null && (trackId == null || remoteUrl.isQualifiedAudioKey()) && db.whisper().activeForUrl(remoteUrl) != null) {
             return WhisperStart.AlreadyRunning
         }
         if (center.translator.hasActiveGenerated(fingerprint)) return WhisperStart.AlreadyRunning
-        val endpoint = requestEndpoint(model)
         val prior = db.whisper().forFingerprint(fingerprint)
         val busy = prior.filter {
             (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING) &&

@@ -271,6 +271,13 @@ class LibraryRepository(
     suspend fun affectedTrackIds(trackIds: List<Long>, folderIds: List<Long>): Set<Long> =
         removalOps.affectedTrackIds(trackIds, folderIds)
 
+    internal suspend fun deleteRows(trackIds: List<Long>, folderIds: List<Long>, fileIds: List<Long>) =
+        removalOps.deleteRows(trackIds, folderIds, fileIds)
+
+    internal suspend fun finishRemoval(cleanup: RemovalCleanup) {
+        onBindingsDetached?.invoke(cleanup.detached, cleanup.subtitleRemoved)
+    }
+
     suspend fun deleteItems(
         trackIds: List<Long>,
         folderIds: List<Long>,
@@ -296,16 +303,22 @@ class LibraryRepository(
             if (folderId == null || tracks.none { it.remoteUrl.isJaSplitIdentity() }) return tracks
             return orderSplitTracks(tracks, db.jaChapterSplits().entriesInFolder(folderId))
         }
+        val expanded = mutableSetOf<Long>()
         suspend fun expand(folderId: Long) {
+            if (!expanded.add(folderId)) return
             for (child in children(folderId)) expand(child.id)
             for (track in orderedTracks(folderId)) addTrack(track.id)
         }
         for (folder in children(currentFolderId)) {
             if (folder.id in selectedFolderIds) expand(folder.id)
         }
+        // Search results can select roots and tracks below unrelated parents.
+        folders.filter { it.id in selectedFolderIds && it.id !in expanded }
+            .sortedForLibrary(sort).forEach { expand(it.id) }
         orderedTracks(currentFolderId).forEach { track ->
             if (track.id in selectedTrackIds) addTrack(track.id)
         }
+        selectedTrackIds.forEach(::addTrack)
         if (orderedIds.isEmpty()) return@withContext emptyList()
         val byId = orderedIds.chunked(500).flatMap { db.tracks().getByIds(it) }.associateBy { it.id }
         orderedIds.mapNotNull { byId[it] }
@@ -352,13 +365,16 @@ class LibraryRepository(
         }
     }
 
+    internal suspend fun probeJaRefresh(postId: String, cleanup: Boolean) = workImporter.probeJaRefresh(postId, cleanup)
+
     internal suspend fun refreshJapaneseAsmrPost(
         postId: String,
         rootId: Long,
         cleanup: Boolean,
         article: JaArticle? = null,
+        probe: JaRefreshProbe? = null,
         currentQueueId: () -> Long = { -1 },
-    ): JaRefreshResult = workImporter.refreshJapaneseAsmrPost(postId, rootId, cleanup, article, currentQueueId)
+    ): JaRefreshResult = workImporter.refreshJapaneseAsmrPost(postId, rootId, cleanup, article, probe, currentQueueId)
 
     internal suspend fun jaQueueMatches(article: JaArticle, queueId: Long, key: String?): Boolean =
         workImporter.jaQueueMatches(article, queueId, key)
@@ -434,6 +450,10 @@ class LibraryRepository(
 
     suspend fun deleteTrack(id: Long) = removalOps.deleteTrack(id)
 
+    suspend fun createPlaylistAndAdd(name: String, trackIds: List<Long>) = playlistOps.createPlaylistAndAdd(name, trackIds)
+
+    suspend fun addToPlaylist(playlistId: Long, trackIds: List<Long>) = addTracksToPlaylist(playlistId, trackIds)
+
     suspend fun createPlaylist(name: String): Long = playlistOps.createPlaylist(name)
 
     suspend fun publishBiliPlaylist(name: String, parts: List<BiliPart>): Long? =
@@ -454,6 +474,11 @@ class LibraryRepository(
 
     suspend fun playlistTracks(playlistId: Long): List<TrackEntity> = playlistOps.playlistTracks(playlistId)
 
+    suspend fun insertMixedQueueAfter(anchorQueueItemId: Long?, items: List<QueuePlayable>): QueueInsertionResult =
+        playlistOps.insertMixedQueueAfter(anchorQueueItemId, items)
+
+    suspend fun existingTrackIds(ids: Set<Long>): Set<Long> = playlistOps.existingTrackIds(ids)
+
     suspend fun insertQueueAfter(anchorQueueItemId: Long?, trackIds: List<Long>): Pair<Int, List<Long>> =
         playlistOps.insertQueueAfter(anchorQueueItemId, trackIds)
 
@@ -461,8 +486,9 @@ class LibraryRepository(
 
     suspend fun replaceQueue(trackIds: List<Long>): List<Long> = playlistOps.replaceQueue(trackIds)
 
-    suspend fun writeMixedQueue(items: List<QueuePlayable>, replace: Boolean): List<Long> =
-        playlistOps.writeMixedQueue(items, replace)
+    suspend fun writeMixedQueue(
+        items: List<QueuePlayable>, replace: Boolean, startIndex: Int = 0, startPositionMs: Long = 0,
+    ): List<Long> = playlistOps.writeMixedQueue(items, replace, startIndex, startPositionMs)
 
     suspend fun replaceRemoteQueue(items: List<RemotePlayable>): List<Long> =
         playlistOps.replaceRemoteQueue(items)

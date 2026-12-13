@@ -1,5 +1,10 @@
 package com.nanahoshi.audioplayer.ui.playlist
 
+import com.nanahoshi.audioplayer.data.db.*
+import kotlinx.coroutines.flow.combine
+import com.nanahoshi.audioplayer.playback.QueuePlayable
+import com.nanahoshi.audioplayer.playback.PlaybackContextBuilder
+import com.nanahoshi.audioplayer.playback.PlaybackIntent
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,8 +15,39 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 
+data class SystemTabs(
+    val favorites: List<SystemCollectionEntity> = emptyList(),
+    val watchLater: List<SystemCollectionEntity> = emptyList(),
+    val recentPlayback: List<RecentPlaybackEntity> = emptyList(),
+    val bookmarks: List<UserBookmarkEntity> = emptyList(),
+)
+
 class PlaylistViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
+    private val assets = graph.collectionsRepository
+    val systemTabs = combine(assets.favorites, assets.watchLater, assets.recentPlayback, assets.bookmarks, ::SystemTabs)
+    val recentHistoryEnabled = graph.privacyPreferences.recentHistoryEnabled
+    val editablePlaylists = graph.library.observePlaylists()
+
+    private fun unavailable() = graph.show(R.string.player_error_missing_audio_address)
+    fun showTargetNotFound() = graph.show(R.string.playlist_target_not_in_library)
+    fun play(row: SystemCollectionEntity) = edit { assets.play(row, ::unavailable) }
+    fun play(row: RecentPlaybackEntity) = edit { assets.play(row, ::unavailable) }
+    fun play(row: UserBookmarkEntity) = edit { if (!graph.bookmarks.jump(row)) unavailable() }
+    fun remove(row: SystemCollectionEntity) = edit { assets.remove(row) }
+    fun deleteBookmark(id: Long) = edit { graph.bookmarks.delete(id) }
+    fun clearRecentHistory() = edit { assets.clearRecentHistory() }
+    suspend fun openWork(workKey: String) = assets.openWork(workKey)
+    suspend fun open(row: SystemCollectionEntity) = assets.open(row)
+
+    fun createPlaylistAndAdd(name: String, trackIds: List<Long>) = edit {
+        graph.library.createPlaylistAndAdd(name, trackIds)
+    }
+
+    fun addToPlaylist(playlistId: Long, trackIds: List<Long>) = edit {
+        graph.library.addToPlaylist(playlistId, trackIds)
+    }
+
     val playlists = graph.db.playlists().observeAll()
     internal val coverFolders = graph.library.observeAllFolders().map { folders -> folders.associateBy { it.id } }
     val collectionSources = graph.biliCollections.sources.shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000), replay = 1)
@@ -45,23 +81,23 @@ class PlaylistViewModel(app: Application) : AndroidViewModel(app) {
         graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed, block = block)
     }
 
-    fun playReplacing(playlistId: Long) {
-        viewModelScope.launch {
-            graph.player.replaceAndPlay(graph.library.playlistTracks(playlistId))
-        }
-    }
+    fun playReplacing(playlistId: Long) = playFrom(playlistId, 0)
 
     fun playFrom(playlistId: Long, index: Int) {
+        val revision = graph.player.reserveSelectionRevision()
         viewModelScope.launch {
             val tracks = graph.library.playlistTracks(playlistId)
             if (tracks.isEmpty()) return@launch
-            graph.player.replaceAndPlay(tracks, index)
+            PlaybackContextBuilder.tracks(tracks, index)?.let {
+                graph.player.dispatch(it, selectionRevision = revision)
+            }
         }
     }
 
     fun appendToQueue(playlistId: Long) {
         viewModelScope.launch {
-            graph.player.append(graph.library.playlistTracks(playlistId))
+            val items = graph.library.playlistTracks(playlistId).map(QueuePlayable::Saved)
+            if (items.isNotEmpty()) graph.player.dispatch(PlaybackIntent.AppendToQueue(items))
         }
     }
 }

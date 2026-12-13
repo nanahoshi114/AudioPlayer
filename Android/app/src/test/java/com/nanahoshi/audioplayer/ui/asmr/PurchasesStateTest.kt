@@ -12,6 +12,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PurchasesStateTest {
+    @Test fun localFiltersAndBatchUseAliasesWithoutRewritingSelectedKeys() {
+        val index = PurchaseIndex(setOf("RJ123"), setOf("VJ000123"))
+        val items = listOf(purchase("RJ00000123"), purchase("VJ123"), purchase("BJ000123"),
+            purchase("RJ456", workType = "MNG"))
+        val rows = items.map(index::status)
+        assertFalse(rows[0].matches(PurchaseFilter.NOT_IN_LIBRARY))
+        assertFalse(rows[1].matches(PurchaseFilter.NOT_DOWNLOADED))
+        assertTrue(rows.all { it.matches(PurchaseFilter.ALL) })
+        val selected = items.map { it.workno }.toSet()
+        assertEquals(listOf(items[1], items[2]), purchasePlan(rows, selected, PurchaseAction.ADD).map { it.purchase })
+        assertEquals(listOf(items[0], items[2]), purchasePlan(rows + rows, selected, PurchaseAction.CACHE).map { it.purchase })
+    }
+
     private fun purchase(
         workno: String,
         title: String = workno,

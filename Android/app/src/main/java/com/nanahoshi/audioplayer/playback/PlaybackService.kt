@@ -9,8 +9,17 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import com.nanahoshi.audioplayer.data.hasUnresolvedAsmrIdentity
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.CommandButton
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import android.os.Bundle
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -42,12 +51,11 @@ import com.nanahoshi.audioplayer.japaneseasmr.JaMediaKind
 import com.nanahoshi.audioplayer.japaneseasmr.JaMediaKindChanged
 import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.net.URI
 import java.net.URISyntaxException
 
+internal const val ACTION_UNLOCK_DESKTOP_SUBTITLE = "com.nanahoshi.audioplayer.UNLOCK_DESKTOP_SUBTITLE"
 internal const val SEEK_STEP_MS = 10_000L
 
 /**
@@ -60,7 +68,7 @@ internal fun restoredQueueSelection(rows: List<QueuedTrack>, state: PlaybackStat
     val matched = state?.queueItemId?.let { id -> rows.indexOfFirst { it.queueItemId == id } } ?: -1
     return RestoredQueueSelection(
         index = matched.coerceAtLeast(0),
-        positionMs = if (matched >= 0) (state?.positionMs ?: 0L).coerceAtLeast(0L) else 0L,
+        positionMs = rows.getOrNull(matched)?.let { resolveFallbackStartPositionMs(it.queueItemId, false, state) } ?: 0L,
     )
 }
 
@@ -75,6 +83,7 @@ internal data class QueueRefreshKey(
     val fileKey: String?,
     val mediaKind: String?,
     val mediaPathHash: String?,
+    val workSourceId: String? = null,
 )
 
 private fun QueuedTrack.hasRefreshableMedia() =
@@ -84,7 +93,7 @@ internal fun queueRefreshSnapshot(rows: List<QueuedTrack>): Map<Long, QueueRefre
     rows.asSequence().filter { it.hasRefreshableMedia() }.associate { row ->
         row.queueItemId to QueueRefreshKey(
             row.trackId, row.source, row.localUri, row.bvid, row.cid, row.remoteUrl,
-            row.workno, row.fileKey, row.mediaKind, row.mediaPathHash,
+            row.workno, row.fileKey, row.mediaKind, row.mediaPathHash, row.workSourceId,
         )
     }
 
@@ -179,17 +188,34 @@ class PlaybackService : MediaSessionService() {
     private var subtitles: PlaybackSubtitles? = null
     private val recovery = PlaybackRecovery()
     private var selectedMediaId: String? = null
-    private var lastSaved: PlaybackStateEntity? = null
-    private var restorePending = true
     private var restoreJob: Job? = null
-    // 单线程串行写：去重后不再周期性重写，乱序的并发写会把旧进度永久留在库里。
-    private val saveDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val client get() = (application as AudioPlayerApplication).graph.player
 
     @androidx.annotation.OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         val graph = (application as AudioPlayerApplication).graph
-        val exoPlayer = ExoPlayer.Builder(this)
+        val stereo = graph.player.coordinator.stereo
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: android.content.Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean,
+            ): androidx.media3.exoplayer.audio.AudioSink {
+                val sink = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                    .setAudioProcessors(arrayOf(stereo))
+                    .build()
+                return object : ForwardingAudioSink(sink) {
+                    override fun configure(format: androidx.media3.common.Format, size: Int, channels: IntArray?) {
+                        super.configure(format, size, channels)
+                        if (format.sampleMimeType != MimeTypes.AUDIO_RAW ||
+                            (enableFloatOutput && format.pcmEncoding == C.ENCODING_PCM_FLOAT)
+                        ) stereo.bypass()
+                    }
+                }
+            }
+        }
+        val exoPlayer = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
                     BiliPlaybackDataSource.Factory(this, graph.bilibili, graph.asmr, graph.dlsite, graph.db, graph.youtube, graph.japaneseAsmr, httpRoot = graph.httpRoot),
@@ -205,20 +231,128 @@ class PlaybackService : MediaSessionService() {
             .setSeekBackIncrementMs(SEEK_STEP_MS)
             .setSeekForwardIncrementMs(SEEK_STEP_MS)
             .build()
+        val coordinator = graph.player.coordinator
+        val checkpoints = coordinator.checkpoints
+        val chapterResolver = com.nanahoshi.audioplayer.japaneseasmr.JaChapterResolver(
+            graph.db,
+            graph.japaneseAsmr,
+            applicationContext,
+        )
+        val sleep = SleepTimerCoordinator(
+            scope, object : SleepOutput {
+                override var volume: Float
+                    get() = exoPlayer.volume
+                    set(value) { exoPlayer.volume = value }
+                override var pauseAtEnd: Boolean
+                    get() = exoPlayer.pauseAtEndOfMediaItems
+                    set(value) { exoPlayer.pauseAtEndOfMediaItems = value }
+                override val mediaId get() = exoPlayer.currentMediaItem?.mediaId
+                override val positionMs get() = exoPlayer.currentPosition
+                override val durationMs get() = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+                override val playing get() = exoPlayer.isPlaying
+                override fun pause() = exoPlayer.pause()
+            }, coordinator.sleepSignals, coordinator.ownership, android.os.SystemClock::elapsedRealtime,
+            chapterEnd = { queueItemId, positionMs, durationMs ->
+                graph.db.chapterBoundary(queueItemId, positionMs, chapterResolver, durationMs)
+            },
+            onChapterUnavailable = { graph.show(R.string.player_sleep_chapter_unavailable) },
+        )
+        coordinator.sleep = sleep
         exoPlayer.addListener(object : Player.Listener {
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
+            ) {
+                coordinator.controlChanged()
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    checkpoints.checkpoint(exoPlayer, SnapshotReason.AUTO, oldPosition)
+                } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
+                        checkpoints.checkpoint(exoPlayer, SnapshotReason.TRANSITION, oldPosition)
+                    } else {
+                        checkpoints.checkpoint(exoPlayer, SnapshotReason.SEEK)
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying && exoPlayer.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    sleep.playbackChanged()
+                }
+                if (isPlaying) checkpoints.checkpoint(exoPlayer, SnapshotReason.RESUMED)
+                else if (exoPlayer.playWhenReady && exoPlayer.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    checkpoints.checkpoint(exoPlayer, SnapshotReason.PAUSE)
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                coordinator.controlChanged()
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                    sleep.playbackChanged(ended = true)
+                } else if (!playWhenReady) {
+                    if (exoPlayer.playbackState == Player.STATE_ENDED || isTrialMediaId(selectedMediaId)) {
+                        sleep.handoffPaused()
+                    } else {
+                        sleep.playbackChanged()
+                    }
+                }
+                if (!playWhenReady) checkpoints.checkpoint(exoPlayer, SnapshotReason.PAUSE)
+            }
+
+            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+                coordinator.speed.value = playbackParameters.speed
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                coordinator.repeat.value = repeatMode
+                if (coordinator.ownership.trialOwnershipToken != null &&
+                    isTrialMediaId(exoPlayer.currentMediaItem?.mediaId) && repeatMode != Player.REPEAT_MODE_OFF
+                ) {
+                    exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                coordinator.controlChanged()
                 val mediaId = mediaItem?.mediaId
+                sleep.transition(mediaId)
+                if (mediaId != selectedMediaId) {
+                    if (isTrialMediaId(mediaId)) exoPlayer.setPlaybackSpeed(1f)
+                    else scope.launch { coordinator.changeSpeed(exoPlayer) }
+                }
+                val leavingSingle = selectedMediaId?.toLongOrNull()?.let { it == coordinator.ownership.suppressedRepeatId } == true
                 if (selectedMediaId != mediaId) {
                     selectedMediaId = mediaId
                     recovery.reset()
                     graph.player.clearJaPlaybackFailure()
+                    graph.player.resetPhase(exoPlayer)
                 }
-                saveProgress(exoPlayer)
+                if (leavingSingle && mediaId != null && coordinator.ownership.leaveSingle(mediaId.toLongOrNull())) {
+                    exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                }
+                if (exoPlayer.isPlaying) checkpoints.checkpoint(exoPlayer, SnapshotReason.RESUMED)
+                else if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    checkpoints.checkpoint(exoPlayer, SnapshotReason.SELECTED)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 recovery.onPlaybackStateChanged(playbackState)
+                if (playbackState == Player.STATE_ENDED && exoPlayer.mediaItemCount > 0) {
+                    val endedId = exoPlayer.currentMediaItem?.mediaId
+                    graph.player.naturalEnd(endedId)
+                    if (!isTrialMediaId(endedId)) {
+                        checkpoints.checkpoint(exoPlayer, SnapshotReason.ENDED)
+                        val inserted = coordinator.ownership.suppressedRepeatId
+                        if (inserted != null && exoPlayer.currentMediaItem?.mediaId == inserted.toString() &&
+                            exoPlayer.mediaItemCount > 1 && exoPlayer.playWhenReady
+                        ) {
+                            // An insertion after the last occurrence has no natural successor.
+                            exoPlayer.seekTo(0, 0)
+                        }
+                    }
+                }
                 if (playbackState != Player.STATE_READY) return
+                graph.player.resetPhase(exoPlayer)
                 graph.player.clearJaPlaybackFailure()
                 if (exoPlayer.duration <= 0) return
                 val trackId = exoPlayer.currentMediaItem?.mediaMetadata?.extras?.getLong(EXTRA_TRACK_ID) ?: return
@@ -233,10 +367,20 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                sleep.playbackChanged()
                 val item = exoPlayer.currentMediaItem ?: return
                 val uri = item.localConfiguration?.uri
                 val scheme = uri?.scheme
-                fun reportJaFailure(reason: JaFailure) {
+                fun terminal(reason: JaFailure? = null) {
+                    val message = playbackErrorMessage(error)
+                    val offline = item.mediaMetadata.extras?.let {
+                        it.getBoolean(EXTRA_JA_LOCAL_COPY) || it.getBoolean(EXTRA_BILI_LOCAL_COPY)
+                    } == true
+                    graph.player.failed(exoPlayer, message, reason != JaFailure.UNSAFE, offline)
+                    if (reason == null || isTrialMediaId(item.mediaId)) {
+                        graph.messages.value = message
+                        return
+                    }
                     val queueId = item.mediaId.toLongOrNull() ?: return
                     val postId = uri?.getQueryParameter("post")?.takeIf { it.isNotEmpty() && it.all { char -> char in '0'..'9' } }
                     graph.player.reportJaPlaybackFailure(JaPlaybackFailure(queueId, reason, postId, uri?.getQueryParameter("media")))
@@ -247,20 +391,29 @@ class PlaybackService : MediaSessionService() {
                     generateSequence<Throwable>(error) { it.cause }.any { it is JaLocalCopyLost }
                 ) {
                     if (!recovery.tryRetry(item.mediaId)) {
-                        if (isJaLocal) reportJaFailure(JaFailure.MEDIA) else graph.messages.value = playbackErrorMessage(error)
+                        terminal(if (isJaLocal) JaFailure.MEDIA else null)
                     } else {
+                        graph.player.recovering(exoPlayer)
                         scope.launch {
-                            if (!graph.player.recoverLocalCopy(exoPlayer, item) &&
+                            val recovered = try {
+                                graph.player.recoverLocalCopy(exoPlayer, item)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (!recovered &&
                                 exoPlayer.currentMediaItem?.let { it.mediaId == item.mediaId && it.localConfiguration?.uri == uri } == true
                             ) {
-                                if (isJaLocal) reportJaFailure(JaFailure.MEDIA) else graph.messages.value = playbackErrorMessage(error)
+                                terminal(if (isJaLocal) JaFailure.MEDIA else null)
                             }
                         }
                     }
                     return
                 }
                 val changed = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<JaMediaKindChanged>().firstOrNull()
-                if (changed != null && uri != null) {
+                if (changed != null && uri != null && recovery.tryRetry(item.mediaId)) {
+                    graph.player.recovering(exoPlayer)
                     val index = exoPlayer.currentMediaItemIndex
                     val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val address = uri.buildUpon().clearQuery().apply {
@@ -276,90 +429,80 @@ class PlaybackService : MediaSessionService() {
                 val jaError = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<JapaneseAsmrException>().firstOrNull()
                 val invalid = jaError?.failure
                 if (jaError?.isJapaneseTerminalError() == true) {
-                    reportJaFailure(jaError.failure)
+                    terminal(jaError.failure)
                     return
                 }
                 if ((scheme == "bilibili" || scheme == "asmr" || scheme == "dlsite" || scheme == "remote" || scheme == "japaneseasmr") &&
                     recovery.tryRetry(item.mediaId)
                 ) {
+                    graph.player.recovering(exoPlayer)
                     if (scheme == "japaneseasmr") uri?.getQueryParameter("post")?.let(graph.japaneseAsmr::invalidate)
                     val index = exoPlayer.currentMediaItemIndex
                     val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                     exoPlayer.seekTo(index, position)
                     exoPlayer.prepare()
                 } else if (scheme == "japaneseasmr" || invalid != null) {
-                    reportJaFailure(invalid ?: JaFailure.MEDIA)
+                    terminal(invalid ?: JaFailure.MEDIA)
                 } else {
-                    graph.messages.value = playbackErrorMessage(error)
+                    terminal()
                 }
             }
         })
         player = exoPlayer
         // Session 必须在 onCreate 返回前建好：onBind 经 onGetSession 取它。
-        session = MediaSession.Builder(this, exoPlayer).build()
+        val unlock = SessionCommand(ACTION_UNLOCK_DESKTOP_SUBTITLE, Bundle.EMPTY)
+        val button = CommandButton.Builder(CommandButton.ICON_SUBTITLES)
+            .setSessionCommand(unlock)
+            .setDisplayName(getString(R.string.player_unlock_desktop_subtitle)).build()
+        val mediaSession = MediaSession.Builder(this, exoPlayer)
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                    val base = super.onConnect(session, controller)
+                    if (!base.isAccepted || !(controller.isTrusted || session.isMediaNotificationController(controller))) return base
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(base.availableSessionCommands.buildUpon().add(unlock).build())
+                        .setAvailablePlayerCommands(base.availablePlayerCommands).build()
+                }
+
+                override fun onCustomCommand(
+                    session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle,
+                ): com.google.common.util.concurrent.ListenableFuture<SessionResult> {
+                    if (command != unlock || !(controller.isTrusted || session.isMediaNotificationController(controller))) {
+                        return super.onCustomCommand(session, controller, command, args)
+                    }
+                    graph.subtitleDisplay.unlockDesktop()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            }).build()
+        session = mediaSession
+        scope.launch {
+            graph.subtitleDisplay.desktop.map { it.showUnlockHint }.distinctUntilChanged().collect { locked ->
+                mediaSession.setMediaButtonPreferences(if (locked) listOf(button) else emptyList())
+            }
+        }
         subtitles = PlaybackSubtitles(
             this, scope, exoPlayer, graph.currentSubtitles, graph.subtitleDisplay,
             onDesktopUnavailable = { graph.show(R.string.player_error_desktop_overlay) },
         )
-        // 恢复异步化：DB 读取与逐条 content: 探测不再阻塞主线程。
-        // 应用与 PlayerClient 共用 queueMutex，并在锁内重读快照，避免覆盖抢先的队列操作。
+        val restoreGeneration = coordinator.ownership.queueGeneration
         restoreJob = scope.launch {
-            val (rows, state) = withContext(Dispatchers.IO) {
-                graph.db.queue().snapshot() to graph.db.queue().playbackState()
-            }
-            if (rows.isEmpty()) {
-                restorePending = false
-                return@launch
-            }
-            val items = try {
-                withContext(Dispatchers.IO) { rows.map { it.toMediaItem(this@PlaybackService) } }
-            } catch (error: Exception) {
-                restorePending = false
-                graph.showRaw(playbackErrorDetail(error, ::resolve) ?: getString(R.string.player_error_restore))
-                return@launch
-            }
             try {
-                graph.player.withQueueLock {
-                    if (!restorePending) return@withQueueLock
-                    val fresh = graph.db.queue().snapshot()
-                    if (fresh.isEmpty()) {
-                        restorePending = false
-                        return@withQueueLock
-                    }
-                    val currentIds = (0 until exoPlayer.mediaItemCount).map { exoPlayer.getMediaItemAt(it).mediaId }
-                    val freshIds = fresh.map { it.queueItemId.toString() }
-                    if (currentIds == freshIds) {
-                        // 全队列替换或重建已同步完整数据库队列，用户操作优先。
-                        restorePending = false
-                        return@withQueueLock
-                    }
-                    val unchanged = fresh == rows
-                    val applyRows = if (unchanged) rows else fresh
-                    val applyItems = if (unchanged) items else withContext(Dispatchers.IO) {
-                        fresh.map { it.toMediaItem(this@PlaybackService) }
-                    }
-                    // 先解除进度保存抑制再应用：setMediaItems 同步触发的过渡回调要能记录恢复态。
-                    restorePending = false
-                    val activeId = exoPlayer.currentMediaItem?.mediaId
-                    val activeIndex = if (exoPlayer.mediaItemCount > 0 && exoPlayer.playWhenReady && activeId != null) {
-                        applyRows.indexOfFirst { it.queueItemId.toString() == activeId }
-                    } else -1
-                    if (activeIndex >= 0) {
-                        exoPlayer.setMediaItems(applyItems, activeIndex, exoPlayer.currentPosition.coerceAtLeast(0L))
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
-                    } else {
-                        val selection = restoredQueueSelection(applyRows, state)
-                        exoPlayer.setMediaItems(applyItems, selection.index, selection.positionMs)
-                        if (applyItems.isNotEmpty()) exoPlayer.prepare()
-                        exoPlayer.playWhenReady = false
-                    }
-                }
+                coordinator.coldRestore(exoPlayer, restoreGeneration)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                restorePending = false
                 graph.showRaw(playbackErrorDetail(error, ::resolve) ?: getString(R.string.player_error_restore))
+            }
+        }
+        scope.launch {
+            var unresolved = emptySet<Long>()
+            graph.db.queue().observe().collect { rows ->
+                val missing = rows.filter { it.hasUnresolvedAsmrIdentity() }.map { it.queueItemId }.toSet()
+                if ((missing - unresolved).isNotEmpty()) graph.show(R.string.player_error_missing_audio_address)
+                unresolved = missing
+                coordinator.locked {
+                    if (graph.db.queue().snapshot() == rows) checkpoints.refresh(rows)
+                }
             }
         }
         scope.launch {
@@ -367,11 +510,14 @@ class PlaybackService : MediaSessionService() {
                 graph.db.queue().observe(), graph.downloads.observe(), graph.db.jaChapterSplits().observePlaybackPaths(),
             ).map { rows ->
                 withContext(Dispatchers.IO) {
-                    rows.asSequence().filter { it.hasRefreshableMedia() }
+                    queueRefreshSnapshot(rows) to rows.asSequence().filter { it.hasRefreshableMedia() }
                         .associate { it.queueItemId to it.resolveMediaItem(this@PlaybackService) }
                 }
-            }.collect { replacements ->
+            }.collect { (expected, replacements) ->
                 graph.player.withQueueLock {
+                    if (coordinator.ownership.trialOwnershipToken != null ||
+                        queueRefreshSnapshot(graph.db.queue().snapshot()) != expected
+                    ) return@withQueueLock
                     for (index in 0 until exoPlayer.mediaItemCount) {
                         val old = exoPlayer.getMediaItemAt(index)
                         val resolved = replacements[old.mediaId.toLongOrNull()] ?: continue
@@ -388,13 +534,6 @@ class PlaybackService : MediaSessionService() {
                                 persistedLocalUri = resolved.persistedLocal?.toString(),
                             )
                         ) continue
-                        if (oldUri?.scheme != "file" && candidateUri?.scheme == "file") {
-                            val path = candidateUri.path ?: continue
-                            val stillReadable = withContext(Dispatchers.IO) {
-                                File(path).let { it.isFile && it.length() > 0 }
-                            }
-                            if (!stillReadable) continue
-                        }
                         val current = index == exoPlayer.currentMediaItemIndex
                         val position = exoPlayer.currentPosition
                         val requestedPlay = exoPlayer.playWhenReady
@@ -411,7 +550,9 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             while (isActive) {
                 delay(5_000)
-                saveProgress(exoPlayer)
+                if (!isTrialMediaId(exoPlayer.currentMediaItem?.mediaId)) {
+                    checkpoints.checkpoint(exoPlayer, SnapshotReason.HEARTBEAT)
+                }
             }
         }
     }
@@ -423,24 +564,28 @@ class PlaybackService : MediaSessionService() {
         subtitles?.relayout()
     }
 
+    private fun finalCheckpoint() {
+        val current = player ?: return
+        if (isTrialMediaId(current.currentMediaItem?.mediaId)) return
+        client.coordinator.checkpoints.checkpoint(current, SnapshotReason.DESTROY)
+    }
+
+    override fun onTaskRemoved(rootIntent: android.content.Intent?) {
+        finalCheckpoint()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        val pending = restorePending
-        restorePending = false
+        client.coordinator.sleep?.cancel()
+        client.coordinator.sleep = null
+        client.coordinator.repeat.value = Player.REPEAT_MODE_OFF
+        client.coordinator.speed.value = 1f
+        finalCheckpoint()
+        if (isTrialMediaId(player?.currentMediaItem?.mediaId)) client.coordinator.releaseTrial()
         restoreJob?.cancel()
         restoreJob = null
         subtitles?.close()
         subtitles = null
-        player?.let { exoPlayer ->
-            // 恢复未应用且播放器为空时，当前状态不代表库里的队列，跳过存盘避免 (-1, 0) 覆盖。
-            if (!pending || exoPlayer.mediaItemCount > 0) {
-                val queueItemId = exoPlayer.currentMediaItem?.mediaId?.toLongOrNull() ?: -1L
-                val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val db = (application as AudioPlayerApplication).graph.db
-                runBlocking(Dispatchers.IO) {
-                    db.queue().savePlayback(PlaybackStateEntity(queueItemId = queueItemId, positionMs = position))
-                }
-            }
-        }
         scope.cancel()
         session?.release()
         session = null
@@ -459,18 +604,7 @@ class PlaybackService : MediaSessionService() {
     private fun playbackErrorMessage(error: PlaybackException): String =
         playbackErrorDetail(error, ::resolve) ?: getString(R.string.player_error_playback)
 
-    private fun saveProgress(exoPlayer: ExoPlayer) {
-        // 恢复未应用前播放器为空，(-1, 0) 复位信号不能覆盖库里的上次播放状态。
-        if (restorePending) return
-        val queueItemId = exoPlayer.currentMediaItem?.mediaId?.toLongOrNull() ?: -1L
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val state = PlaybackStateEntity(queueItemId = queueItemId, positionMs = position)
-        // 相等去重：暂停、静止或无媒体时不再每 5 秒重复写。(-1, 0) 是清空队列的复位信号，仍要写一次。
-        if (state == lastSaved) return
-        lastSaved = state
-        val db = (application as AudioPlayerApplication).graph.db
-        scope.launch(saveDispatcher) { db.queue().savePlayback(state) }
-    }
+
 }
 
 internal fun playbackErrorDetail(error: Throwable, resolve: (TextRef) -> String): String? =

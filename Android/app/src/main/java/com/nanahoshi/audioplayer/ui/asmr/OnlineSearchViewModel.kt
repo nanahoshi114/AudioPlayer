@@ -218,8 +218,58 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
+import com.nanahoshi.audioplayer.data.SearchHistoryAdmission
+import com.nanahoshi.audioplayer.data.SearchOrigin
+import com.nanahoshi.audioplayer.data.db.SearchHistoryEntity
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.onStart
+
+internal fun distinctSearchPieces(pieces: List<SearchPiece>) =
+    pieces.distinctBy { it.kind.name to (it.genreId ?: it.name.trim()) }
+
+internal fun explicitQuery(enabled: Boolean, query: String): String? =
+    if (enabled) SearchHistoryAdmission.accept(query, SearchOrigin.MANUAL_SUBMIT) else null
+
+internal data class AsmrBlockingFilters(
+    val site: DlsiteSearchSite = DlsiteSearchSite.MANIAX,
+    val language: OnlineLanguageFilter? = null,
+    val excludeAi: Boolean = false,
+)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
+    private val historySource = MutableStateFlow(OnlineSearchSource.WORKS)
+    val searchHistoryEnabled: StateFlow<Boolean> = graph.privacyPreferences.searchHistoryEnabled
+    val searchHistory: StateFlow<List<SearchHistoryEntity>> = combine(historySource, searchHistoryEnabled) { source, enabled ->
+        source.sourceScope.takeIf { enabled }
+    }.flatMapLatest { scope ->
+        if (scope == null) flowOf(emptyList())
+        else graph.db.invalidationTracker.createFlow("search_history")
+            .map { graph.searchHistory.recent(scope) }
+            .onStart { emit(emptyList()) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    internal fun selectSearchSource(source: OnlineSearchSource) { historySource.value = source }
+
+    internal fun recordExplicitSearch(source: OnlineSearchSource, query: String) {
+        val accepted = explicitQuery(searchHistoryEnabled.value, query) ?: return
+        viewModelScope.launch { graph.searchHistory.record(source.sourceScope, accepted, SearchOrigin.MANUAL_SUBMIT) }
+    }
+
+    fun clearSearchHistory() { viewModelScope.launch { graph.searchHistory.clear() } }
+
+    fun resetAsmrBlockingFilters() {
+        val defaults = AsmrBlockingFilters()
+        dlsiteSite = defaults.site
+        language = defaults.language
+        excludeAi = defaults.excludeAi
+        reload()
+    }
+
     var draftText by mutableStateOf("")
     var draftPieces by mutableStateOf<List<SearchPiece>>(emptyList())
     var text by mutableStateOf("")
@@ -281,9 +331,9 @@ class OnlineSearchViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyQuery(nextText: String, nextPieces: List<SearchPiece>) {
         text = nextText
-        pieces = nextPieces
+        pieces = distinctSearchPieces(nextPieces)
         draftText = nextText
-        draftPieces = nextPieces
+        draftPieces = pieces
         reload()
     }
 

@@ -20,4 +20,28 @@
     <string name="playlist_save_name">保存名称</string>
     <string name="playlist_remove_track_title">移出播放列表</string>
     <string name="playlist_remove_track_message">从当前播放列表移出《%1$s》？音频库中的曲目与文件会保留。</string>
+
+    <!-- Phase 2B：系统集合与双区划分 -->
+    <string name="playlist_section_system">系统快捷区</string>
+    <string name="playlist_section_my_playlists">我的播放列表</string>
+    <string name="playlist_section_online_collections">收藏的在线合集</string>
+    <string name="playlist_online_readonly_badge">只读</string>
+    <string name="playlist_tab_favorites">喜欢</string>
+    <string name="playlist_tab_watch_later">稍后听</string>
+    <string name="playlist_tab_recent">最近播放</string>
+    <string name="playlist_tab_bookmarks">书签</string>
+    <string name="playlist_system_empty_favorites">还没有喜欢的曲目或作品</string>
+    <string name="playlist_system_empty_watch_later">稍后听列表是空的</string>
+    <string name="playlist_system_empty_recent">还没有最近播放记录</string>
+    <string name="playlist_system_recent_disabled">「最近播放记录」已在隐私设置中关闭，不会记录新的播放历史。</string>
+    <string name="playlist_system_empty_bookmarks">还没有添加时间点书签</string>
+    <string name="playlist_clear_recent">清空历史</string>
+    <string name="playlist_clear_recent_confirm_title">清空最近播放历史？</string>
+    <string name="playlist_clear_recent_confirm_message">仅清空最近播放列表，不会影响续听进度、喜欢、稍后听或已下载文件。</string>
+    <string name="playlist_target_not_in_library">未在音频库中找到对应作品或目录</string>
+    <string name="playlist_bookmark_untitled">时间点书签</string>
+    <string name="playlist_collection_kind_work">作品</string>
+    <string name="playlist_collection_kind_track">单曲</string>
+    <string name="playlist_system_expand">展开全部 %1$d 项</string>
+    <string name="playlist_system_collapse">收起</string>
 </resources>

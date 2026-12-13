@@ -13,11 +13,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
@@ -37,8 +39,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -56,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -106,18 +111,20 @@ internal fun rememberShellMotion(reduceMotion: Boolean): ShellMotion {
 @Composable
 internal fun PlayerApp(
     clipboardImport: ClipboardImportViewModel,
-    openTaskPage: MutableStateFlow<String?>,
+    openTaskPage: MutableStateFlow<TaskPageRequest?>,
 ) {
     val navController = key("nav-4tab") { rememberNavController() }
     val backStack by navController.backStackEntries().collectAsStateWithLifecycle()
     val currentEntry = backStack.lastOrNull()
     val route = currentEntry?.destination?.route
+    var offlineHubRequestToken by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(route, navController, openTaskPage) {
         if (route == null) return@LaunchedEffect
-        openTaskPage.collect { destination ->
-            if (destination != null) {
+        openTaskPage.collect { request ->
+            if (request != null) {
                 openTaskPage.value = null
-                navController.navigate(destination) { launchSingleTop = true }
+                offlineHubRequestToken = request.token
+                navController.navigate(request.route) { launchSingleTop = true }
             }
         }
     }
@@ -132,7 +139,8 @@ internal fun PlayerApp(
     }
     val activeGraph = tabInBackStack ?: lastTabGraph.takeIf { it in TabGraphs.all } ?: TabGraphs.Library
     val showTopBar = isTab(route)
-    val showBottomDock = showBottomDock(route)
+    val showNavBar = showBottomNavBar(route)
+    val showMini = showMiniPlayer(route)
     BackHandler(enabled = returnsToLibraryOnBack(route)) {
         if (returnsToLibraryOnBack(navController.currentDestination?.route)) {
             navController.navigateTab(TabGraphs.Library, Routes.Library)
@@ -142,6 +150,25 @@ internal fun PlayerApp(
         }
     }
     val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val graph = remember(context) { (context.applicationContext as AudioPlayerApplication).graph }
+    val queueUndoEvent by graph.player.queueUndoEvent.collectAsStateWithLifecycle()
+    val queueSwitchedMessage = stringResource(R.string.player_queue_switched)
+    val queueUndoAction = stringResource(R.string.player_queue_undo)
+    LaunchedEffect(queueUndoEvent?.token) {
+        val event = queueUndoEvent ?: return@LaunchedEffect
+        snackbar.currentSnackbarData?.dismiss()
+        val result = snackbar.showSnackbar(
+            message = queueSwitchedMessage,
+            actionLabel = queueUndoAction,
+            withDismissAction = true,
+            duration = SnackbarDuration.Long,
+        )
+        when (result) {
+            SnackbarResult.ActionPerformed -> graph.player.undoLastQueueReplace(event.token)
+            SnackbarResult.Dismissed -> graph.player.dismissQueueUndo(event.token)
+        }
+    }
     AppGlobalOverlays(navController, route, snackbar, clipboardImport)
     val clipboardController = clipboardImport.controller
     var onlineSource by rememberSaveable { mutableStateOf(OnlineSearchSource.WORKS) }
@@ -171,7 +198,7 @@ internal fun PlayerApp(
     val motion = rememberShellMotion(reduceMotion)
     val title = stringResource(
         when (route) {
-            Routes.Playlists -> R.string.nav_playlists
+            Routes.Playlists -> R.string.nav_playlists_title
             Routes.Online -> R.string.nav_online
             Routes.Mine -> R.string.nav_mine
             else -> R.string.nav_library
@@ -198,7 +225,8 @@ internal fun PlayerApp(
         },
         bottomBar = {
             MainBottomDock(
-                visible = showBottomDock,
+                showMiniPlayer = showMini,
+                showNavBar = showNavBar,
                 motion = motion,
                 navController = navController,
                 activeGraph = activeGraph,
@@ -226,6 +254,8 @@ internal fun PlayerApp(
             onConsumeOnlineSearch = { id -> if (pendingOnlineSearch?.id == id) pendingOnlineSearch = null },
             openOnlineSearch = { create -> openOnlineSearch(create) },
             clipboardController = clipboardController,
+            onManualImport = clipboardImport::submitManualInput,
+            offlineHubRequestToken = offlineHubRequestToken,
         )
     }
     }
@@ -247,14 +277,14 @@ private fun MainTopBar(
     val downloads by graph.downloads.observe().collectAsStateWithLifecycle(emptyList())
     val whisperJobs by graph.whisper.observe().collectAsStateWithLifecycle(emptyList())
     val translations by graph.db.translations().observe().collectAsStateWithLifecycle(emptyList())
-    val activeTasks = downloads.count {
+    val activeDownloadCount = downloads.count {
         it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING || it.pendingBiliSubtitle == true
-    } +
-        whisperJobs.count {
-            it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING ||
-                TranslateMark.isActive(it.translateStatus)
-        } +
-        translations.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING }
+    }
+    val activeSubtitleCount = whisperJobs.count {
+        it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING ||
+            TranslateMark.isActive(it.translateStatus)
+    } + translations.count { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING }
+    val activeTasks = activeDownloadCount + activeSubtitleCount
     val fade = motion.fade
     val fadeAway = motion.fadeAway
     AnimatedVisibility(visible = visible, enter = motion.barEnter, exit = motion.barExit) {
@@ -273,7 +303,14 @@ private fun MainTopBar(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { navController.navigate(Routes.Downloads) }) {
+                    IconButton(onClick = {
+                        val destination = if (activeDownloadCount == 0 && activeSubtitleCount > 0) {
+                            Routes.SubtitleTasks
+                        } else {
+                            Routes.Downloads
+                        }
+                        navController.navigate(destination)
+                    }) {
                         BadgedBox(
                             badge = {
                                 if (activeTasks > 0) {
@@ -309,25 +346,30 @@ private fun MainTopBar(
 
 @Composable
 private fun SharedTransitionScope.MainBottomDock(
-    visible: Boolean,
+    showMiniPlayer: Boolean,
+    showNavBar: Boolean,
     motion: ShellMotion,
     navController: NavController,
     activeGraph: String,
 ) {
     val shared = this
     val reduceMotion = LocalReduceMotion.current
-    AnimatedVisibility(visible = visible, enter = motion.dockEnter, exit = motion.dockExit) {
-        val dockScope = this
-        Column {
-            MiniPlayer(
-                onOpen = { navController.navigate(Routes.NowPlaying) },
-                coverModifier = if (reduceMotion) Modifier else with(shared) {
-                    Modifier.sharedElement(
-                        rememberSharedContentState(key = "player-cover"),
-                        animatedVisibilityScope = dockScope,
-                    )
-                },
-            )
+    Column {
+        AnimatedVisibility(visible = showMiniPlayer, enter = motion.dockEnter, exit = motion.dockExit) {
+            val miniScope = this
+            Box(modifier = if (showNavBar) Modifier else Modifier.navigationBarsPadding()) {
+                MiniPlayer(
+                    onOpen = { navController.navigate(Routes.NowPlaying) },
+                    coverModifier = if (reduceMotion) Modifier else with(shared) {
+                        Modifier.sharedElement(
+                            rememberSharedContentState(key = "player-cover"),
+                            animatedVisibilityScope = miniScope,
+                        )
+                    },
+                )
+            }
+        }
+        AnimatedVisibility(visible = showNavBar, enter = motion.dockEnter, exit = motion.dockExit) {
             NavigationBar {
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Library,
@@ -338,7 +380,14 @@ private fun SharedTransitionScope.MainBottomDock(
                             contentDescription = null,
                         )
                     },
-                    label = { Text(stringResource(R.string.nav_library)) },
+                    label = {
+                        Text(
+                            stringResource(R.string.nav_library),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Playlists,
@@ -353,7 +402,14 @@ private fun SharedTransitionScope.MainBottomDock(
                             contentDescription = null,
                         )
                     },
-                    label = { Text(stringResource(R.string.nav_playlists)) },
+                    label = {
+                        Text(
+                            stringResource(R.string.nav_playlists),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Online,
@@ -364,7 +420,14 @@ private fun SharedTransitionScope.MainBottomDock(
                             contentDescription = null,
                         )
                     },
-                    label = { Text(stringResource(R.string.nav_online)) },
+                    label = {
+                        Text(
+                            stringResource(R.string.nav_online),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
                 NavigationBarItem(
                     selected = activeGraph == TabGraphs.Mine,
@@ -375,7 +438,14 @@ private fun SharedTransitionScope.MainBottomDock(
                             contentDescription = null,
                         )
                     },
-                    label = { Text(stringResource(R.string.nav_mine)) },
+                    label = {
+                        Text(
+                            stringResource(R.string.nav_mine),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 )
             }
         }

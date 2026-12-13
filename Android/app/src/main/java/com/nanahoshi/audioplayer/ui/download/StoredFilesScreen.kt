@@ -76,6 +76,7 @@ import com.nanahoshi.audioplayer.text.resolveUserError
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.DeleteAudioDialog
 import com.nanahoshi.audioplayer.ui.components.DeleteSubtitleLanguageDialog
 import com.nanahoshi.audioplayer.ui.components.EmptyState
@@ -88,6 +89,7 @@ import com.nanahoshi.audioplayer.ui.components.SelectionState
 import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -103,13 +105,16 @@ class StoredFilesViewModel(app: Application) : AndroidViewModel(app) {
 
     var error by mutableStateOf<String?>(null)
         private set
+    private var refreshJob: Job? = null
 
     init {
         refresh()
     }
 
     fun refresh() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        lateinit var job: Job
+        job = viewModelScope.launch {
             loading = true
             error = null
             try {
@@ -119,9 +124,10 @@ class StoredFilesViewModel(app: Application) : AndroidViewModel(app) {
             } catch (failure: Exception) {
                 error = getApplication<Application>().resolveUserError(failure, R.string.stored_read_failed)
             } finally {
-                loading = false
+                if (refreshJob === job) loading = false
             }
         }
+        refreshJob = job
     }
 
     fun openArticle(item: StoredItem) {
@@ -130,19 +136,18 @@ class StoredFilesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun play(item: StoredItem) {
         if (item.kind != StoredKind.AUDIO) return
-        graph.player.playStoredAudio(
-            StoredAudioRequest(
-                path = item.path,
-                title = item.name,
-                artist = item.workTitle,
-                trackId = item.trackId,
-                source = item.source,
-                workKey = item.workKey,
-                workCode = item.workCode,
-                fileKey = item.fileKey,
-                remoteUrl = item.remoteUrl,
-            ),
+        val request = StoredAudioRequest(
+            path = item.path,
+            title = item.name,
+            artist = item.workTitle,
+            trackId = item.trackId,
+            source = item.source,
+            workKey = item.workKey,
+            workCode = item.workCode,
+            fileKey = item.fileKey,
+            remoteUrl = item.remoteUrl,
         )
+        graph.player.playStoredAudio(request)
     }
 
     data class PendingDelete(val items: List<StoredItem>, val subtitles: Int)
@@ -218,75 +223,27 @@ fun StoredFilesScreen(
     onOpenWork: (String) -> Unit,
     viewModel: StoredFilesViewModel = viewModel(),
 ) {
-    val context = LocalContext.current
     var showAudio by rememberSaveable { mutableStateOf(true) }
-    val audioListState = rememberLazyListState()
-    val subtitleListState = rememberLazyListState()
-    var query by rememberSaveable { mutableStateOf("") }
     var selecting by remember { mutableStateOf(false) }
     val selection = remember { SelectionState<String>() }
-    var preview by remember { mutableStateOf<StoredItem?>(null) }
     val categoryItems = remember(viewModel.items, showAudio) {
         viewModel.items.filter { (it.kind == StoredKind.AUDIO) == showAudio }
-    }
-    val visible = remember(categoryItems, query) {
-        categoryItems.filter { storedItemMatches(it, query) }
     }
     val chosen = remember(categoryItems, selection.ids) {
         categoryItems.filter { it.path in selection }
     }
-    val single = chosen.singleOrNull()
     val clearSelection = {
         selecting = false
         selection.clear()
     }
     BackHandler(enabled = selecting, onBack = clearSelection)
-    val pendingDelete = viewModel.pendingDelete
-    if (pendingDelete != null) {
-        DeleteAudioDialog(
-            itemCount = pendingDelete.items.size,
-            subtitleCount = pendingDelete.subtitles,
-            onConfirm = { deleteSubtitles -> viewModel.confirmDelete(deleteSubtitles, clearSelection) },
-            onCancel = viewModel::cancelDelete,
-        )
-    }
-    preview?.let { item ->
-        SubtitlePreviewDialog(
-            item = item,
-            onDeleteLanguage = viewModel::deleteSubtitleLanguage,
-            onDismiss = { preview = null },
-        )
-    }
     Column(Modifier.fillMaxSize()) {
         if (selecting) {
-            SelectionTopBar(
-                count = chosen.size,
-                onClose = clearSelection,
-                pinDestructiveWhenFits = true,
-                actions = buildList {
-                    add(
-                        SelectionAction(
-                            stringResource(R.string.stored_share),
-                            Icons.Default.Share,
-                            { shareStored(context, chosen.map { File(it.path) }) },
-                            enabled = chosen.isNotEmpty(),
-                        ),
-                    )
-                    if (single?.source == TrackSource.JAPANESE_ASMR) {
-                        add(SelectionAction(stringResource(R.string.download_open_article), Icons.Default.Album, { viewModel.openArticle(single) }))
-                    } else if (single?.sourceId != null) {
-                        add(SelectionAction(stringResource(R.string.stored_open_work), Icons.Default.Album, { onOpenWork(single.sourceId) }))
-                    }
-                    add(
-                        SelectionAction(
-                            stringResource(R.string.common_delete),
-                            Icons.Default.Delete,
-                            { if (chosen.isNotEmpty()) viewModel.requestDelete(chosen) },
-                            destructive = true,
-                            enabled = chosen.isNotEmpty(),
-                        ),
-                    )
-                },
+            StoredFilesSelectionTopBar(
+                chosen = chosen,
+                viewModel = viewModel,
+                onOpenWork = onOpenWork,
+                onClearSelection = clearSelection,
             )
         } else {
             AppTopBar(
@@ -299,13 +256,116 @@ fun StoredFilesScreen(
                 },
             )
         }
+        StoredFilesBody(
+            viewModel = viewModel,
+            showAudio = showAudio,
+            onShowAudioChange = { showAudio = it },
+            selecting = selecting,
+            onSelectingChange = { selecting = it },
+            selection = selection,
+            onClearSelection = clearSelection,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+internal fun StoredFilesSelectionTopBar(
+    chosen: List<StoredItem>,
+    viewModel: StoredFilesViewModel,
+    onOpenWork: (String) -> Unit,
+    onClearSelection: () -> Unit,
+) {
+    val context = LocalContext.current
+    val single = chosen.singleOrNull()
+    SelectionTopBar(
+        count = chosen.size,
+        onClose = onClearSelection,
+        pinDestructiveWhenFits = true,
+        actions = buildList {
+            add(
+                SelectionAction(
+                    stringResource(R.string.stored_share),
+                    Icons.Default.Share,
+                    { shareStored(context, chosen.map { File(it.path) }) },
+                    enabled = chosen.isNotEmpty(),
+                ),
+            )
+            if (single?.source == TrackSource.JAPANESE_ASMR) {
+                add(SelectionAction(stringResource(R.string.download_open_article), Icons.Default.Album, { viewModel.openArticle(single) }))
+            } else if (single?.sourceId != null) {
+                add(SelectionAction(stringResource(R.string.stored_open_work), Icons.Default.Album, { onOpenWork(single.sourceId) }))
+            }
+            add(
+                SelectionAction(
+                    stringResource(R.string.common_delete),
+                    Icons.Default.Delete,
+                    { if (chosen.isNotEmpty()) viewModel.requestDelete(chosen) },
+                    destructive = true,
+                    enabled = chosen.isNotEmpty(),
+                ),
+            )
+        },
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun StoredFilesBody(
+    viewModel: StoredFilesViewModel,
+    showAudio: Boolean,
+    onShowAudioChange: (Boolean) -> Unit,
+    selecting: Boolean,
+    onSelectingChange: (Boolean) -> Unit,
+    selection: SelectionState<String>,
+    onClearSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val audioListState = rememberLazyListState()
+    val subtitleListState = rememberLazyListState()
+    var query by rememberSaveable { mutableStateOf("") }
+    var preview by remember { mutableStateOf<StoredItem?>(null) }
+    val categoryItems = remember(viewModel.items, showAudio) {
+        viewModel.items.filter { (it.kind == StoredKind.AUDIO) == showAudio }
+    }
+    val visible = remember(categoryItems, query) {
+        categoryItems.filter { storedItemMatches(it, query) }
+    }
+    val pendingDelete = viewModel.pendingDelete
+    if (pendingDelete != null) {
+        if (pendingDelete.items.all { it.kind != StoredKind.AUDIO }) {
+            ConfirmActionDialog(
+                title = stringResource(R.string.stored_delete_subtitles_title),
+                message = stringResource(R.string.stored_delete_subtitles_message, pendingDelete.items.size),
+                confirmLabel = stringResource(R.string.common_delete),
+                onConfirm = { viewModel.confirmDelete(true, onClearSelection) },
+                onDismiss = viewModel::cancelDelete,
+                destructive = true,
+            )
+        } else {
+            DeleteAudioDialog(
+                itemCount = pendingDelete.items.size,
+                subtitleCount = pendingDelete.subtitles,
+                onConfirm = { deleteSubtitles -> viewModel.confirmDelete(deleteSubtitles, onClearSelection) },
+                onCancel = viewModel::cancelDelete,
+            )
+        }
+    }
+    preview?.let { item ->
+        SubtitlePreviewDialog(
+            item = item,
+            onDeleteLanguage = viewModel::deleteSubtitleLanguage,
+            onDismiss = { preview = null },
+        )
+    }
+    Column(modifier.fillMaxSize()) {
         SegmentedTabBar(
             options = listOf(true, false),
             selected = showAudio,
             label = { audio ->
                 stringResource(if (audio) R.string.stored_segment_audio else R.string.stored_segment_subtitle)
             },
-            onSelect = { showAudio = it },
+            onSelect = onShowAudioChange,
             enabled = !selecting,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
@@ -399,12 +459,12 @@ fun StoredFilesScreen(
                                     return@combinedClickable
                                 }
                                 selection.toggle(item.path)
-                                if (selection.isEmpty) selecting = false
+                                if (selection.isEmpty) onSelectingChange(false)
                             },
                             onLongClick = {
-                                selecting = true
+                                onSelectingChange(true)
                                 selection.toggle(item.path)
-                                if (selection.isEmpty) selecting = false
+                                if (selection.isEmpty) onSelectingChange(false)
                             },
                         ),
                     )

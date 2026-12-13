@@ -72,7 +72,7 @@
     <string name="bilibili_already_local_or_downloading">已有本地文件或下载任务</string>
     <string name="bilibili_play_selected">播放所选</string>
     <string name="bilibili_download_track">下载音轨</string>
-    <string name="bilibili_delete_downloads">删除已下载文件</string>
+    <string name="bilibili_delete_downloads">仅清理本地下载副本</string>
     <string name="bilibili_video_title">视频</string>
     <string name="bilibili_reading_video">正在读取视频…</string>
     <string name="bilibili_download_all_tracks">下载全部音轨</string>
@@ -189,4 +189,14 @@
     <string name="bilibili_uid_label">UID %1$d</string>
     <string name="bilibili_play_all">播放全部</string>
     <string name="bilibili_favorites_add_count">加入音频库 (%1$d)</string>
+    <string name="bilibili_favorites_saved_parts_known">已加 %1$d / %2$d P</string>
+    <string name="bilibili_favorites_saved_parts_unknown">已加 %1$d P</string>
+    <string name="bilibili_favorites_total_unknown">总数未知</string>
+    <string name="bilibili_favorites_trial_parts">展开分 P 试听</string>
+    <string name="bilibili_favorites_trial_hint">点击分 P 临时试听，不会自动加入音频库</string>
+    <string name="bilibili_favorites_trial_loading">正在读取分 P 列表…</string>
+    <string name="bilibili_favorites_trial_failed">分 P 读取失败</string>
+    <string name="a11y_bilibili_expand_parts">展开或收起分 P 试听列表</string>
+    <string name="a11y_bilibili_play_part_trial">试听分 P</string>
+    <string name="offline_part_unavailable">所选分 P 无法离线播放，已跳过 %1$d 个不可用分 P</string>
 </resources>

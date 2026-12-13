@@ -2,16 +2,46 @@ package com.nanahoshi.audioplayer.ui.library
 
 import com.nanahoshi.audioplayer.data.LibrarySort
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.WorkIds
 import com.nanahoshi.audioplayer.data.db.FileKind
 import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibrarySearchTest {
+    @Test fun groupedSearchNeverCallsMetadataClient() {
+        class CountingClient {
+            var calls = 0
+            fun facts(folder: FolderEntity) { assertNull(folder.workMeta); calls++ }
+        }
+        val client = CountingClient()
+        val listing = search("audio", listOf(root, chapter), listOf(track(3, chapter.id, "audio")))
+        assertTrue(listing.workHits.containsKey(root.id))
+        val key = libraryListKey(null, LibrarySourceFilter.ALL, "audio")
+        LoadedLibraryListing(key, listing).prefetchMissingMeta(client::facts)
+        assertEquals(0, client.calls)
+        LoadedLibraryListing(key.copy(isSearching = false), listing).prefetchMissingMeta(client::facts)
+        assertEquals(1, client.calls)
+    }
+
+    @Test fun groupedHitsPreviewThreeWithDirectLocation() {
+        val rows = (1L..5).map { track(it, chapter.id, "audio$it") }
+        val result = search("audio", listOf(root, chapter), rows + track(6, chapter.id, "other"))
+        val hit = result.workHits.getValue(root.id)
+        assertEquals(5, hit.totalCount)
+        assertEquals(hit.matches.take(3), hit.tracks(false))
+        assertEquals(3, hit.preview.size)
+        assertEquals(rows.toSet(), hit.tracks(true).map { it.track }.toSet())
+        assertTrue(hit.matches.all { it.folderId == chapter.id && it.workFolderId == root.id })
+        assertTrue(applySearchSourceFilter(result, LibrarySourceFilter.LOCAL).workHits.isEmpty())
+        assertNull(onlineLookupSuggestion("audio", null))
+    }
+
     private val root = FolderEntity(
         id = 1L,
         parentId = null,
@@ -87,6 +117,38 @@ class LibrarySearchTest {
     fun rjNumberStillMatchesTheWork() {
         val result = search("1179806", listOf(root, chapter))
         assertEquals(listOf(root.id), result.folders.map { it.id })
+    }
+
+    @Test
+    fun onlineLookupPreservesZerosAndAcceptsOnlyRj() {
+        assertEquals("RJ01234567", WorkIds.onlineLookupCode(" 01234567 "))
+        assertEquals("RJ001234", WorkIds.onlineLookupCode("rj001234"))
+        assertEquals("RJ1234567", WorkIds.onlineLookupCode("1234567"))
+        assertNull(WorkIds.onlineLookupCode("vj123456"))
+        assertNull(WorkIds.onlineLookupCode("BJ001234"))
+    }
+
+    @Test
+    fun onlineLookupRejectsShortLongAndEmbeddedCodes() {
+        for (query in listOf("", "01", "2024", "12345", "RJ123", "123456789", "RJ 123456", "xRJ123456", "123456x")) {
+            assertNull(query, WorkIds.onlineLookupCode(query))
+        }
+    }
+
+    @Test
+    fun onlyRootSearchSuggestsAnOnlineLookup() {
+        assertEquals("RJ01234567", onlineLookupSuggestion("RJ01234567", null))
+        assertNull(onlineLookupSuggestion("RJ01234567", chapter.id))
+        assertNull(onlineLookupSuggestion("2024", null))
+    }
+
+    @Test
+    fun localNumberMatchingDoesNotDependOnFolderNameOrOnlineLengthLimits() {
+        val renamed = root.copy(name = "renamed", asmrSourceId = "RJ00002024")
+        for (query in listOf("2024", "00002024", "rj00002024")) {
+            assertEquals(listOf(renamed), search(query, listOf(renamed)).folders)
+        }
+        assertTrue(search("VJ00002024", listOf(renamed)).folders.isEmpty())
     }
 
     @Test
@@ -190,21 +252,32 @@ class LibrarySearchTest {
             files = listOf(localFile),
         )
 
+        fun hit(work: FolderEntity, vararg tracks: TrackEntity) =
+            work.id to WorkSearchHit(work, tracks.map { InlineTrackHit(it, work.id) })
+        val asmrHits = mapOf(
+            hit(root, track(33, chapter.id, "match asmr.one track")),
+            hit(dlsite, track(34, dlsite.id, "match DLsite track", TrackSource.DLSITE)),
+            hit(japaneseAsmr, track(35, japaneseAsmr.id, "match Japanese ASMR track", TrackSource.JAPANESE_ASMR)),
+        )
+        val biliHits = mapOf(hit(bili,
+            track(36, bili.id, "match part 1", TrackSource.BILIBILI),
+            track(37, bili.id, "match part 2", TrackSource.BILIBILI),
+        ))
         assertEquals(
             LibraryListing(
                 listOf(dlsite, bili, japaneseAsmr, local, root),
                 listOf(LibraryEntry.File(localFile), LibraryEntry.Audio(localTrack),
                     LibraryEntry.Audio(biliTrack), LibraryEntry.Audio(youtubeTrack)),
-                browsing = false,
+                browsing = false, workHits = asmrHits + biliHits,
             ),
             applySearchSourceFilter(found, LibrarySourceFilter.ALL),
         )
         assertEquals(
-            LibraryListing(listOf(dlsite, japaneseAsmr, root), emptyList(), browsing = false),
+            LibraryListing(listOf(dlsite, japaneseAsmr, root), emptyList(), browsing = false, workHits = asmrHits),
             applySearchSourceFilter(found, LibrarySourceFilter.ASMR),
         )
         assertEquals(
-            LibraryListing(listOf(bili), listOf(LibraryEntry.Audio(biliTrack)), browsing = false),
+            LibraryListing(listOf(bili), listOf(LibraryEntry.Audio(biliTrack)), browsing = false, workHits = biliHits),
             applySearchSourceFilter(found, LibrarySourceFilter.BILIBILI),
         )
         assertEquals(

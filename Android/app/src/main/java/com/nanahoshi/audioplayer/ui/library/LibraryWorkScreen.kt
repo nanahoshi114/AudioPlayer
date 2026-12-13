@@ -5,6 +5,7 @@ import androidx.compose.ui.res.stringResource
 import com.nanahoshi.audioplayer.ui.asmr.workLabel
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,13 +14,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.DropdownMenu
@@ -27,24 +31,36 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.data.HiddenEntries
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.WorkEntryKind
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.isSubtitleFile
+import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.ui.asmr.SearchPiece
 import com.nanahoshi.audioplayer.ui.asmr.searchPieceForCircle
 import com.nanahoshi.audioplayer.ui.asmr.searchPieceForTag
@@ -57,11 +73,21 @@ import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ImmersiveTopBar
 import com.nanahoshi.audioplayer.ui.components.ImmersiveWorkScaffold
 import com.nanahoshi.audioplayer.ui.components.LoadingState
+import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
+import com.nanahoshi.audioplayer.ui.components.StatusBadge
+import com.nanahoshi.audioplayer.ui.components.StatusTone
 import com.nanahoshi.audioplayer.ui.components.WorkHeader
+import com.nanahoshi.audioplayer.ui.components.formatDuration
+import com.nanahoshi.audioplayer.ui.components.pressScale
+import com.nanahoshi.audioplayer.ui.components.rememberLocalNetworkAccess
 import com.nanahoshi.audioplayer.ui.components.toWorkFacts
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
+import com.nanahoshi.audioplayer.ui.theme.LocalDarkTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -73,6 +99,7 @@ fun LibraryWorkScreen(
     onVerifyJaDownload: (String) -> Unit = {},
     onVerifyJaRefresh: (String) -> Unit = {},
     onSearchWorkPiece: (SearchPiece) -> Unit = {},
+    onOpenModelSettings: () -> Unit = {},
     viewModel: LibraryViewModel = viewModel(),
 ) {
     LaunchedEffect(folderId) { viewModel.openWork(folderId) }
@@ -83,6 +110,8 @@ fun LibraryWorkScreen(
     val listing = loaded?.takeIf { it.request === request }?.listing
     val folders = listing?.folders.orEmpty()
     val showSubtitleFiles by viewModel.showSubtitleFiles.collectAsStateWithLifecycle()
+    val offlineOnly by viewModel.offlineOnly.collectAsStateWithLifecycle()
+    val withSubtitlesOnly by viewModel.withSubtitlesOnly.collectAsStateWithLifecycle()
     val listedEntries = listing?.entries.orEmpty()
     val entries = if (showSubtitleFiles) listedEntries else listedEntries.filterNot {
         it is LibraryEntry.File && isSubtitleFile(it.file.name)
@@ -96,12 +125,20 @@ fun LibraryWorkScreen(
     val pendingAudioDelete by viewModel.pendingAudioDelete.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
     val splittableTrackIds by viewModel.splittableTrackIds.collectAsStateWithLifecycle()
+    val workContinueHint by viewModel.workContinueHint.collectAsStateWithLifecycle()
+    val workLastFolderId by viewModel.workLastFolderId.collectAsStateWithLifecycle()
+    val workDefaultFolderId by viewModel.workDefaultFolderId.collectAsStateWithLifecycle()
+    val showHiddenEntries by viewModel.showHiddenEntries.collectAsStateWithLifecycle()
+    val hiddenEntries by viewModel.hiddenWorkEntries.collectAsStateWithLifecycle(HiddenEntries())
+    val visibleTracks = remember(entries) { entries.filterIsInstance<LibraryEntry.Audio>().map { it.track } }
     val selectedTracks by viewModel.selectedTrackIds.collectAsStateWithLifecycle()
     val selectedFolders by viewModel.selectedFolderIds.collectAsStateWithLifecycle()
     val selectedFiles by viewModel.selectedFileIds.collectAsStateWithLifecycle()
-    val audioSelection by viewModel.hasSelectedAudio.collectAsStateWithLifecycle()
-    val hasSelectedAudio = audioSelection == LibraryViewModel.AudioSelection(selectedTracks, selectedFolders, workFileSource)
     val selecting = selectedTracks.isNotEmpty() || selectedFolders.isNotEmpty() || selectedFiles.isNotEmpty()
+    var selectionPlan by remember { mutableStateOf<LibrarySelectionPlan?>(null) }
+    LaunchedEffect(selecting, selectedTracks, selectedFolders, selectedFiles, request?.folderId, workFileSource, hiddenEntries) {
+        selectionPlan = if (selecting) withContext(Dispatchers.IO) { viewModel.selectionPlan() } else null
+    }
     val selectedLocalRemoval by viewModel.selectedLocalRemoval.collectAsStateWithLifecycle()
     val removalSelection = LibraryViewModel.LocalRemovalSelection(selectedTracks, selectedFolders, selectedFiles, workFileSource)
     val removalPlan = selectedLocalRemoval?.takeIf { it.first == removalSelection }?.second
@@ -111,8 +148,26 @@ fun LibraryWorkScreen(
     var bindingTrack by remember { mutableStateOf<TrackEntity?>(null) }
     var bindingSubtitleFile by remember { mutableStateOf<LibraryFileEntity?>(null) }
     var batchBindingOpen by remember { mutableStateOf(false) }
+    val batchSubtitlePrep by viewModel.batchSubtitlePrep.collectAsStateWithLifecycle()
+    var lastBatchSelectionMode by rememberSaveable { mutableStateOf(false) }
+    var refreshBatchPrepOnResume by rememberSaveable { mutableStateOf(false) }
     val headerFolder = location?.path?.firstOrNull()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val notificationPermission = rememberNotificationPermissionRequester()
+    val localNetwork = rememberLocalNetworkAccess { viewModel.showMessage(R.string.whisper_error_local_network) }
+    DisposableEffect(lifecycleOwner, batchSubtitlePrep != null, refreshBatchPrepOnResume, lastBatchSelectionMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && refreshBatchPrepOnResume) {
+                refreshBatchPrepOnResume = false
+                if (viewModel.batchSubtitlePrep.value != null) {
+                    viewModel.prepareBatchWhisper(lastBatchSelectionMode)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val openTree = rememberLauncherForActivityResult(OpenPersistableTree()) { uri ->
         if (uri != null) {
             persistRead(context, uri)
@@ -126,12 +181,20 @@ fun LibraryWorkScreen(
             onBack()
         }
     }
+    fun openHiddenAncestorParent(ancestorId: Long) {
+        val path = location?.path.orEmpty()
+        val idx = path.indexOfFirst { it.id == ancestorId }
+        val targetId = if (idx > 0) path[idx - 1].id else path.firstOrNull()?.id
+        if (targetId != null) viewModel.goToWorkAncestor(targetId)
+    }
     BackHandler { leaveOrUp() }
 
     val facts = headerFolder?.toWorkFacts()
     val sourceId = headerFolder?.asmrSourceId.orEmpty()
 
     val title = stringResource(R.string.library_work_title)
+    val directHiddenLabel = stringResource(R.string.library_entry_hidden_badge)
+    val inheritedHiddenLabel = stringResource(R.string.library_entry_inherited_hidden_badge)
     val pageState = rememberScrollState()
     if (workMissing || headerFolder == null || facts == null) {
         Column(Modifier.fillMaxSize()) {
@@ -154,21 +217,23 @@ fun LibraryWorkScreen(
             loading = listing == null || (busy && folders.isEmpty() && entries.isEmpty()),
             selectionBar = if (selecting) {
                 {
-                    val createPlaylistFirst = stringResource(R.string.library_create_playlist_first)
                     SelectionTopBar(
                         count = selectedTracks.size + selectedFolders.size + selectedFiles.size,
                         onClose = viewModel::clearSelection,
                         actions = buildLibrarySelectionActions(
                             context = context,
-                            includeAudioActions = hasSelectedAudio,
-                            playlists = playlists,
+                            includeAudioActions = selectionPlan?.includeAudioActions ?: false,
                             removalPlan = removalPlan,
                             onPlayNext = viewModel::playNextSelection,
                             onAppend = viewModel::appendSelection,
-                            onDownload = viewModel::downloadSelection,
+                            onDownload = { notificationPermission.run { viewModel.downloadSelection() } },
                             onPickPlaylist = { pickingPlaylist = true },
-                            onNoPlaylists = { viewModel.note(createPlaylistFirst) },
                             onDeleteDownloaded = { plan -> viewModel.deleteDownloadedSelection(removalSelection, plan) },
+                            selectionPlan = selectionPlan,
+                            onBatchWhisper = {
+                                lastBatchSelectionMode = true
+                                viewModel.prepareBatchWhisper(selection = true)
+                            },
                         ),
                     )
                 }
@@ -204,6 +269,49 @@ fun LibraryWorkScreen(
                                     },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.library_batch_whisper_folder)) },
+                                    onClick = {
+                                        menu = false
+                                        lastBatchSelectionMode = false
+                                        viewModel.prepareBatchWhisper(selection = false)
+                                    },
+                                )
+                                val currentDirId = request?.folderId
+                                val inSubfolder = currentDirId != null && currentDirId != headerFolder.id
+                                val isCurrentDefault = inSubfolder && workDefaultFolderId == currentDirId
+                                if (inSubfolder && !isCurrentDefault) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.library_set_default_folder)) },
+                                        onClick = {
+                                            menu = false
+                                            viewModel.setDefaultListeningFolder()
+                                        },
+                                    )
+                                }
+                                if (workDefaultFolderId != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.library_clear_default_folder)) },
+                                        onClick = {
+                                            menu = false
+                                            viewModel.clearDefaultListeningFolder()
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (showHiddenEntries) R.string.library_hide_hidden_entries
+                                                else R.string.library_show_hidden_entries,
+                                            ),
+                                        )
+                                    },
+                                    onClick = {
+                                        menu = false
+                                        viewModel.toggleHiddenEntries()
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.library_remove_from_library)) },
                                     onClick = {
                                         menu = false
@@ -233,7 +341,7 @@ fun LibraryWorkScreen(
                     ) {
                         AppPrimaryButton(
                             text = stringResource(R.string.library_download_whole_work),
-                            onClick = { viewModel.cacheFolder(headerFolder.id) },
+                            onClick = { notificationPermission.run { viewModel.cacheFolder(headerFolder.id) } },
                             leadingIcon = Icons.Default.Download,
                         )
                         if (TrackSource.JAPANESE_ASMR in workSources) {
@@ -254,9 +362,22 @@ fun LibraryWorkScreen(
                 }
             },
             controls = {
+                workContinueHint?.let { hint ->
+                    WorkContinueHintCard(
+                        trackTitle = hint.trackTitle,
+                        positionMs = hint.positionMs,
+                        durationMs = hint.durationMs,
+                        onResume = viewModel::resumeCurrentWork,
+                    )
+                }
                 val toggleSubDesc = stringResource(R.string.a11y_show_subtitle_files)
                 SectionHeader(stringResource(R.string.library_files_section))
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     AppFilterChip(
                         selected = showSubtitleFiles,
                         onClick = viewModel::toggleSubtitleFiles,
@@ -264,6 +385,28 @@ fun LibraryWorkScreen(
                         leadingIcon = { Icon(Icons.Default.Subtitles, contentDescription = null) },
                         modifier = Modifier.semantics { contentDescription = toggleSubDesc },
                     )
+                    AppFilterChip(
+                        selected = offlineOnly,
+                        onClick = viewModel::toggleOfflineOnly,
+                        label = stringResource(R.string.library_filter_offline),
+                    )
+                    AppFilterChip(
+                        selected = withSubtitlesOnly,
+                        onClick = viewModel::toggleWithSubtitlesOnly,
+                        label = stringResource(R.string.library_filter_with_subtitles),
+                    )
+                    if (workDefaultFolderId != null && workDefaultFolderId == request?.folderId) {
+                        StatusBadge(
+                            text = stringResource(R.string.library_default_folder_badge),
+                            tone = StatusTone.Success,
+                        )
+                    }
+                    if (showHiddenEntries) {
+                        StatusBadge(
+                            text = stringResource(R.string.library_showing_hidden_badge),
+                            tone = StatusTone.Active,
+                        )
+                    }
                 }
                 if (workSources.size > 1) {
                     SegmentedTabBar(
@@ -286,7 +429,14 @@ fun LibraryWorkScreen(
         ) {
             if (folders.isEmpty() && entries.isEmpty()) {
                 item(key = "empty") {
-                    if (hiddenSubtitleCount > 0) {
+                    if (offlineOnly || withSubtitlesOnly) {
+                        EmptyState(
+                            title = stringResource(R.string.library_empty_filter_title),
+                            message = stringResource(R.string.library_empty_filter_message),
+                            actionLabel = stringResource(R.string.library_clear_filters),
+                            onAction = viewModel::clearExtraFilters,
+                        )
+                    } else if (hiddenSubtitleCount > 0) {
                         EmptyState(
                             title = stringResource(R.string.library_hidden_subtitles_title),
                             message = stringResource(R.string.library_hidden_subtitles_message, hiddenSubtitleCount),
@@ -302,30 +452,86 @@ fun LibraryWorkScreen(
                 }
             }
             items(folders, key = { "folder-${it.id}" }) { folder ->
-                FolderRow(
-                    modifier = libraryMotionModifier(),
-                    folder = folder,
-                    selected = folder.id in selectedFolders,
-                    selecting = selecting,
-                    onClick = {
-                        if (selecting) viewModel.toggleFolder(folder.id) else viewModel.openWorkFolder(request, folder)
-                    },
-                    onLongClick = { viewModel.beginSelection(folderId = folder.id) },
-                    onCache = null,
-                    onRecognize = null,
-                    onDelete = null,
-                )
+                val isLastFolder = folder.id == workLastFolderId
+                val isDefaultFolder = folder.id == workDefaultFolderId
+                val directlyHidden = hiddenEntries.directlyHidden(WorkEntryKind.FOLDER, folder.id)
+                val inheritedHidden = folder.id in hiddenEntries.inheritedHiddenFolderIds
+                val hiddenAncestorId = hiddenEntries.hiddenAncestor(WorkEntryKind.FOLDER, folder.id)
+                val hiddenLabel = when {
+                    directlyHidden -> stringResource(R.string.library_entry_hidden_badge)
+                    inheritedHidden -> stringResource(R.string.library_entry_inherited_hidden_badge)
+                    else -> null
+                }
+                val folderRow: @Composable (Modifier) -> Unit = { rowModifier ->
+                    FolderRow(
+                        modifier = rowModifier,
+                        folder = folder,
+                        selected = folder.id in selectedFolders,
+                        selecting = selecting,
+                        onClick = {
+                            if (selecting) viewModel.toggleFolder(folder.id) else viewModel.openWorkFolder(request, folder)
+                        },
+                        onLongClick = { viewModel.beginSelection(folderId = folder.id) },
+                        onCache = null,
+                        onRecognize = null,
+                        onDelete = null,
+                        hiddenStatusLabel = hiddenLabel,
+                        onHide = if (!directlyHidden && !inheritedHidden) {
+                            { viewModel.setEntryHidden(WorkEntryKind.FOLDER, folder.id, true) }
+                        } else null,
+                        onUnhide = if (directlyHidden) {
+                            { viewModel.setEntryHidden(WorkEntryKind.FOLDER, folder.id, false) }
+                        } else null,
+                        onOpenHiddenAncestor = if (inheritedHidden && hiddenAncestorId != null) {
+                            { openHiddenAncestorParent(hiddenAncestorId) }
+                        } else null,
+                    )
+                }
+                if (isLastFolder || isDefaultFolder) {
+                    val dark = LocalDarkTheme.current
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (dark) 0.24f else 0.32f),
+                        modifier = libraryMotionModifier()
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            FlowRow(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (isDefaultFolder) {
+                                    StatusBadge(
+                                        text = stringResource(R.string.library_default_folder_badge),
+                                        tone = StatusTone.Success,
+                                    )
+                                }
+                                if (isLastFolder) {
+                                    StatusBadge(
+                                        text = stringResource(R.string.library_continue_listening_recent),
+                                        tone = StatusTone.Active,
+                                    )
+                                }
+                            }
+                            folderRow(Modifier)
+                        }
+                    }
+                } else {
+                    folderRow(libraryMotionModifier())
+                }
             }
             libraryEntries(
                 entries = entries,
                 selectedTracks = selectedTracks,
                 selectedFiles = selectedFiles,
                 selecting = selecting,
-                onTrackClick = { track -> if (selecting) viewModel.toggleTrack(track.id) else viewModel.play(track) },
+                onTrackClick = { track -> if (selecting) viewModel.toggleTrack(track.id) else viewModel.playInWork(track, listing?.playbackCandidates ?: visibleTracks) },
                 onTrackLongClick = { track -> viewModel.beginSelection(trackId = track.id) },
                 onTrackAppend = viewModel::append,
                 onTrackPlayNext = viewModel::playNext,
-                onTrackDownload = viewModel::downloadTrack,
+                onTrackDownload = { track -> notificationPermission.run { viewModel.downloadTrack(track) } },
                 onTrackDeleteDownloaded = viewModel::deleteDownloadedTrack,
                 onTrackDelete = null,
                 onTrackBindSubtitle = { track -> bindingTrack = track },
@@ -344,6 +550,20 @@ fun LibraryWorkScreen(
                 onFileDeleteDownloaded = viewModel::deleteDownloadedFile,
                 splittableTrackIds = splittableTrackIds,
                 onTrackSplitChapters = viewModel::requestSplit,
+                trackHiddenStatusLabel = { track ->
+                    when {
+                        hiddenEntries.directlyHidden(WorkEntryKind.TRACK, track.id) -> directHiddenLabel
+                        track.id in hiddenEntries.inheritedHiddenTrackIds -> inheritedHiddenLabel
+                        else -> null
+                    }
+                },
+                onTrackHide = { track -> viewModel.setEntryHidden(WorkEntryKind.TRACK, track.id, true) },
+                onTrackUnhide = { track -> viewModel.setEntryHidden(WorkEntryKind.TRACK, track.id, false) },
+                onTrackOpenHiddenAncestor = { track ->
+                    hiddenEntries.hiddenAncestor(WorkEntryKind.TRACK, track.id)?.let(::openHiddenAncestorParent)
+                },
+                isTrackDirectlyHidden = { track -> hiddenEntries.directlyHidden(WorkEntryKind.TRACK, track.id) },
+                isTrackInheritedHidden = { track -> track.id in hiddenEntries.inheritedHiddenTrackIds },
             )
         }
     }
@@ -379,5 +599,97 @@ fun LibraryWorkScreen(
             viewModel = viewModel,
             onDismiss = { batchBindingOpen = false },
         )
+    }
+    batchSubtitlePrep?.let { summary ->
+        BatchSubtitlePrepSheet(
+            summary = summary,
+            onConfirm = { shown, downloadConfirmed, cloudUploadConfirmed, dlsiteMode ->
+                val runConfirm = {
+                    viewModel.confirmBatchWhisper(
+                        shown = shown,
+                        downloadConfirmed = downloadConfirmed,
+                        cloudUploadConfirmed = cloudUploadConfirmed,
+                        dlsiteMode = dlsiteMode,
+                    )
+                    if (lastBatchSelectionMode && selecting) {
+                        viewModel.clearSelection()
+                    }
+                }
+                if (downloadConfirmed && shown.needsDownload > 0) {
+                    notificationPermission.run(runConfirm)
+                } else {
+                    runConfirm()
+                }
+            },
+            onDismiss = viewModel::dismissBatchWhisper,
+            onConfigureModel = {
+                refreshBatchPrepOnResume = true
+                onOpenModelSettings()
+            },
+            onRequestLocalNetworkPermission = {
+                refreshBatchPrepOnResume = true
+                localNetwork.run(true) {
+                    refreshBatchPrepOnResume = false
+                    viewModel.prepareBatchWhisper(lastBatchSelectionMode)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WorkContinueHintCard(
+    trackTitle: String,
+    positionMs: Long,
+    durationMs: Long,
+    onResume: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onResume,
+        interactionSource = interaction,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .heightIn(min = 48.dp)
+            .pressScale(interaction),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    Icons.Default.PlayCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp),
+                )
+                Text(
+                    text = stringResource(
+                        R.string.library_work_continue_hint,
+                        trackTitle,
+                        formatDuration(positionMs),
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (durationMs > 0L) {
+                RoundedProgress(progress = playbackProgress(positionMs, durationMs))
+            }
+        }
     }
 }

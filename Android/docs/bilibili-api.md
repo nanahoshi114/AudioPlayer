@@ -76,6 +76,8 @@
 
 ## 字幕语言与翻译入口
 
+分 P 页通过 `SubtitleBindingStore.observePartBadges` 观察手动绑定、已发布的生成字幕和本地 B 站字幕；明确关闭时隐藏徽章，不为徽章请求远端字幕。
+
 字幕仍按原有中文优先规则自动选择，不提供字幕语言选择器。`BiliSubtitle.Ready` 同时携带所选字幕的可空 `language`；字幕加载结果将原文语言及是否可手动翻译传到播放器。字幕正文请求继续不携带登录凭证。
 
 缓存仍为 `filesDir/bilibili/{bvid}/{cid}.json`，在保留 `body` 结构的同时，以应用专用 `_audioPlayerSubtitle.language` 字段保存语言。下载缓存和播放时补缓存共用写入逻辑；旧缓存没有字段时正常解析正文，不增加数据库迁移或强制联网。随音轨删除的字幕及其语言信息仍在同一个文件中。

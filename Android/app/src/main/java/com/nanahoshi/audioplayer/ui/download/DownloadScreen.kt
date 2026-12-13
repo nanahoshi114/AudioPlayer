@@ -59,6 +59,7 @@ import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.StatusTone
 import com.nanahoshi.audioplayer.ui.components.rememberLocalNetworkAccess
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -175,18 +176,18 @@ class DownloadViewModel(app: Application) : AndroidViewModel(app) {
     fun play(job: DownloadEntity) {
         val path = job.localPath ?: return
         val source = job.source?.let { raw -> runCatching { TrackSource.valueOf(raw) }.getOrNull() }
-        graph.player.playStoredAudio(
-            StoredAudioRequest(
-                path = path,
-                title = job.title,
-                artist = null,
-                trackId = job.trackId.takeIf { it > 0L },
-                source = source,
-                workKey = job.workKey,
-                workCode = job.workKey,
-                fileKey = job.fileKey,
-            ),
+        val request = StoredAudioRequest(
+            path = path,
+            title = job.title,
+            artist = null,
+            trackId = job.trackId.takeIf { it > 0L },
+            source = source,
+            workKey = job.workKey,
+            workCode = job.workKey,
+            fileKey = job.fileKey,
+            remoteUrl = job.remoteUrl,
         )
+        graph.player.playStoredAudio(request)
     }
 }
 
@@ -198,28 +199,9 @@ fun DownloadScreen(
     initialSubtitles: Boolean = false,
     onVerifyJaDownload: (String) -> Unit = {},
 ) {
-    val jobs by viewModel.jobs.collectAsStateWithLifecycle(emptyList())
-    val whisperJobs by viewModel.whisperJobs.collectAsStateWithLifecycle(emptyList())
-    val translationJobs by viewModel.translationJobs.collectAsStateWithLifecycle(emptyList())
-    val publishedWhisperIds by viewModel.publishedWhisperIds.collectAsStateWithLifecycle(emptyList())
-    val publishedTranslationIds by viewModel.publishedTranslationIds.collectAsStateWithLifecycle(emptyList())
-    val dependencies by viewModel.dependencies.collectAsStateWithLifecycle()
-    val localNetwork = rememberLocalNetworkAccess { viewModel.reportLocalNetworkDenied() }
-    var subtitles by rememberSaveable { mutableStateOf(initialSubtitles) }
+    var subtitles by rememberSaveable(initialSubtitles) { mutableStateOf(initialSubtitles) }
     var confirmingClear by rememberSaveable { mutableStateOf(false) }
-    val audioState = rememberLazyListState()
-    val subtitleState = rememberLazyListState()
-    val publishedWhispers = remember(publishedWhisperIds) { publishedWhisperIds.toSet() }
-    val publishedTranslations = remember(publishedTranslationIds) { publishedTranslationIds.toSet() }
-    val subtitleTasks = remember(whisperJobs, translationJobs) { sortSubtitleTasks(whisperJobs, translationJobs) }
-    val clearableCount = remember(subtitles, whisperJobs, translationJobs, jobs, publishedWhispers, publishedTranslations) {
-        if (subtitles) {
-            whisperJobs.count { isClearableCompletedWhisper(it, publishedWhispers) } +
-                translationJobs.count { isClearableCompletedTranslation(it, publishedTranslations) }
-        } else {
-            jobs.count { isClearableCompletedDownload(it) }
-        }
-    }
+    val clearableCount = rememberClearableTaskCount(viewModel, subtitles)
     Column(Modifier.fillMaxSize()) {
         AppTopBar(
             title = stringResource(R.string.download_tasks_title),
@@ -234,13 +216,97 @@ fun DownloadScreen(
                 }
             },
         )
+        DownloadTasksBody(
+            subtitles = subtitles,
+            onSubtitlesChange = { subtitles = it },
+            viewModel = viewModel,
+            onVerifyJaDownload = onVerifyJaDownload,
+            modifier = Modifier.weight(1f),
+        )
+    }
+    if (confirmingClear) {
+        ConfirmClearCompletedDialog(
+            subtitles = subtitles,
+            onConfirm = {
+                confirmingClear = false
+                if (subtitles) viewModel.clearCompletedSubtitles() else viewModel.clearCompletedDownloads()
+            },
+            onDismiss = { confirmingClear = false },
+        )
+    }
+}
+
+@Composable
+internal fun rememberClearableTaskCount(
+    viewModel: DownloadViewModel,
+    subtitles: Boolean,
+): Int {
+    val jobs by viewModel.jobs.collectAsStateWithLifecycle(emptyList())
+    val whisperJobs by viewModel.whisperJobs.collectAsStateWithLifecycle(emptyList())
+    val translationJobs by viewModel.translationJobs.collectAsStateWithLifecycle(emptyList())
+    val publishedWhisperIds by viewModel.publishedWhisperIds.collectAsStateWithLifecycle(emptyList())
+    val publishedTranslationIds by viewModel.publishedTranslationIds.collectAsStateWithLifecycle(emptyList())
+    val publishedWhispers = remember(publishedWhisperIds) { publishedWhisperIds.toSet() }
+    val publishedTranslations = remember(publishedTranslationIds) { publishedTranslationIds.toSet() }
+    return remember(subtitles, whisperJobs, translationJobs, jobs, publishedWhispers, publishedTranslations) {
+        if (subtitles) {
+            whisperJobs.count { isClearableCompletedWhisper(it, publishedWhispers) } +
+                translationJobs.count { isClearableCompletedTranslation(it, publishedTranslations) }
+        } else {
+            jobs.count { isClearableCompletedDownload(it) }
+        }
+    }
+}
+
+@Composable
+internal fun ConfirmClearCompletedDialog(
+    subtitles: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ConfirmActionDialog(
+        title = stringResource(R.string.download_clear_completed_title),
+        message = stringResource(
+            if (subtitles) R.string.download_clear_completed_subtitle_message
+            else R.string.download_clear_completed_audio_message,
+        ),
+        confirmLabel = stringResource(R.string.download_clear_completed_confirm),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+        destructive = false,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun DownloadTasksBody(
+    subtitles: Boolean,
+    onSubtitlesChange: (Boolean) -> Unit,
+    viewModel: DownloadViewModel,
+    onVerifyJaDownload: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val jobs by viewModel.jobs.collectAsStateWithLifecycle(emptyList())
+    val whisperJobs by viewModel.whisperJobs.collectAsStateWithLifecycle(emptyList())
+    val translationJobs by viewModel.translationJobs.collectAsStateWithLifecycle(emptyList())
+    val publishedWhisperIds by viewModel.publishedWhisperIds.collectAsStateWithLifecycle(emptyList())
+    val publishedTranslationIds by viewModel.publishedTranslationIds.collectAsStateWithLifecycle(emptyList())
+    val dependencies by viewModel.dependencies.collectAsStateWithLifecycle()
+    val localNetwork = rememberLocalNetworkAccess { viewModel.reportLocalNetworkDenied() }
+    val notificationPermission = rememberNotificationPermissionRequester()
+    val audioState = rememberLazyListState()
+    val subtitleState = rememberLazyListState()
+    val publishedWhispers = remember(publishedWhisperIds) { publishedWhisperIds.toSet() }
+    val publishedTranslations = remember(publishedTranslationIds) { publishedTranslationIds.toSet() }
+    val subtitleTasks = remember(whisperJobs, translationJobs) { sortSubtitleTasks(whisperJobs, translationJobs) }
+    Column(modifier.fillMaxSize()) {
         SegmentedTabBar(
             options = listOf(false, true),
             selected = subtitles,
             label = { isSub ->
                 stringResource(if (isSub) R.string.download_segment_subtitle else R.string.download_segment_download)
             },
-            onSelect = { subtitles = it },
+            onSelect = onSubtitlesChange,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
         if (!subtitles && jobs.any { it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.QUEUED }) {
@@ -270,8 +336,10 @@ fun DownloadScreen(
                             job = job,
                             progressFlow = viewModel.progress,
                             onRetry = {
-                                if (job.phase == JA_VERIFY_PHASE) viewModel.verifyJapaneseWork(job.id, onVerifyJaDownload)
-                                else viewModel.retry(job.id)
+                                notificationPermission.run {
+                                    if (job.phase == JA_VERIFY_PHASE) viewModel.verifyJapaneseWork(job.id, onVerifyJaDownload)
+                                    else viewModel.retry(job.id)
+                                }
                             },
                             onCancel = { viewModel.cancelDownload(job.id) },
                             onDelete = { viewModel.delete(job.id) },
@@ -295,12 +363,18 @@ fun DownloadScreen(
                                     dependencyId = dependencies[job.id],
                                     publishedIds = publishedWhispers,
                                     onRetry = {
-                                        localNetwork.run(viewModel.retryNeedsLocalNetwork(job)) {
-                                            viewModel.retryWhisper(job.id)
+                                        notificationPermission.run {
+                                            localNetwork.run(viewModel.retryNeedsLocalNetwork(job)) {
+                                                viewModel.retryWhisper(job.id)
+                                            }
                                         }
                                     },
                                     onCancel = { viewModel.cancelWhisper(job.id) },
-                                    onRetryTranslation = { viewModel.retryWhisperTranslation(job.id) },
+                                    onRetryTranslation = {
+                                        notificationPermission.run {
+                                            viewModel.retryWhisperTranslation(job.id)
+                                        }
+                                    },
                                     onDelete = { viewModel.deleteWhisper(job.id) },
                                 )
                             }
@@ -311,7 +385,11 @@ fun DownloadScreen(
                                     progressFlow = viewModel.progress,
                                     publishedIds = publishedTranslations,
                                     onCancel = { viewModel.cancelTranslation(job.id) },
-                                    onRetry = { viewModel.retryTranslation(job) },
+                                    onRetry = {
+                                        notificationPermission.run {
+                                            viewModel.retryTranslation(job)
+                                        }
+                                    },
                                     onDelete = { viewModel.deleteTranslation(job.id) },
                                 )
                             }
@@ -320,22 +398,6 @@ fun DownloadScreen(
                 }
             }
         }
-    }
-    if (confirmingClear) {
-        ConfirmActionDialog(
-            title = stringResource(R.string.download_clear_completed_title),
-            message = stringResource(
-                if (subtitles) R.string.download_clear_completed_subtitle_message
-                else R.string.download_clear_completed_audio_message,
-            ),
-            confirmLabel = stringResource(R.string.download_clear_completed_confirm),
-            onConfirm = {
-                confirmingClear = false
-                if (subtitles) viewModel.clearCompletedSubtitles() else viewModel.clearCompletedDownloads()
-            },
-            onDismiss = { confirmingClear = false },
-            destructive = false,
-        )
     }
 }
 

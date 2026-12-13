@@ -30,10 +30,13 @@ internal class DownloadArchiveRunner(private val center: DownloadCenter) {
         expectedFolderId: Long? = null,
     ): DownloadCenter.Enqueued = center.prepare {
         center.archiveLock.withLock {
-            val key = DlsiteClient.canonicalWorkno(workno)
-            val folder = library.folderBySource(key) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
+            val parts = WorkIds.parts(workno) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
+            val requested = parts.prefix + parts.digits
+            val folder = library.folderBySource(requested) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
+            val key = folder.asmrSourceId?.takeIf { WorkIds.matches(it) && it.length > requested.length } ?: requested
+            val lookupKeys = listOf(key, WorkIds.canonical(key)).distinct()
             check(expectedFolderId == null || folder.id == expectedFolderId) { DOWNLOAD_LIBRARY_REQUIRED }
-            db.downloads().activeArchive(key)?.takeIf { it.workFolderId == folder.id }?.let { return@withLock DownloadCenter.Enqueued(it.id, false) }
+            lookupKeys.firstNotNullOfOrNull { db.downloads().activeArchive(it)?.takeIf { job -> job.workFolderId == folder.id } }?.let { return@withLock DownloadCenter.Enqueued(it.id, false) }
             val saved = db.dlsiteOriginals().work(key)
             val entries = db.dlsiteOriginals().entries(key)
             if (saved != null && entries.any { it.kind == "AUDIO" } && isOriginalWorkIntact(entries)) {
@@ -46,7 +49,7 @@ internal class DownloadArchiveRunner(private val center: DownloadCenter) {
                         }
                     }
                 check(library.folderBySource(key)?.id == folder.id) { DOWNLOAD_LIBRARY_REQUIRED }
-                if (!needsRelink) db.downloads().latestArchive(key)?.takeIf { it.status == DownloadStatus.DONE }
+                if (!needsRelink) lookupKeys.firstNotNullOfOrNull { db.downloads().latestArchive(it) }?.takeIf { it.status == DownloadStatus.DONE }
                     ?.let { return@withLock DownloadCenter.Enqueued(it.id, false) }
             }
             db.withTransaction {
@@ -90,7 +93,7 @@ internal class DownloadArchiveRunner(private val center: DownloadCenter) {
         var published = false
         val oldCopies = db.tracks().onlineWithLocal().filter { track ->
             track.source == TrackSource.DLSITE &&
-                center.requestWorkno(track)?.let { DlsiteClient.canonicalWorkno(it) } == workno
+                center.requestWorkno(track)?.let { DlsiteClient.canonicalWorkno(it) } == DlsiteClient.canonicalWorkno(workno)
         }.mapNotNull { track -> track.localUri?.takeIf { path -> path.startsWith("/") }?.let { track.id to it } }
         val oldDirectory = db.dlsiteOriginals().work(workno)?.directory
         try {

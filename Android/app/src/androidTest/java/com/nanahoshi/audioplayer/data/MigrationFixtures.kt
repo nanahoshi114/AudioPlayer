@@ -3,7 +3,7 @@ package com.nanahoshi.audioplayer.data
 import android.database.sqlite.SQLiteDatabase
 
 /**
- * 把当前 v25 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
+ * 把当前 v27 Room 库逐级还原成旧版本的「真实结构」，供迁移测试使用。
  *
  * Android API 24–33 的 SQLite 不支持 `ALTER TABLE ... DROP COLUMN`（需要 3.35+），
  * 因此这里用「新建旧表 → 复制共有列 → 删除新表 → 改名」的方式逆向重建，
@@ -147,7 +147,28 @@ private fun SQLiteDatabase.rebuild(
     indexes.forEach { execSQL(it) }
 }
 
+internal fun SQLiteDatabase.removeV27SchemaChanges() {
+    listOf("user_bookmarks", "system_collections", "hidden_work_entries", "search_history").forEach {
+        execSQL("DROP TABLE $it")
+    }
+}
+
+internal fun SQLiteDatabase.removeV26SchemaChanges() {
+    removeV27SchemaChanges()
+    for (table in listOf("listening_progress", "recent_playback", "work_listening_prefs", "subtitle_offset_prefs")) {
+        execSQL("DROP TABLE $table")
+    }
+    rebuild(
+        "queue_items", QUEUE_COLUMNS, QUEUE_COLUMNS.keys.toList(),
+        listOf("CREATE INDEX index_queue_items_trackId ON queue_items (trackId)"),
+        extraConstraints = listOf(
+            "FOREIGN KEY(trackId) REFERENCES tracks(id) ON UPDATE NO ACTION ON DELETE CASCADE",
+        ),
+    )
+}
+
 internal fun SQLiteDatabase.removeV25SchemaChanges() {
+    removeV26SchemaChanges()
     execSQL("DROP TABLE IF EXISTS japaneseasmr_chapter_splits")
     rebuild(
         "japaneseasmr_posts",

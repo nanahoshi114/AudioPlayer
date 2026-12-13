@@ -27,6 +27,21 @@ data class SubtitleCue(
     val sourceCount: Int = 1,
 )
 
+enum class SubtitleDisplayMode { ORIGINAL, TRANSLATED, BILINGUAL }
+
+fun SubtitleCue.line(mode: SubtitleDisplayMode): String = when (mode) {
+    SubtitleDisplayMode.ORIGINAL -> text
+    SubtitleDisplayMode.TRANSLATED -> line(true)
+    SubtitleDisplayMode.BILINGUAL -> {
+        val other = translation?.trim().orEmpty()
+        when {
+            other.isEmpty() || other == text.trim() -> text
+            text.isBlank() -> other
+            else -> "$text\n$other"
+        }
+    }
+}
+
 fun SubtitleCue.line(chinese: Boolean): String {
     if (!chinese) return text
     val translated = translation?.trim().orEmpty()

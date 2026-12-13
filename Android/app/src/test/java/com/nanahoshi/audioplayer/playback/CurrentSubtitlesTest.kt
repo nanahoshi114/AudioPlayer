@@ -87,6 +87,44 @@ class CurrentSubtitlesTest {
         }
     }
 
+    @Test fun modeAndOffsetChangesNeverReloadAndResetUsesRawCues() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val key = SubtitleOffsetKey("local:/a", "generated:abc")
+        val saved = MutableStateFlow<Long?>(null)
+        val writer = com.nanahoshi.audioplayer.ui.components.KeyedSubtitleOffsetWriter<SubtitleOffsetKey>(
+            scope, persist = { _, value -> saved.value = value ?: 0L }, debounceMs = 20,
+        )
+        var loads = 0
+        val current = CurrentSubtitles(scope, MutableStateFlow(listOf(row(1))), MutableStateFlow(Unit),
+            writer, { saved }) {
+            loads++
+            loaded("one", "two").copy(offsetKey = key).withOffset(200)
+        }
+        val reader = launch { current.state.collect {} }
+        try {
+            withTimeout(3000) {
+                current.select(1)
+                current.state.first { it.forItem(1) != null }
+                current.setDisplayMode(1, SubtitleDisplayMode.BILINGUAL)
+                assertEquals(SubtitleDisplayMode.BILINGUAL, current.selection.value.displayMode)
+                current.nudgeOffset(1, 100)
+                current.nudgeOffset(1, 500)
+                val shifted = current.state.first { it.loaded?.appliedOffsetMs == 800L }.loaded!!
+                assertEquals(800L, shifted.cues.single().startMs)
+                assertEquals(0L, shifted.unshiftedCues.single().startMs)
+                saved.first { it == 800L }
+                current.resetOffset(1)
+                saved.first { it == 0L }
+                current.state.first { it.loaded?.cues?.single()?.startMs == 0L }
+                assertNull(current.nudgeOffset(2, 100))
+                assertEquals(1, loads)
+            }
+        } finally {
+            reader.cancel()
+            scope.cancel()
+        }
+    }
+
     private fun loaded(text: String, translation: String? = null) =
         LoadedSubtitles(listOf(SubtitleCue(0, 1_000, text, translation)), false, false)
 

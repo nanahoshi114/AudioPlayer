@@ -1,5 +1,18 @@
 package com.nanahoshi.audioplayer.data
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flatMapLatest
+import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
+import com.nanahoshi.audioplayer.playback.parseSubtitleDocument
+import com.nanahoshi.audioplayer.playback.GeneratedState
+import com.nanahoshi.audioplayer.playback.generatedState
+import com.nanahoshi.audioplayer.playback.boundCues
+import com.nanahoshi.audioplayer.playback.manualSourceKey
+import com.nanahoshi.audioplayer.playback.subtitleQueueRow
+import com.nanahoshi.audioplayer.data.db.SubtitleOffsetPrefEntity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -168,13 +181,127 @@ class SubtitleBindingStore(
         }
     }
 
-    suspend fun setOffsetMs(trackId: Long, offsetMs: Long?) = mutate {
-        val changed = db.withTransaction {
-            val row = dao.getForTrack(trackId) ?: return@withTransaction false
-            dao.upsert(row.copy(offsetMs = offsetMs, updatedAt = System.currentTimeMillis()))
-            true
+    internal fun observePartBadges(folderId: Long) = kotlinx.coroutines.flow.combine(
+        db.tracks().observeIn(folderId), subtitles.revision,
+        db.invalidationTracker.createFlow("track_subtitles", "whisper_jobs", "subtitle_publications", "library_files"),
+    ) { tracks, _, _ ->
+        verifiedBadgeIds(tracks.filter { it.source == TrackSource.BILIBILI })
+    }
+
+    internal suspend fun verifiedBadgeIds(parts: List<TrackEntity>): Set<Long> =
+        withContext(Dispatchers.IO) {
+            val bindings = parts.chunked(500).flatMap { group ->
+                dao.getForTracks(group.map { it.id })
+            }.associateBy { it.trackId }
+            parts.filter { track ->
+                val row = bindings[track.id]
+                when (row?.kind) {
+                    TrackSubtitleKind.NONE -> false
+                    TrackSubtitleKind.APP_FILE, TrackSubtitleKind.EXTERNAL_URI -> subtitles.boundCues(row).cues.isNotEmpty()
+                    TrackSubtitleKind.LIBRARY_FILE -> row.fileId?.let { db.files().get(it) }
+                        ?.let { localBadge(it) == LibrarySubtitleBadge.VERIFIED } == true
+                    else -> {
+                        val generated = subtitles.generatedState(subtitles.subtitleQueueRow(track))
+                        if (generated is GeneratedState.Ready) return@filter generated.document.displayCues.isNotEmpty()
+                        if (generated == GeneratedState.Corrupt && row == null) return@filter false
+                        (track.bvid != null && track.cid != null &&
+                            readBiliSubtitle(context.filesDir, track.bvid, track.cid)?.let { parseSubtitleDocument(it).isNotEmpty() } == true)
+                    }
+                }
+            }.mapTo(mutableSetOf()) { it.id }
         }
-        if (changed) subtitles.invalidate()
+
+    internal enum class LibrarySubtitleBadge { VERIFIED, REMOTE_UNVERIFIED, UNAVAILABLE }
+
+    internal fun localBadge(file: LibraryFileEntity): LibrarySubtitleBadge {
+        val verified = try {
+            file.localUri?.let { readLocalTextFull(context, it) }?.let { parseSubtitleDocument(it).isNotEmpty() } == true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        return when {
+            verified -> LibrarySubtitleBadge.VERIFIED
+            file.remoteUrl.isNotBlank() -> LibrarySubtitleBadge.REMOTE_UNVERIFIED
+            else -> LibrarySubtitleBadge.UNAVAILABLE
+        }
+    }
+
+    private suspend fun offsetKey(row: TrackSubtitleBindingEntity): SubtitleOffsetKey? {
+        val item = db.tracks().getById(row.trackId)?.let { subtitles.subtitleQueueRow(it) } ?: return null
+        val key = ContentIdentity.resolve(item)?.contentKey ?: return null
+        val source = if (row.kind == TrackSubtitleKind.GENERATED) {
+            subtitles.generatedFingerprint(item)?.let { "generated:$it" }
+        } else subtitles.manualSourceKey(row)
+        return source?.let { SubtitleOffsetKey(key, it, row.trackId, row.id, row.updatedAt) }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal fun observeBinding(
+        trackId: Long, activeKeys: Flow<SubtitleOffsetKey?> = flowOf(null),
+    ) = combine(
+        db.invalidationTracker.createFlow("track_subtitles", "tracks", "folders", "whisper_jobs", "library_files"),
+        activeKeys,
+    ) { _, active ->
+        val row = dao.getForTrack(trackId)
+        val effective = active?.takeIf { key ->
+            key.trackId == trackId && row != null && key.bindingId == row.id && key.bindingVersion == row.updatedAt &&
+                db.tracks().getById(trackId)?.let { ContentIdentity.resolve(subtitles.subtitleQueueRow(it))?.contentKey } ==
+                key.contentKey
+        }
+        row to (effective ?: row?.let { offsetKey(it) })
+    }.flatMapLatest { (row, key) ->
+        if (row == null || key == null) flowOf(row to null)
+        else db.history().observeOffset(key.contentKey, key.subtitleSourceKey).map { offset ->
+            val value = offset ?: row.offsetMs.takeUnless { key.automatic }
+            row.copy(offsetMs = value?.takeUnless { it == 0L }) to key
+        }
+    }
+
+    // Do not call load() here: the reader has already resolved the remote source.
+    internal suspend fun persistOffset(
+        key: SubtitleOffsetKey, offset: Long?, activeKey: () -> SubtitleOffsetKey? = { null },
+    ): Boolean = db.withTransaction {
+        key.trackId?.let { id ->
+            val track = db.tracks().getById(id) ?: return@withTransaction false
+            val item = subtitles.subtitleQueueRow(track)
+            val row = dao.getForTrack(id)
+            if (ContentIdentity.resolve(item)?.contentKey != key.contentKey ||
+                row?.id != key.bindingId || row?.updatedAt != key.bindingVersion) return@withTransaction false
+            when {
+                row != null && row.kind != TrackSubtitleKind.GENERATED -> {
+                    if (key.automatic || row.kind == TrackSubtitleKind.NONE ||
+                        subtitles.manualSourceKey(row) != key.subtitleSourceKey) return@withTransaction false
+                }
+                else -> {
+                    val ready = subtitles.generatedState(item) as? GeneratedState.Ready
+                    if (key.automatic && ready != null) return@withTransaction false
+                    if (!key.automatic && (ready == null || key.subtitleSourceKey != "generated:${ready.fingerprint}")) {
+                        return@withTransaction false
+                    }
+                }
+            }
+        }
+        val active = activeKey()
+        if ((key.automatic || key.trackId == null || active?.trackId == key.trackId) && active != key) {
+            return@withTransaction false
+        }
+        db.history().saveOffset(SubtitleOffsetPrefEntity(key.contentKey, key.subtitleSourceKey,
+            offset ?: 0L, System.currentTimeMillis()))
+        true
+    }
+
+    suspend fun setOffsetMs(trackId: Long, offsetMs: Long?) = mutate {
+        val needsReload = db.withTransaction {
+            val row = dao.getForTrack(trackId) ?: return@withTransaction false
+            val now = System.currentTimeMillis()
+            dao.upsert(row.copy(offsetMs = offsetMs, updatedAt = now))
+            val key = offsetKey(row) ?: return@withTransaction true
+            db.history().saveOffset(SubtitleOffsetPrefEntity(key.contentKey, key.subtitleSourceKey, offsetMs ?: 0L, now))
+            false
+        }
+        if (needsReload) subtitles.invalidate()
     }
 
     suspend fun batchBindLibraryFiles(pairs: List<Pair<Long, Long>>) = mutate {
@@ -243,10 +370,10 @@ class SubtitleBindingStore(
         val local = file.localUri
         if (!local.isNullOrBlank()) {
             val readable = when {
-                local.startsWith("/") -> File(local).isFile
-                local.startsWith("file:") -> Uri.parse(local).path?.let { File(it).isFile } == true
+                local.startsWith("/") -> File(local).let { it.isFile && it.canRead() && it.length() > 0 }
+                local.startsWith("file:") -> Uri.parse(local).path?.let { File(it) }?.let { it.isFile && it.canRead() && it.length() > 0 } == true
                 local.startsWith("content:") -> runCatching {
-                    resolver.openInputStream(Uri.parse(local))?.use { true } == true
+                    resolver.openInputStream(Uri.parse(local))?.use { it.read() >= 0 } == true
                 }.getOrDefault(false)
                 else -> false
             }

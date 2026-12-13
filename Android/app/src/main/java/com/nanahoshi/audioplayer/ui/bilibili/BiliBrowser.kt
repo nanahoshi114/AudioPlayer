@@ -64,6 +64,9 @@ internal fun BiliBrowser(
     pendingUploaderSearch: PendingOnlineSearch.BiliUploader? = null,
     onConsumeSearch: (Long) -> Unit = {},
     viewModel: BiliBrowserViewModel = viewModel(),
+    onExplicitSearch: (String) -> Unit = {},
+    searchHistory: List<com.nanahoshi.audioplayer.data.db.SearchHistoryEntity> = emptyList(),
+    onClearSearchHistory: () -> Unit = {},
 ) {
     LaunchedEffect(pendingUploaderSearch?.id) {
         pendingUploaderSearch?.let { request ->
@@ -167,7 +170,7 @@ internal fun BiliBrowser(
                     value = viewModel.query,
                     onValueChange = viewModel::updateQuery,
                     placeholder = stringResource(if (users) R.string.bilibili_search_user_hint else R.string.bilibili_search_video_hint),
-                    onSearch = viewModel::search,
+                    onSearch = { onExplicitSearch(viewModel.query); viewModel.search() },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     showSubmitButton = true,
                     submitEnabled = !viewModel.working && !loading,
@@ -179,6 +182,17 @@ internal fun BiliBrowser(
                     onDuration = viewModel::updateVideoDuration,
                     enabled = !viewModel.working,
                 )
+                if (searchHistory.isNotEmpty()) {
+                    com.nanahoshi.audioplayer.ui.asmr.SearchHistoryBar(
+                        entries = searchHistory,
+                        onPick = { picked ->
+                            viewModel.updateQuery(picked)
+                            onExplicitSearch(picked)
+                            viewModel.search()
+                        },
+                        onClear = onClearSearchHistory,
+                    )
+                }
             } else {
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppFilterChip(

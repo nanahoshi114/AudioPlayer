@@ -14,6 +14,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SubtitleCuesTest {
+    @Test fun bilingualSkipsDuplicatesAndPreservesOpenEndedCues() {
+        val cue = SubtitleCue(50, Long.MAX_VALUE, "original", " translated ")
+        assertEquals("original\ntranslated", cue.line(SubtitleDisplayMode.BILINGUAL))
+        assertEquals("translated", cue.line(SubtitleDisplayMode.TRANSLATED))
+        assertEquals("original", cue.line(SubtitleDisplayMode.ORIGINAL))
+        for (translation in listOf(null, " ", " original ")) {
+            assertEquals("original", cue.copy(translation = translation).line(SubtitleDisplayMode.BILINGUAL))
+        }
+        assertEquals(cue.copy(startMs = 0), offsetCues(listOf(cue), -100).single())
+        assertTrue(offsetCues(listOf(cue.copy(endMs = 100)), -500).isEmpty())
+    }
+
     @get:Rule val temporaryFolder = TemporaryFolder()
 
     @Test

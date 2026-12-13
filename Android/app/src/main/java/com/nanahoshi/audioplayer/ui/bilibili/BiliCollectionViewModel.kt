@@ -1,5 +1,8 @@
 package com.nanahoshi.audioplayer.ui.bilibili
 
+import com.nanahoshi.audioplayer.playback.PlaybackContextBuilder
+import com.nanahoshi.audioplayer.playback.PlaybackIntent
+import com.nanahoshi.audioplayer.playback.QueuePlayable
 import com.nanahoshi.audioplayer.text.resolveUserError
 import android.app.Application
 import androidx.annotation.StringRes
@@ -18,9 +21,24 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlin.random.Random
 
-enum class CollectionAction { PLAY, APPEND, SAVE, COPY, SINGLE }
-internal data class CollectionPreparation(val action: CollectionAction, val details: List<BiliVideoDetails>,
-    val failed: List<String>, val targets: List<BiliVideoHit>, val copyName: String? = null)
+enum class CollectionAction { PLAY, NEXT, APPEND, SAVE, COPY, SINGLE }
+private fun CollectionAction.selectsPlayback() = this == CollectionAction.PLAY || this == CollectionAction.SINGLE
+internal data class CollectionPreparation(
+    val action: CollectionAction,
+    val details: List<BiliVideoDetails>,
+    val failed: List<String>,
+    val targets: List<BiliVideoHit>,
+    val copyName: String? = null,
+    val clickedBvid: String? = null,
+    val selectionRevision: Long? = null,
+)
+
+internal fun collectionPlaybackContext(
+    playable: List<Pair<BiliPart, QueuePlayable>>, selected: BiliPart,
+): PlaybackIntent.ReplaceContext? {
+    val index = playable.indexOfFirst { (part, _) -> part.bvid == selected.bvid && part.cid == selected.cid }
+    return PlaybackContextBuilder.build(playable.map { it.second }, index)
+}
 
 internal class CollectionCopyDraft(
     name: String,
@@ -109,7 +127,7 @@ internal sealed interface CollectionDialog {
     data class CopyName(val draft: CollectionCopyDraft) : CollectionDialog
     data class Failures(val prepared: CollectionPreparation, val draft: CollectionCopyDraft?) : CollectionDialog
     data class IncompleteCopy(val range: IncompleteCollectionCopy, val draft: CollectionCopyDraft) : CollectionDialog
-    data class PickPart(val parts: List<BiliPart>) : CollectionDialog
+    data class PickPart(val parts: List<BiliPart>, val context: List<BiliPart>) : CollectionDialog
 }
 
 class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
@@ -309,12 +327,20 @@ class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
             startCopy(targets)
             return
         }
+        val clicked = targets?.singleOrNull()?.bvid.takeIf { action == CollectionAction.SINGLE }
+        val visible = if (clicked != null) videos.toList() else targets
+        val revision = if (action.selectsPlayback()) graph.player.reserveSelectionRevision() else null
         startWork(CollectionOperation.PREPARE, R.string.bilibili_prepare_collection_failed) {
-            val items = targets ?: run {
+            val items = visible ?: run {
                 if (!complete) readDirectory()
                 videos
             }
-            prepareTargets(CollectionPreparation(action, emptyList(), emptyList(), items.toList()))
+            prepareTargets(
+                CollectionPreparation(
+                    action, emptyList(), emptyList(), items.toList(),
+                    clickedBvid = clicked, selectionRevision = revision,
+                ),
+            )
         }
     }
 
@@ -391,18 +417,24 @@ class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
     fun retryPending() {
         if (running) return
         val value = pending ?: return
+        val updated = if (value.action.selectsPlayback()) {
+            value.copy(selectionRevision = graph.player.reserveSelectionRevision())
+        } else value
         dialog = dialogAfterFailures()
         startWork(CollectionOperation.PREPARE, R.string.bilibili_prepare_collection_failed) {
-            prepareTargets(value)
+            prepareTargets(updated)
         }
     }
 
     fun continuePending() {
         if (running) return
         val value = pending?.takeIf { it.details.isNotEmpty() } ?: return
+        val updated = if (value.action.selectsPlayback()) {
+            value.copy(selectionRevision = graph.player.reserveSelectionRevision())
+        } else value
         dialog = dialogAfterFailures()
         startWork(CollectionOperation.PREPARE, R.string.bilibili_collection_action_failed) {
-            dispatch(value)
+            dispatch(updated)
         }
     }
 
@@ -410,17 +442,24 @@ class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
         if (value.details.isEmpty()) return
         when (value.action) {
             CollectionAction.SINGLE -> {
-                val parts = value.details.single().parts
-                if (parts.size == 1) {
-                    val item = repository.playable(parts.single())
-                    currentCoroutineContext().ensureActive()
-                    graph.player.replaceAndPlayItems(listOf(item))
-                } else dialog = CollectionDialog.PickPart(parts)
+                val context = value.details.flatMap { it.parts }
+                val parts = context.filter { it.bvid == value.clickedBvid }
+                when (parts.size) {
+                    0 -> graph.show(R.string.bilibili_no_playable_parts)
+                    1 -> playCollectionPart(context, parts.single(), value.selectionRevision)
+                    else -> dialog = CollectionDialog.PickPart(parts, context)
+                }
             }
-            CollectionAction.PLAY, CollectionAction.APPEND -> {
+            CollectionAction.PLAY, CollectionAction.NEXT, CollectionAction.APPEND -> {
                 val items = value.details.flatMap { it.parts }.map { repository.playable(it) }
                 currentCoroutineContext().ensureActive()
-                if (value.action == CollectionAction.PLAY) graph.player.replaceAndPlayItems(items) else graph.player.appendItems(items)
+                if (value.action == CollectionAction.PLAY) {
+                    PlaybackContextBuilder.build(items, 0)?.let {
+                        graph.player.dispatch(it, selectionRevision = value.selectionRevision)
+                    }
+                } else if (value.action == CollectionAction.NEXT) {
+                    graph.player.dispatch(PlaybackIntent.InsertNext(items))
+                } else graph.player.dispatch(PlaybackIntent.AppendToQueue(items))
             }
             CollectionAction.COPY -> {
                 val draft = checkNotNull(copyDraft)
@@ -430,15 +469,40 @@ class BiliCollectionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun playCollectionPart(
+        context: List<BiliPart>,
+        part: BiliPart,
+        selectionRevision: Long? = null,
+    ) {
+        val playable = context.mapNotNull { candidate ->
+            try {
+                candidate to repository.playable(candidate)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val intent = collectionPlaybackContext(playable, part)
+        if (intent == null) graph.show(R.string.bilibili_no_playable_parts)
+        else graph.player.dispatch(intent, selectionRevision = selectionRevision)
+    }
+
     fun playPart(part: BiliPart) {
-        if (running || part !in singleParts) return
+        val picker = dialog as? CollectionDialog.PickPart ?: return
+        if (running || part !in picker.parts) return
         dialog = CollectionDialog.None
+        val revision = graph.player.reserveSelectionRevision()
         startWork(CollectionOperation.PREPARE, R.string.bilibili_video_prepare_failed) {
-            val item = repository.playable(part)
-            currentCoroutineContext().ensureActive()
-            graph.player.replaceAndPlayItems(listOf(item))
+            playCollectionPart(picker.context, part, revision)
         }
     }
+
+    fun playNext() {
+        if (!running) prepare(CollectionAction.NEXT, videos)
+    }
+
     fun dismissParts() { if (dialog is CollectionDialog.PickPart) dialog = CollectionDialog.None }
     fun dismissCopy() { if (copyName != null) cancelPreparation() }
 

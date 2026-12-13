@@ -14,6 +14,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -24,8 +27,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -70,6 +83,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -138,6 +152,7 @@ import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
@@ -145,6 +160,7 @@ import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DeleteSubtitleLanguageDialog
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.InfoNoticeDialog
+import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
@@ -162,17 +178,16 @@ import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun SubtitleReader(
     mediaId: Long,
     cues: List<SubtitleCue>,
     positionMs: Long,
-    chinese: Boolean,
+    displayMode: SubtitleDisplayMode,
     translating: Boolean,
     canDelete: Boolean,
-    onChinese: () -> Unit,
-    onJapanese: () -> Unit,
+    onDisplayMode: (SubtitleDisplayMode) -> Unit,
     onTranslate: () -> Unit,
     onStop: () -> Unit,
     polishing: Boolean,
@@ -182,6 +197,15 @@ internal fun SubtitleReader(
     onSeek: (Long) -> Unit,
     onBack: () -> Unit,
     canTranslate: Boolean,
+    readerFontScale: Float = 1f,
+    readerLineSpacing: Float = 1f,
+    onReaderFontScale: (Float) -> Unit = {},
+    onReaderLineSpacing: (Float) -> Unit = {},
+    canAdjustOffset: Boolean = false,
+    subtitleOffsetMs: Long = 0L,
+    onAdjustOffset: (Long) -> Unit = {},
+    onResetOffset: () -> Unit = {},
+    onBookmarkCue: (SubtitleCue) -> Unit = {},
     whisperJob: WhisperJobEntity? = null,
     whisperProgress: TaskProgressSnapshot? = null,
     onStopWhisper: () -> Unit = {},
@@ -200,6 +224,14 @@ internal fun SubtitleReader(
     trackTitle: String = "",
     coverUri: String? = null,
     compactEmbedded: Boolean = false,
+    originalLanguageLabel: String? = null,
+    subtitleLoading: Boolean = false,
+    generatedEmpty: Boolean = false,
+    canGenerate: Boolean = false,
+    onGenerateTranslate: () -> Unit = {},
+    onGenerateOriginal: () -> Unit = {},
+    emptyNotice: String? = null,
+    emptyErrorNotice: String? = null,
 ) {
     BackHandler(onBack = onBack)
     val listState = key(mediaId) { rememberLazyListState() }
@@ -209,7 +241,11 @@ internal fun SubtitleReader(
     val autoTranslating = whisperJob?.let { TranslateMark.isActive(it.translateStatus) } == true
     var placed by remember(mediaId) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var styleDialog by remember(mediaId) { mutableStateOf(false) }
+    var manageDialog by remember(mediaId) { mutableStateOf(false) }
+    var offsetBarExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
     val reduce = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
     val scrolling = remember(follow) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -225,9 +261,70 @@ internal fun SubtitleReader(
     }
     val regenerateAllowed = canRegenerate && !disabledByUser
     val hasTranslation = cues.hasTranslation()
+    val originalLabel = originalLanguageLabel?.takeIf { it.isNotBlank() }?.let {
+        stringResource(R.string.player_original_with_lang, it)
+    } ?: stringResource(R.string.player_japanese)
+    val chineseLabel = stringResource(R.string.player_chinese)
+    val bilingualLabel = stringResource(R.string.player_bilingual)
     val languageInMenu = embedded && compactEmbedded && hasTranslation
-    val hasMenu = languageInMenu || canSelectSubtitle || regenerateAllowed || hasManualBinding ||
-        canDeleteChinese || canDeleteOriginal || canDelete
+    val hasManageActions = regenerateAllowed || hasManualBinding || canDeleteChinese || canDeleteOriginal || canDelete
+    val hasMenu = languageInMenu || canSelectSubtitle || canAdjustOffset || cues.isNotEmpty() || hasManageActions
+    val effectiveMode = if (hasTranslation) displayMode else SubtitleDisplayMode.ORIGINAL
+    val currentModeLabel = when (effectiveMode) {
+        SubtitleDisplayMode.ORIGINAL -> originalLabel
+        SubtitleDisplayMode.TRANSLATED -> chineseLabel
+        SubtitleDisplayMode.BILINGUAL -> bilingualLabel
+    }
+    val nextMode = when (effectiveMode) {
+        SubtitleDisplayMode.ORIGINAL -> SubtitleDisplayMode.TRANSLATED
+        SubtitleDisplayMode.TRANSLATED -> SubtitleDisplayMode.BILINGUAL
+        SubtitleDisplayMode.BILINGUAL -> SubtitleDisplayMode.ORIGINAL
+    }
+    if (styleDialog) {
+        ReaderStyleDialog(
+            fontScale = readerFontScale,
+            lineSpacing = readerLineSpacing,
+            onFontScaleChange = onReaderFontScale,
+            onLineSpacingChange = onReaderLineSpacing,
+            onDismiss = { styleDialog = false },
+        )
+    }
+    if (manageDialog && hasManageActions) {
+        SubtitleManageDialog(
+            regenerateAllowed = regenerateAllowed,
+            hasManualBinding = hasManualBinding,
+            canDeleteChinese = canDeleteChinese,
+            canDeleteOriginal = canDeleteOriginal,
+            canDeleteGenerated = canDelete,
+            onRegenerate = onRegenerate,
+            onClearBinding = onClearBinding,
+            onDeleteChinese = onDeleteChinese,
+            onDeleteOriginal = onDeleteOriginal,
+            onDeleteGenerated = onDelete,
+            onDismiss = { manageDialog = false },
+        )
+    }
+    if (compactEmbedded && offsetBarExpanded && canAdjustOffset) {
+        AlertDialog(
+            onDismissRequest = { offsetBarExpanded = false },
+            confirmButton = {
+                AppPrimaryButton(
+                    text = stringResource(R.string.common_done),
+                    onClick = { offsetBarExpanded = false },
+                )
+            },
+            text = {
+                SubtitleOffsetInlineBar(
+                    offsetMs = subtitleOffsetMs,
+                    onAdjust = onAdjustOffset,
+                    onReset = onResetOffset,
+                    onClose = { offsetBarExpanded = false },
+                    compact = false,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+        )
+    }
     Column(Modifier.fillMaxSize()) {
         if (embedded) {
             Row(
@@ -264,6 +361,19 @@ internal fun SubtitleReader(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (canAdjustOffset && !compactEmbedded) {
+                    IconButton(onClick = { offsetBarExpanded = !offsetBarExpanded }) {
+                        Icon(
+                            Icons.Default.Tune,
+                            contentDescription = stringResource(R.string.a11y_subtitle_offset_toggle),
+                            tint = if (offsetBarExpanded || subtitleOffsetMs != 0L) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
                 SubtitleActionCluster(
                     polishing = polishing,
                     translating = translating,
@@ -280,24 +390,20 @@ internal fun SubtitleReader(
                     onOpenMenu = { menu = true },
                     onDismissMenu = { menu = false },
                     canSelectSubtitle = canSelectSubtitle,
-                    regenerateAllowed = regenerateAllowed,
-                    hasManualBinding = hasManualBinding,
-                    canDeleteChinese = canDeleteChinese,
-                    canDeleteOriginal = canDeleteOriginal,
-                    canDelete = canDelete,
+                    canAdjustOffset = canAdjustOffset,
+                    showStyleOption = cues.isNotEmpty(),
+                    hasManageActions = hasManageActions,
                     onSelectSubtitle = onSelectSubtitle,
-                    onRegenerate = onRegenerate,
-                    onClearBinding = onClearBinding,
-                    onDeleteChinese = onDeleteChinese,
-                    onDeleteOriginal = onDeleteOriginal,
-                    onDelete = onDelete,
+                    onToggleOffsetBar = { offsetBarExpanded = !offsetBarExpanded },
+                    onOpenStyleDialog = { styleDialog = true },
+                    onOpenManageDialog = { manageDialog = true },
                     languageOption = if (languageInMenu) {
                         {
                             DropdownMenuItem(
-                                text = { Text(stringResource(if (chinese) R.string.player_japanese else R.string.player_chinese)) },
+                                text = { Text(stringResource(R.string.player_subtitle_display_mode, currentModeLabel)) },
                                 onClick = {
                                     menu = false
-                                    if (chinese) onJapanese() else onChinese()
+                                    onDisplayMode(nextMode)
                                 },
                             )
                         }
@@ -309,6 +415,19 @@ internal fun SubtitleReader(
                 title = stringResource(R.string.player_subtitles),
                 onBack = onBack,
                 actions = {
+                    if (canAdjustOffset) {
+                        IconButton(onClick = { offsetBarExpanded = !offsetBarExpanded }) {
+                            Icon(
+                                Icons.Default.Tune,
+                                contentDescription = stringResource(R.string.a11y_subtitle_offset_toggle),
+                                tint = if (offsetBarExpanded || subtitleOffsetMs != 0L) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                     SubtitleActionCluster(
                         polishing = polishing,
                         translating = translating,
@@ -325,30 +444,50 @@ internal fun SubtitleReader(
                         onOpenMenu = { menu = true },
                         onDismissMenu = { menu = false },
                         canSelectSubtitle = canSelectSubtitle,
-                        regenerateAllowed = regenerateAllowed,
-                        hasManualBinding = hasManualBinding,
-                        canDeleteChinese = canDeleteChinese,
-                        canDeleteOriginal = canDeleteOriginal,
-                        canDelete = canDelete,
+                        canAdjustOffset = canAdjustOffset,
+                        showStyleOption = cues.isNotEmpty(),
+                        hasManageActions = hasManageActions,
                         onSelectSubtitle = onSelectSubtitle,
-                        onRegenerate = onRegenerate,
-                        onClearBinding = onClearBinding,
-                        onDeleteChinese = onDeleteChinese,
-                        onDeleteOriginal = onDeleteOriginal,
-                        onDelete = onDelete,
+                        onToggleOffsetBar = { offsetBarExpanded = !offsetBarExpanded },
+                        onOpenStyleDialog = { styleDialog = true },
+                        onOpenManageDialog = { manageDialog = true },
                     )
                 },
             )
         }
         if (hasTranslation && !languageInMenu) {
-            val chineseLabel = stringResource(R.string.player_chinese)
-            val japaneseLabel = stringResource(R.string.player_japanese)
             SegmentedTabBar(
-                options = listOf(true, false),
-                selected = chinese,
-                label = { if (it) chineseLabel else japaneseLabel },
-                onSelect = { if (it) onChinese() else onJapanese() },
+                options = listOf(
+                    SubtitleDisplayMode.ORIGINAL,
+                    SubtitleDisplayMode.TRANSLATED,
+                    SubtitleDisplayMode.BILINGUAL,
+                ),
+                selected = effectiveMode,
+                label = { mode ->
+                    when (mode) {
+                        SubtitleDisplayMode.ORIGINAL -> originalLabel
+                        SubtitleDisplayMode.TRANSLATED -> chineseLabel
+                        SubtitleDisplayMode.BILINGUAL -> bilingualLabel
+                    }
+                },
+                onSelect = onDisplayMode,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        AnimatedVisibility(
+            visible = !compactEmbedded && offsetBarExpanded && canAdjustOffset,
+            enter = if (reduce) EnterTransition.None else expandVertically() + fadeIn(),
+            exit = if (reduce) ExitTransition.None else shrinkVertically() + fadeOut(),
+        ) {
+            SubtitleOffsetInlineBar(
+                offsetMs = subtitleOffsetMs,
+                onAdjust = onAdjustOffset,
+                onReset = onResetOffset,
+                onClose = { offsetBarExpanded = false },
+                compact = compactEmbedded,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compactEmbedded) 8.dp else 16.dp, vertical = if (compactEmbedded) 2.dp else 4.dp),
             )
         }
         if (cues.isEmpty()) {
@@ -366,12 +505,82 @@ internal fun SubtitleReader(
                     message = stringResource(R.string.player_subtitle_disabled_notice),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-            } else {
+            } else if (subtitleLoading) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    LoadingState()
+                }
+            } else if (generatedEmpty) {
                 EmptyState(
                     title = stringResource(R.string.player_subtitle_empty_title),
-                    message = stringResource(R.string.player_subtitle_empty_message),
+                    message = stringResource(R.string.player_no_voice),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
+            } else if (!canGenerate && !canSelectSubtitle) {
+                EmptyState(
+                    title = stringResource(R.string.player_subtitle_empty_title),
+                    message = emptyErrorNotice ?: emptyNotice ?: stringResource(R.string.player_subtitle_empty_message),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = if (compactEmbedded) 12.dp else 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    if (!compactEmbedded) {
+                        Icon(
+                            Icons.Outlined.Subtitles,
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.player_subtitle_empty_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = if (compactEmbedded) 0.dp else 12.dp),
+                    )
+                    val messageText = emptyErrorNotice ?: emptyNotice ?: stringResource(R.string.player_subtitle_empty_message)
+                    val messageColor = if (emptyErrorNotice != null) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = messageText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = messageColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (canGenerate) {
+                            AppTonalButton(
+                                text = stringResource(R.string.player_generate_subtitle_translate),
+                                onClick = onGenerateTranslate,
+                            )
+                            AppOutlinedButton(
+                                text = stringResource(R.string.player_generate_subtitle),
+                                onClick = onGenerateOriginal,
+                            )
+                        }
+                        if (canSelectSubtitle) {
+                            AppOutlinedButton(
+                                text = stringResource(R.string.player_choose_subtitle),
+                                onClick = onSelectSubtitle,
+                            )
+                        }
+                    }
+                }
             }
         } else {
             val featherModifier = if (embedded) {
@@ -395,6 +604,15 @@ internal fun SubtitleReader(
             } else {
                 Modifier
             }
+            val scaledStyle = SubtitleReader.copy(
+                fontSize = SubtitleReader.fontSize * readerFontScale.coerceIn(0.75f, 2f),
+                lineHeight = SubtitleReader.lineHeight * readerFontScale.coerceIn(0.75f, 2f) * readerLineSpacing.coerceIn(0.75f, 2f),
+            )
+            val secondaryStyle = scaledStyle.copy(
+                fontSize = scaledStyle.fontSize * 0.88f,
+                lineHeight = scaledStyle.lineHeight * 0.92f,
+            )
+            val bookmarkLongClickLabel = stringResource(R.string.a11y_bookmark_subtitle_line)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
@@ -414,17 +632,56 @@ internal fun SubtitleReader(
                             animationSpec = if (reduce) snap() else tween(Motion.medium, easing = Motion.enter),
                             label = "cueColor",
                         )
-                        Text(
-                            cue.line(chinese),
-                            color = color,
-                            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
-                            style = SubtitleReader,
-                            textAlign = TextAlign.Center,
+                        val trimmedOriginal = cue.text.trim()
+                        val trimmedTranslation = cue.translation?.trim().orEmpty()
+                        val showBilingualPair = effectiveMode == SubtitleDisplayMode.BILINGUAL &&
+                            trimmedTranslation.isNotEmpty() &&
+                            trimmedOriginal.isNotEmpty() &&
+                            trimmedTranslation != trimmedOriginal
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSeek(cue.startMs) }
+                                .heightIn(min = 48.dp)
+                                .combinedClickable(
+                                    onClick = { onSeek(cue.startMs) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onBookmarkCue(cue)
+                                    },
+                                    onLongClickLabel = bookmarkLongClickLabel,
+                                )
                                 .padding(horizontal = 24.dp, vertical = 12.dp),
-                        )
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                        ) {
+                            if (showBilingualPair) {
+                                Text(
+                                    text = trimmedOriginal,
+                                    color = color,
+                                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = scaledStyle,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    text = trimmedTranslation,
+                                    color = color.copy(alpha = if (current) 0.9f else 0.78f),
+                                    fontWeight = FontWeight.Normal,
+                                    style = secondaryStyle,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Text(
+                                    text = cue.line(effectiveMode),
+                                    color = color,
+                                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = scaledStyle,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
                 }
                 if (!follow.following) {
@@ -436,6 +693,157 @@ internal fun SubtitleReader(
                         } else {
                             Modifier.align(Alignment.BottomCenter).padding(12.dp)
                         },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleOffsetInlineBar(
+    offsetMs: Long,
+    onAdjust: (Long) -> Unit,
+    onReset: () -> Unit,
+    onClose: () -> Unit,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val offsetLabel = if (offsetMs == 0L) {
+        stringResource(R.string.subtitle_picker_offset_zero)
+    } else {
+        stringResource(R.string.subtitle_picker_offset_value, offsetMs / 1000f)
+    }
+    val compactPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+    val minusLargeDesc = stringResource(R.string.a11y_subtitle_offset_minus)
+    val minusSmallDesc = stringResource(R.string.a11y_subtitle_offset_minus_small)
+    val resetDesc = stringResource(R.string.a11y_subtitle_offset_reset)
+    val plusSmallDesc = stringResource(R.string.a11y_subtitle_offset_plus_small)
+    val plusLargeDesc = stringResource(R.string.a11y_subtitle_offset_plus)
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        if (compact) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = offsetLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_subtitle_offset_minus_large),
+                    onClick = { onAdjust(-500L) },
+                    contentPadding = compactPadding,
+                    modifier = Modifier.semantics { contentDescription = minusLargeDesc },
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_subtitle_offset_minus_small),
+                    onClick = { onAdjust(-100L) },
+                    contentPadding = compactPadding,
+                    modifier = Modifier.semantics { contentDescription = minusSmallDesc },
+                )
+                AppTonalButton(
+                    text = stringResource(R.string.subtitle_picker_offset_reset),
+                    onClick = onReset,
+                    enabled = offsetMs != 0L,
+                    contentPadding = compactPadding,
+                    modifier = Modifier.semantics { contentDescription = resetDesc },
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_subtitle_offset_plus_small),
+                    onClick = { onAdjust(100L) },
+                    contentPadding = compactPadding,
+                    modifier = Modifier.semantics { contentDescription = plusSmallDesc },
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_subtitle_offset_plus_large),
+                    onClick = { onAdjust(500L) },
+                    contentPadding = compactPadding,
+                    modifier = Modifier.semantics { contentDescription = plusLargeDesc },
+                )
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = stringResource(R.string.a11y_close),
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${stringResource(R.string.player_subtitle_offset_action)} · $offsetLabel",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.a11y_close),
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_subtitle_offset_minus_large),
+                        onClick = { onAdjust(-500L) },
+                        contentPadding = compactPadding,
+                        modifier = Modifier.semantics { contentDescription = minusLargeDesc },
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_subtitle_offset_minus_small),
+                        onClick = { onAdjust(-100L) },
+                        contentPadding = compactPadding,
+                        modifier = Modifier.semantics { contentDescription = minusSmallDesc },
+                    )
+                    AppTonalButton(
+                        text = stringResource(R.string.subtitle_picker_offset_reset),
+                        onClick = onReset,
+                        enabled = offsetMs != 0L,
+                        contentPadding = compactPadding,
+                        modifier = Modifier.semantics { contentDescription = resetDesc },
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_subtitle_offset_plus_small),
+                        onClick = { onAdjust(100L) },
+                        contentPadding = compactPadding,
+                        modifier = Modifier.semantics { contentDescription = plusSmallDesc },
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_subtitle_offset_plus_large),
+                        onClick = { onAdjust(500L) },
+                        contentPadding = compactPadding,
+                        modifier = Modifier.semantics { contentDescription = plusLargeDesc },
                     )
                 }
             }
@@ -460,17 +868,13 @@ private fun SubtitleActionCluster(
     onOpenMenu: () -> Unit,
     onDismissMenu: () -> Unit,
     canSelectSubtitle: Boolean,
-    regenerateAllowed: Boolean,
-    hasManualBinding: Boolean,
-    canDeleteChinese: Boolean,
-    canDeleteOriginal: Boolean,
-    canDelete: Boolean,
+    canAdjustOffset: Boolean,
+    showStyleOption: Boolean,
+    hasManageActions: Boolean,
     onSelectSubtitle: () -> Unit,
-    onRegenerate: () -> Unit,
-    onClearBinding: () -> Unit,
-    onDeleteChinese: () -> Unit,
-    onDeleteOriginal: () -> Unit,
-    onDelete: () -> Unit,
+    onToggleOffsetBar: () -> Unit,
+    onOpenStyleDialog: () -> Unit,
+    onOpenManageDialog: () -> Unit,
     languageOption: (@Composable () -> Unit)? = null,
 ) {
     val compactPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
@@ -517,48 +921,31 @@ private fun SubtitleActionCluster(
                         },
                     )
                 }
-                if (regenerateAllowed) {
+                if (canAdjustOffset) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.player_regenerate_subtitle)) },
+                        text = { Text(stringResource(R.string.player_subtitle_offset_action)) },
                         onClick = {
                             onDismissMenu()
-                            onRegenerate()
+                            onToggleOffsetBar()
                         },
                     )
                 }
-                if (hasManualBinding) {
+                if (showStyleOption) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.player_clear_subtitle_binding)) },
+                        text = { Text(stringResource(R.string.player_reader_style_action)) },
                         onClick = {
                             onDismissMenu()
-                            onClearBinding()
+                            onOpenStyleDialog()
                         },
                     )
                 }
-                if (canDeleteChinese) {
+                if (hasManageActions) {
+                    HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.player_delete_chinese_subtitle), color = MaterialTheme.colorScheme.error) },
+                        text = { Text(stringResource(R.string.player_subtitle_manage)) },
                         onClick = {
                             onDismissMenu()
-                            onDeleteChinese()
-                        },
-                    )
-                }
-                if (canDeleteOriginal) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.player_delete_original_subtitle), color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            onDismissMenu()
-                            onDeleteOriginal()
-                        },
-                    )
-                }
-                if (canDelete) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.player_delete_generated_subtitle), color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            onDismissMenu()
-                            onDelete()
+                            onOpenManageDialog()
                         },
                     )
                 }

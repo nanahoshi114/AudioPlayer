@@ -13,6 +13,12 @@ internal fun NavController.popJaDownloadVerification(entry: NavBackStackEntry): 
     currentBackStackEntry?.id == entry.id && popBackStack()
 
 internal object Routes {
+    fun offlineHub(tab: OfflineHubTab, subtitles: Boolean = false): String = when (tab) {
+        OfflineHubTab.TASKS -> if (subtitles) SubtitleTasks else Downloads
+        OfflineHubTab.STORED -> Stored
+        OfflineHubTab.CACHE -> CacheSettings
+    }
+
     const val Library = "library"
     const val BiliCollection = "bilibili/collection?ref={ref}"
     fun biliCollection(ref: com.nanahoshi.audioplayer.bilibili.BiliCollection): String {
@@ -21,8 +27,9 @@ internal object Routes {
     }
     const val BiliCollectionPlaylist = "bilibili/collection/saved/{playlistId}"
     fun biliCollectionPlaylist(playlistId: Long) = "bilibili/collection/saved/$playlistId"
-    const val BiliVideo = "library/bilibili/{folderId}"
-    fun biliVideo(id: Long) = "library/bilibili/$id"
+    const val BiliVideo = "library/bilibili/{folderId}?trackId={trackId}"
+    fun biliVideo(id: Long, trackId: Long = -1L) =
+        if (trackId > 0L) "library/bilibili/$id?trackId=$trackId" else "library/bilibili/$id"
     const val LibraryWork = "library/work/{folderId}"
     fun libraryWork(folderId: Long) = "library/work/$folderId"
     const val Playlists = "playlists"
@@ -42,6 +49,7 @@ internal object Routes {
     const val YouTubeList = "youtube/list/{listId}"
     const val Mine = "mine"
     const val Settings = "settings"
+    const val AccountSettings = "settings/accounts"
     const val ModelSettings = "settings/models"
     const val CacheSettings = "settings/cache"
     const val Appearance = "settings/appearance"
@@ -75,7 +83,14 @@ internal fun activeTabGraph(backStackRoutes: List<String?>): String? =
 internal fun isTab(route: String?) = route == Routes.Library || route == Routes.Playlists ||
     route == Routes.Online || route == Routes.Mine
 
-internal fun showBottomDock(route: String?) = isTab(route) ||
+internal fun showBottomDock(route: String?) = showBottomNavBar(route)
+
+internal fun showMiniPlayer(route: String?) = showBottomNavBar(route) || when (route) {
+    Routes.Stored, Routes.Downloads, Routes.SubtitleTasks, Routes.Favorites, Routes.Purchases, Routes.YouTubeList -> true
+    else -> false
+}
+
+internal fun showBottomNavBar(route: String?) = isTab(route) ||
     route == Routes.OnlineWork || route == Routes.LibraryWork || route == Routes.BiliVideo ||
     route == Routes.Playlist || route == Routes.BiliCollection || route == Routes.BiliCollectionPlaylist
 
@@ -113,4 +128,16 @@ internal fun NavController.navigateTab(targetGraph: String, targetRootRoute: Str
             restoreState = true
         }
     }
+}
+
+internal enum class OfflineHubTab { TASKS, STORED, CACHE }
+
+internal data class OfflineHubEntry(val tab: OfflineHubTab, val initialSubtitles: Boolean = false)
+
+internal fun offlineHubEntry(route: String?): OfflineHubEntry? = when (route) {
+    Routes.Downloads -> OfflineHubEntry(OfflineHubTab.TASKS)
+    Routes.SubtitleTasks -> OfflineHubEntry(OfflineHubTab.TASKS, true)
+    Routes.Stored -> OfflineHubEntry(OfflineHubTab.STORED)
+    Routes.CacheSettings -> OfflineHubEntry(OfflineHubTab.CACHE)
+    else -> null
 }

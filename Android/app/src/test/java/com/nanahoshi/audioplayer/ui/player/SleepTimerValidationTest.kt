@@ -17,6 +17,7 @@ class SleepTimerValidationTest {
         assertEquals(30 * 60_000L, thirtyMinutes.totalMs)
         assertTrue(thirtyMinutes.valid)
 
+        assertEquals(45 * 60_000L, validateSleepTimerInput("45", "").totalMs)
         val sixtyMinutes = validateSleepTimerInput("60", "")
         assertEquals(60 * 60_000L, sixtyMinutes.totalMs)
         assertTrue(sixtyMinutes.valid)

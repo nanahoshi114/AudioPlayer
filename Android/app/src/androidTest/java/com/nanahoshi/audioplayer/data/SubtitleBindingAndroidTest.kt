@@ -44,6 +44,11 @@ import com.nanahoshi.audioplayer.playback.subtitleSourceFingerprint
 import com.nanahoshi.audioplayer.youtube.YouTubeClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.take
+import com.nanahoshi.audioplayer.playback.SubtitleOffsetKey
+import com.nanahoshi.audioplayer.ui.components.subtitleOffsetWriter
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -67,6 +72,136 @@ import java.util.concurrent.ConcurrentHashMap
 
 @RunWith(AndroidJUnit4::class)
 class SubtitleBindingAndroidTest {
+    @Test fun missingGeneratedBindingNeverOffsetsAutomaticCues() = runBlocking {
+        withFixture {
+            val folder = work()
+            val track = track("01.wav", TrackSource.ASMR, folder)
+            val row = queue(track).copy(workno = "RJ123456", fileKey = "audio")
+            libraryFile(folder, "01.srt", "automatic")
+            db.trackSubtitles().upsert(TrackSubtitleBindingEntity(
+                trackId = track.id, kind = TrackSubtitleKind.GENERATED, offsetMs = 900, updatedAt = 1,
+            ))
+            val loaded = subtitles.load(row)
+            assertEquals(SubtitleSourceKind.LIBRARY_FILE, loaded.sourceKind)
+            assertEquals(1000L, loaded.cues.single().startMs)
+            val key = requireNotNull(loaded.offsetKey)
+            assertTrue(key.automatic)
+            db.history().saveOffset(com.nanahoshi.audioplayer.data.db.SubtitleOffsetPrefEntity(
+                key.contentKey, key.subtitleSourceKey, 120, 2,
+            ))
+            assertEquals(1120L, subtitles.load(row).cues.single().startMs)
+        }
+    }
+
+    @Test fun pickerResetRebindingAndRealAdoptionDuringDebounce() = runBlocking {
+        withFixture {
+            val folder = db.folders().insert(FolderEntity(name = "local", position = 0))
+            val original = track("one.wav", folder = folder, local = File(root, "one.wav"))
+            val first = libraryFile(folder, "one.srt", "one")
+            val second = libraryFile(folder, "two.srt", "two")
+            bindings.bindLibraryFile(original.id, first)
+            bindings.setOffsetMs(original.id, 500)
+            val reader = requireNotNull(subtitles.load(queue(original)).offsetKey)
+            suspend fun picker() = requireNotNull(bindings.observeBinding(original.id).first().second)
+            suspend fun saved(key: SubtitleOffsetKey) = db.history().offset(key.contentKey, key.subtitleSourceKey)?.offsetMs
+            assertEquals(reader, picker())
+            val writer = subtitleOffsetWriter(this@runBlocking, persist = { key, value -> bindings.persistOffset(key, value) })
+            writer.step(reader, 500, 100)
+            writer.reset(picker(), 500)
+            withTimeout(3000) { while (saved(reader) != 0L) delay(10) }
+            writer.step(reader, 0, 350)
+            bindings.bindLibraryFile(original.id, second)
+            val rebound = picker()
+            assertNotEquals(reader.subtitleSourceKey, rebound.subtitleSourceKey)
+            delay(450)
+            assertEquals(0L, saved(reader))
+            assertNull(saved(rebound))
+            writer.step(rebound, 0, 225)
+            withTimeout(3000) { while (saved(rebound) != 225L) delay(10) }
+            val matcher = LibraryLocalTreeMatcher(library())
+            val expected = matcher.localLevel(folder)
+            val remote = WorkLevel(listOf(WorkFile("one.wav", "a", null, true),
+                WorkFile("one.srt", "one.srt", null, false), WorkFile("two.srt", "two.srt", null, false)), emptyList())
+            val fit = fitLocalFolder(expected, remote) as FolderFit.Ready
+            writer.step(rebound, 225, 100)
+            matcher.adoptLocalWork(requireNotNull(db.folders().get(folder)),
+                LibraryLocalTreeMatcher.AdoptedWork(TrackSource.ASMR, "RJ01234567", "title", "artist", null, 1234567, "{}"),
+                fit.assignment, expected)
+            val adopted = picker()
+            assertNotEquals(rebound.contentKey, adopted.contentKey)
+            delay(450)
+            assertNull(saved(rebound))
+            assertEquals(225L, saved(adopted))
+            writer.step(adopted, 225, -25)
+            withTimeout(3000) { while (saved(adopted) != 200L) delay(10) }
+            assertNull(saved(rebound))
+        }
+    }
+
+    @Test fun automaticSourceChangesWithoutRoomInvalidation() = runBlocking {
+        withFixture {
+            val folder = work()
+            val part = track("part", TrackSource.BILIBILI, folder).copy(bvid = "BVfixture", cid = 1L)
+            db.tracks().update(part)
+            bindings.bindGenerated(part.id)
+            val row = requireNotNull(db.trackSubtitles().getForTrack(part.id))
+            val initial = SubtitleOffsetKey("bili:BVfixture:cid:1", "BILIBILI:first", part.id, row.id, row.updatedAt, true)
+            val next = initial.copy(subtitleSourceKey = "BILIBILI:second")
+            val active = MutableStateFlow<SubtitleOffsetKey?>(initial)
+            withTimeout(3000) {
+                val seen = mutableListOf<SubtitleOffsetKey?>()
+                bindings.observeBinding(part.id, active).take(2).collect { (_, key) ->
+                    seen += key
+                    active.value = next
+                }
+                assertEquals(listOf(initial, next), seen)
+            }
+            bindings.persistOffset(initial, 999) { active.value }
+            bindings.persistOffset(next, 100) { active.value }
+            assertNull(db.history().offset(initial.contentKey, initial.subtitleSourceKey))
+            assertEquals(100L, db.history().offset(next.contentKey, next.subtitleSourceKey)?.offsetMs)
+        }
+    }
+
+    @Test fun partBadgeRejectsMalformedAndUnverifiedRemoteLibraryFiles() = runBlocking {
+        withFixture {
+            val folder = work()
+            val part = track("part", TrackSource.BILIBILI, folder)
+            val id = libraryFile(folder, "broken.srt", "test")
+            val file = requireNotNull(db.files().get(id))
+            File(requireNotNull(file.localUri)).writeText("not a cue")
+            bindings.bindLibraryFile(part.id, id)
+            assertTrue(bindings.observePartBadges(folder).first().isEmpty())
+            assertEquals(SubtitleBindingStore.LibrarySubtitleBadge.REMOTE_UNVERIFIED,
+                bindings.localBadge(file.copy(localUri = null, remoteUrl = "https://example.invalid/sub.srt")))
+        }
+    }
+
+    @Test fun partBadgesAndStableOffsetOverrideLegacyExactlyOnce() = runBlocking {
+        withFixture {
+            val folder = work()
+            val manual = track("one", TrackSource.BILIBILI, folder).copy(bvid = "BVfixture", cid = 1L)
+            val ai = track("two", TrackSource.BILIBILI, folder).copy(bvid = "BVfixture", cid = 2L)
+            db.tracks().update(manual)
+            db.tracks().update(ai)
+            val file = libraryFile(folder, "manual.srt", "caption")
+            bindings.bindLibraryFile(manual.id, file)
+            generated(ai)
+            assertEquals(setOf(manual.id, ai.id), bindings.observePartBadges(folder).first())
+            bindings.bindNone(ai.id)
+            assertEquals(setOf(manual.id), bindings.observePartBadges(folder).first())
+            val row = queue(manual).copy(bvid = manual.bvid, cid = manual.cid)
+            bindings.setOffsetMs(manual.id, 500)
+            val loaded = subtitles.load(row)
+            val key = requireNotNull(loaded.offsetKey)
+            assertEquals(1500L, loaded.cues.single().startMs)
+            db.history().saveOffset(com.nanahoshi.audioplayer.data.db.SubtitleOffsetPrefEntity(
+                key.contentKey, key.subtitleSourceKey, 100, 2,
+            ))
+            assertEquals(1100L, subtitles.load(row).cues.single().startMs)
+        }
+    }
+
     @Test
     fun manualBindingsTakePrecedenceAndUnavailableSourcesReportNotices() = runBlocking {
         withFixture {

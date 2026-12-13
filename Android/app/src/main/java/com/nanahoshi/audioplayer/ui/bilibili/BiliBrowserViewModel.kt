@@ -1,5 +1,7 @@
 package com.nanahoshi.audioplayer.ui.bilibili
 
+import com.nanahoshi.audioplayer.playback.PlaybackContextBuilder
+import com.nanahoshi.audioplayer.playback.PlaybackIntent
 import com.nanahoshi.audioplayer.text.resolveUserError
 import android.app.Application
 import androidx.compose.runtime.*
@@ -9,8 +11,6 @@ import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.bilibili.*
 import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.data.db.DownloadStatus
-import com.nanahoshi.audioplayer.data.readyBiliAudio
-import com.nanahoshi.audioplayer.dlsite.RemotePlayable
 import com.nanahoshi.audioplayer.graph
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingException
@@ -163,6 +163,7 @@ class BiliBrowserViewModel(app: Application) : AndroidViewModel(app) {
         if (working || targets.isEmpty()) return
         cancelParts()
         val token = partGeneration
+        val revision = if (action == BiliAction.PLAY) graph.player.reserveSelectionRevision() else null
         resolving = true
         partJob = viewModelScope.launch {
             val groups = mutableListOf<BiliPartGroup>()
@@ -200,7 +201,7 @@ class BiliBrowserViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (targets.size == 1 && groups.singleOrNull()?.parts?.size == 1) {
-                    runAction(action, groups.single().parts)
+                    runAction(action, groups.single().parts, selectionRevision = revision)
                 } else {
                     choice = BiliPartChoice.create(action, groups, failed)
                 }
@@ -221,22 +222,32 @@ class BiliBrowserViewModel(app: Application) : AndroidViewModel(app) {
         val current = choice ?: return
         val parts = current.chosen
         if (parts.isEmpty()) return
-        choice = null; runAction(current.action, parts)
+        val siblings = current.groups.singleOrNull { parts.singleOrNull() in it.parts }?.parts
+        choice = null
+        val revision = if (current.action == BiliAction.PLAY) graph.player.reserveSelectionRevision() else null
+        runAction(current.action, parts, siblings ?: parts, revision)
     }
-    private fun runAction(action: BiliAction, parts: List<BiliPart>) {
+    private fun runAction(
+        action: BiliAction,
+        parts: List<BiliPart>,
+        siblings: List<BiliPart> = parts,
+        selectionRevision: Long? = null,
+    ) {
         working = true
         viewModelScope.launch {
             try {
                 when (action) {
                     BiliAction.PLAY -> {
-                        val part = parts.single()
-                        val old = graph.db.tracks().findByBvid(part.bvid, part.cid)
-                        if (old != null) graph.player.replaceAndPlay(listOf(old)) else {
-                            val cached = readyBiliAudio(getApplication<Application>().filesDir, part.bvid, part.cid)
-                            graph.player.replaceAndPlayRemote(listOf(RemotePlayable(
-                                part.title, part.artist, part.coverUrl, cached?.absolutePath ?: "https://www.bilibili.com/video/${part.bvid}",
-                                TrackSource.BILIBILI, "https://www.bilibili.com/video/${part.bvid}", part.durationMs, part.bvid, part.cid.toString(),
-                            )))
+                        val items = siblings.map { graph.biliCollections.playable(it) }
+                        if (items.size == 1) {
+                            graph.player.dispatch(
+                                PlaybackIntent.PlaySingleNext(items.single()),
+                                selectionRevision = selectionRevision,
+                            )
+                        } else {
+                            PlaybackContextBuilder.build(items, siblings.indexOf(parts.single()))?.let {
+                                graph.player.dispatch(it, selectionRevision = selectionRevision)
+                            }
                         }
                     }
                     BiliAction.SAVE -> throw UserFacingException(TextRef.Res(R.string.bilibili_choose_import_mode))

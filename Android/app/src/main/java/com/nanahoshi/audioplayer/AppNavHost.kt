@@ -35,8 +35,7 @@ import com.nanahoshi.audioplayer.ui.asmr.OnlineWorkScreen
 import com.nanahoshi.audioplayer.ui.asmr.PendingOnlineSearch
 import com.nanahoshi.audioplayer.ui.asmr.PurchasesScreen
 import com.nanahoshi.audioplayer.ui.components.libraryTopBarOwnerKey
-import com.nanahoshi.audioplayer.ui.download.DownloadScreen
-import com.nanahoshi.audioplayer.ui.download.StoredFilesScreen
+import com.nanahoshi.audioplayer.ui.download.OfflineHubScreen
 import com.nanahoshi.audioplayer.ui.library.FavoriteScreen
 import com.nanahoshi.audioplayer.ui.library.FilePreviewScreen
 import com.nanahoshi.audioplayer.ui.library.LibraryScreen
@@ -46,8 +45,8 @@ import com.nanahoshi.audioplayer.ui.player.NowPlayingScreen
 import com.nanahoshi.audioplayer.ui.playlist.PlaylistDetailScreen
 import com.nanahoshi.audioplayer.ui.playlist.PlaylistListScreen
 import com.nanahoshi.audioplayer.ui.settings.AboutScreen
+import com.nanahoshi.audioplayer.ui.settings.AccountSettingsScreen
 import com.nanahoshi.audioplayer.ui.settings.AppearanceScreen
-import com.nanahoshi.audioplayer.ui.settings.CacheScreen
 import com.nanahoshi.audioplayer.ui.settings.ModelSettingsScreen
 import com.nanahoshi.audioplayer.ui.settings.SettingsScreen
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
@@ -65,6 +64,8 @@ internal fun SharedTransitionScope.AppNavHost(
     onConsumeOnlineSearch: (Long) -> Unit,
     openOnlineSearch: ((Long) -> PendingOnlineSearch) -> Unit,
     clipboardController: ClipboardImportController,
+    onManualImport: (String) -> Unit,
+    offlineHubRequestToken: Long = 0L,
 ) {
     val shared = this
     val reduceMotion = LocalReduceMotion.current
@@ -130,13 +131,16 @@ internal fun SharedTransitionScope.AppNavHost(
                     onOpenPreview = { fileId -> navController.navigate(Routes.preview(fileId)) },
                     onOpenLibraryWork = { id -> navController.navigate(Routes.libraryWork(id)) },
                     onOpenBiliVideo = { id -> navController.navigate(Routes.biliVideo(id)) },
+                    onOpenBiliVideoTrack = { id, trackId -> navController.navigate(Routes.biliVideo(id, trackId)) },
                     onVerifyJaDownload = { token -> navController.navigate(Routes.jaDownloadVerification(token)) },
+                    onLookupOnlineRj = { code -> navController.navigate(Routes.onlineWork(code)) },
                     onImportOnline = {
                         navController.navigateTab(TabGraphs.Online, Routes.Online)
                         if (navController.currentDestination?.route != Routes.Online) {
                             navController.popBackStack(Routes.Online, inclusive = false)
                         }
                     },
+                    onManualImport = onManualImport,
                 )
             }
         }
@@ -153,14 +157,23 @@ internal fun SharedTransitionScope.AppNavHost(
                 onVerifyJaDownload = { token -> navController.navigate(Routes.jaDownloadVerification(token)) },
                 onVerifyJaRefresh = { token -> navController.navigate(Routes.japaneseAsmrVerification(operation = "REFRESH", token = token)) },
                 onSearchWorkPiece = { piece -> openOnlineSearch { PendingOnlineSearch.WorkPiece(it, piece) } },
+                onOpenModelSettings = { navController.navigate(Routes.ModelSettings) { launchSingleTop = true } },
             )
         }
-        composable(Routes.BiliVideo, arguments = listOf(navArgument("folderId") { type = NavType.LongType })) { entry ->
+        composable(
+            route = Routes.BiliVideo,
+            arguments = listOf(
+                navArgument("folderId") { type = NavType.LongType },
+                navArgument("trackId") { type = NavType.LongType; defaultValue = -1L },
+            ),
+        ) { entry ->
             val id = entry.arguments?.getLong("folderId") ?: return@composable
+            val trackId = entry.arguments?.getLong("trackId")?.takeIf { it > 0L }
             com.nanahoshi.audioplayer.ui.bilibili.BiliVideoScreen(
                 id,
                 onBack = { if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack() },
                 onSearchUploader = { name -> openOnlineSearch { PendingOnlineSearch.BiliUploader(it, name) } },
+                initialTrackId = trackId,
             )
         }
         composable(
@@ -201,6 +214,16 @@ internal fun SharedTransitionScope.AppNavHost(
                 PlaylistListScreen(
                     onOpen = { id -> navController.navigate(Routes.playlist(id)) },
                     onOpenBiliCollection = { id -> navController.navigate(Routes.biliCollectionPlaylist(id)) },
+                    onOpenLibraryWork = { folderId -> navController.navigate(Routes.libraryWork(folderId)) { launchSingleTop = true } },
+                    onOpenBiliVideo = { folderId -> navController.navigate(Routes.biliVideo(folderId)) { launchSingleTop = true } },
+                    onOpenLibraryFolder = { folderId ->
+                        graph.requestLibraryFolder(folderId)
+                        navController.navigateTab(TabGraphs.Library, Routes.Library)
+                        if (navController.currentDestination?.route != Routes.Library) {
+                            navController.popBackStack(Routes.Library, inclusive = false)
+                        }
+                    },
+                    onOpenOnlineWork = { sourceId -> navController.navigate(Routes.onlineWork(sourceId)) { launchSingleTop = true } },
                 )
             }
         }
@@ -316,9 +339,11 @@ internal fun SharedTransitionScope.AppNavHost(
                     onOpenPurchases = { navController.navigate(Routes.Purchases) },
                     onOpenFavorites = { navController.navigate(Routes.favorites(null)) },
                     onOpenYouTubeList = { navController.navigate("youtube/list/$it") },
+                    onOpenAccounts = { navController.navigate(Routes.AccountSettings) { launchSingleTop = true } },
                     onOpenSettings = { navController.navigate(Routes.Settings) { launchSingleTop = true } },
                     onOpenAppearance = { navController.navigate(Routes.Appearance) { launchSingleTop = true } },
                     onOpenStored = { navController.navigate(Routes.Stored) { launchSingleTop = true } },
+                    onOpenCache = { navController.navigate(Routes.CacheSettings) { launchSingleTop = true } },
                 )
             }
         }
@@ -345,6 +370,18 @@ internal fun SharedTransitionScope.AppNavHost(
                     }
                 },
                 onOpenCollection = { ref -> navController.navigate(Routes.biliCollection(ref)) { launchSingleTop = true } },
+                onOpenLibraryWork = { folderId -> navController.navigate(Routes.libraryWork(folderId)) { launchSingleTop = true } },
+                onOpenBiliVideo = { folderId -> navController.navigate(Routes.biliVideo(folderId)) { launchSingleTop = true } },
+                onOpenLibraryFolder = { folderId ->
+                    graph.requestLibraryFolder(folderId)
+                    navController.navigateTab(TabGraphs.Library, Routes.Library)
+                    if (navController.currentDestination?.route != Routes.Library) {
+                        navController.popBackStack(Routes.Library, inclusive = false)
+                    }
+                },
+                onOpenOnlineWork = { sourceId -> navController.navigate(Routes.onlineWork(sourceId)) { launchSingleTop = true } },
+                onOpenModelSettings = { navController.navigate(Routes.ModelSettings) { launchSingleTop = true } },
+                onOpenTranslateSettings = { navController.navigate(Routes.ModelSettings) { launchSingleTop = true } },
                 coverModifier = if (reduceMotion) Modifier else with(shared) {
                     Modifier.sharedElement(
                         rememberSharedContentState(key = "player-cover"),
@@ -353,9 +390,18 @@ internal fun SharedTransitionScope.AppNavHost(
                 },
             )
         }
-        composable(Routes.Downloads) {
-            DownloadScreen(onBack = { navController.popBackStack() },
-                onVerifyJaDownload = { token -> navController.navigate(Routes.jaDownloadVerification(token)) })
+        listOf(Routes.Downloads, Routes.SubtitleTasks, Routes.Stored, Routes.CacheSettings).forEach { route ->
+            val initial = requireNotNull(offlineHubEntry(route))
+            composable(route) {
+                OfflineHubScreen(
+                    initialTab = initial.tab,
+                    initialSubtitles = initial.initialSubtitles,
+                    requestToken = offlineHubRequestToken,
+                    onBack = { navController.popBackStack() },
+                    onVerifyJaDownload = { token -> navController.navigate(Routes.jaDownloadVerification(token)) },
+                    onOpenWork = { sourceId -> navController.navigate(Routes.onlineWork(sourceId)) },
+                )
+            }
         }
         composable(Routes.JaDownloadVerification) { entry ->
             val token = entry.arguments?.getString("token").orEmpty()
@@ -386,19 +432,6 @@ internal fun SharedTransitionScope.AppNavHost(
                 }
             }
         }
-        composable(Routes.SubtitleTasks) {
-            DownloadScreen(
-                onBack = { navController.popBackStack() },
-                initialSubtitles = true,
-                onVerifyJaDownload = { token -> navController.navigate(Routes.jaDownloadVerification(token)) },
-            )
-        }
-        composable(Routes.Stored) {
-            StoredFilesScreen(
-                onBack = { navController.popBackStack() },
-                onOpenWork = { sourceId -> navController.navigate(Routes.onlineWork(sourceId)) },
-            )
-        }
         composable(Routes.Settings) {
             SettingsScreen(
                 onBack = { navController.popBackStack() },
@@ -407,6 +440,15 @@ internal fun SharedTransitionScope.AppNavHost(
                 onOpenCache = { navController.navigate(Routes.CacheSettings) },
                 onOpenAppearance = { navController.navigate(Routes.Appearance) },
                 onOpenAbout = { navController.navigate(Routes.About) },
+                onOpenAccounts = { navController.navigate(Routes.AccountSettings) { launchSingleTop = true } },
+            )
+        }
+        composable(Routes.AccountSettings) {
+            AccountSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenPurchases = { navController.navigate(Routes.Purchases) },
+                onOpenFavorites = { navController.navigate(Routes.favorites(null)) },
+                onOpenYouTubeList = { navController.navigate("youtube/list/$it") },
             )
         }
         composable(Routes.ModelSettings) {
@@ -417,9 +459,6 @@ internal fun SharedTransitionScope.AppNavHost(
         }
         composable(Routes.About) {
             AboutScreen(onBack = { navController.popBackStack() })
-        }
-        composable(Routes.CacheSettings) {
-            CacheScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.Purchases) {
             PurchasesScreen(

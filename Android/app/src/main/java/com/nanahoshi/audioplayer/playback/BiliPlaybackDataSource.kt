@@ -39,8 +39,12 @@ import com.nanahoshi.audioplayer.bilibili.BiliAudio
 import com.nanahoshi.audioplayer.bilibili.BilibiliClient
 import com.nanahoshi.audioplayer.bilibili.BilibiliException
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.WorkIds
 import com.nanahoshi.audioplayer.data.jaSplitFile
+import com.nanahoshi.audioplayer.data.originalAudioPath
 import com.nanahoshi.audioplayer.data.rawFileKey
+import com.nanahoshi.audioplayer.data.ASMR_LOOKUP
+import com.nanahoshi.audioplayer.data.resolveStream
 import com.nanahoshi.audioplayer.data.withResponse
 import com.nanahoshi.audioplayer.data.db.AppDatabase
 import com.nanahoshi.audioplayer.data.db.TrackEntity
@@ -329,14 +333,30 @@ class BiliPlaybackDataSource(
         val source = uri.getQueryParameter("source").orEmpty()
         val workno = uri.getQueryParameter("workno").orEmpty()
         val fileKey = uri.getQueryParameter("file").orEmpty()
+        if (source == TrackSource.ASMR.name && url == ASMR_LOOKUP) {
+            val stream = runBlocking(Dispatchers.IO) { asmr.resolveStream(workno, fileKey) }
+                ?: throw UserFacingIOException(TextRef.Res(R.string.player_error_refresh_audio))
+            return openHttp(dataSpec, stream, AsmrClient.REFERER, userAgent = AsmrClient.USER_AGENT)
+        }
         if (source == TrackSource.DLSITE.name) {
             if (fileKey.isBlank()) return openAuthed(dataSpec, url, referer, workno, fileKey)
+            val rawKey = rawFileKey(fileKey)
+            if (rawKey?.startsWith("original:") == true) {
+                val originalPath = runBlocking(Dispatchers.IO) {
+                    val expectedWork = WorkIds.parts(workno)?.let { it.prefix + it.digits } ?: workno
+                    originalAudioPath(workno, rawKey, db.dlsiteOriginals().entries(expectedWork)) {
+                        File(it).isFile && File(it).length() > 0L
+                    }
+                }
+                return openStored(dataSpec, originalPath)
+                    ?: throw UserFacingIOException(TextRef.Res(R.string.player_error_dlsite_original_missing))
+            }
             val stored = runBlocking(Dispatchers.IO) {
                 val canonical = DlsiteClient.canonicalWorkno(workno)
-                db.dlsiteOriginals().entryForPlay(canonical, rawFileKey(fileKey) ?: fileKey)?.localPath
+                db.dlsiteOriginals().entryForPlay(canonical, rawKey ?: fileKey)?.localPath
                     ?.takeIf { File(it).isFile }
                     ?: db.downloads().finishedForWork(source, canonical).firstOrNull {
-                        rawFileKey(it.fileKey) == (rawFileKey(fileKey) ?: fileKey) && it.localPath?.let { path -> File(path).isFile } == true
+                        rawFileKey(it.fileKey) == (rawKey ?: fileKey) && it.localPath?.let { path -> File(path).isFile } == true
                     }?.localPath
             }
             openStored(dataSpec, stored)?.let { return it }

@@ -45,12 +45,12 @@ class LibraryPreferences(context: Context) {
 
 @JvmName("sortedFoldersForLibrary")
 fun List<FolderEntity>.sortedForLibrary(sort: LibrarySort): List<FolderEntity> = when (sort) {
-    LibrarySort.NAME -> sortedBy { it.name.lowercase() }
+    LibrarySort.NAME -> sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
     LibrarySort.ADDED -> sortedByDescending { it.addedAt }
 }
 
 @JvmName("sortedTracksForLibrary")
 fun List<TrackEntity>.sortedForLibrary(sort: LibrarySort): List<TrackEntity> = when (sort) {
-    LibrarySort.NAME -> sortedBy { it.title.lowercase() }
+    LibrarySort.NAME -> sortedWith(compareBy({ it.title.lowercase() }, { it.id }))
     LibrarySort.ADDED -> sortedByDescending { it.addedAt }
 }

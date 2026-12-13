@@ -31,4 +31,12 @@ class PlaybackRestoreSelectionTest {
         assertEquals(0, restored.index)
         assertEquals(0L, restored.positionMs)
     }
+
+    @Test fun duplicateTrackRestoresSecondOccurrenceWithoutApplyingAutomaticThreshold() {
+        val duplicates = rows.map { it.copy(trackId = 9) }
+        val selected = restoredQueueSelection(duplicates, PlaybackStateEntity(queueItemId = 11, positionMs = 123))
+        assertEquals(1, selected.index)
+        assertEquals(123L, selected.positionMs)
+        assertEquals(123L, ResumePolicy.startPositionMs(durationMs = 1000, restoredMs = selected.positionMs))
+    }
 }

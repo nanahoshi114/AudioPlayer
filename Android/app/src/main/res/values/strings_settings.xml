@@ -18,6 +18,20 @@
     <string name="settings_lock_desktop_subtitles_summary">锁定后，触摸会传给下方的应用。请回到本页解锁。</string>
     <string name="settings_cross_source_subtitles_title">作品跨来源借用字幕</string>
     <string name="settings_cross_source_subtitles_summary">当前来源缺少匹配字幕时，自动借用同一作品其他来源的字幕</string>
+    <string name="settings_section_privacy">收听进度与隐私</string>
+    <string name="settings_privacy_resume_progress_title">记住收听进度</string>
+    <string name="settings_privacy_resume_progress_summary">自动保存并恢复每首曲目的上次播放位置</string>
+    <string name="settings_privacy_recent_history_title">记录最近播放</string>
+    <string name="settings_privacy_recent_history_summary">在音频库展示「继续收听」与最近播放记录</string>
+    <string name="settings_privacy_clear_recent_title">清空最近播放</string>
+    <string name="settings_privacy_clear_recent_summary">仅清空最近播放列表，不影响各曲目已保存的收听进度</string>
+    <string name="settings_privacy_clear_recent_confirm_title">清空最近播放？</string>
+    <string name="settings_privacy_clear_recent_confirm_message">只会清空最近播放列表，不会删除已记住的曲目收听进度与音频文件。</string>
+    <string name="settings_privacy_clear_recent_confirm_action">清空</string>
+    <string name="settings_privacy_recent_cleared">已清空最近播放记录</string>
+    <string name="settings_privacy_clear_recent_failed">清空最近播放失败，请重试</string>
+    <string name="settings_privacy_search_history_title">本地搜索历史</string>
+    <string name="settings_privacy_search_history_summary">仅保存在本机便于快速复查，绝不记录剪贴板原文</string>
     <string name="settings_section_app">应用</string>
     <string name="settings_about_title">关于</string>
     <string name="settings_about_summary">版本 %1$s · 检查更新</string>
@@ -147,4 +161,16 @@
     <string name="settings_model_error_download">无法下载或保存模型，请重试</string>
     <string name="settings_model_error_invalid">模型文件不完整或校验失败，请重试</string>
     <string name="settings_model_google_ai_studio">Google AI Studio</string>
+    <string name="settings_whisper_path_title">选择听写方式</string>
+    <string name="settings_whisper_path_on_device_title">本机离线</string>
+    <string name="settings_whisper_path_on_device_desc">SenseVoice / Parakeet · 下载模型后完全离线运行，不上传音频</string>
+    <string name="settings_whisper_path_cloud_title">云端大模型</string>
+    <string name="settings_whisper_path_cloud_desc">千问 / Gemini · 填写 API Key 即可识别，每次上传前都会二次确认</string>
+    <string name="settings_whisper_path_lan_title">局域网自部署</string>
+    <string name="settings_whisper_path_lan_desc">Qwen3-ASR · 连接局域网或本机服务，需填写服务地址并授权本地网络</string>
+    <string name="settings_whisper_path_selected">当前路径</string>
+    <string name="settings_model_advanced_title">高级参数</string>
+    <string name="settings_model_advanced_desc">听写行为、深度思考、自动润色、日语校对与合并选项</string>
+    <string name="a11y_expand_advanced_settings">展开高级参数</string>
+    <string name="a11y_collapse_advanced_settings">收起高级参数</string>
 </resources>

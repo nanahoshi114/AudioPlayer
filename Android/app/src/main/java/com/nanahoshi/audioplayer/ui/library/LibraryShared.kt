@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,6 +57,12 @@ internal fun LazyListScope.libraryEntries(
     canRemoveEntry: (Long?) -> Boolean = { true },
     splittableTrackIds: Set<Long> = emptySet(),
     onTrackSplitChapters: ((TrackEntity) -> Unit)? = null,
+    trackHiddenStatusLabel: (TrackEntity) -> String? = { null },
+    onTrackHide: ((TrackEntity) -> Unit)? = null,
+    onTrackUnhide: ((TrackEntity) -> Unit)? = null,
+    onTrackOpenHiddenAncestor: ((TrackEntity) -> Unit)? = null,
+    isTrackDirectlyHidden: (TrackEntity) -> Boolean = { false },
+    isTrackInheritedHidden: (TrackEntity) -> Boolean = { false },
 ) {
     items(
         entries,
@@ -90,6 +97,22 @@ internal fun LazyListScope.libraryEntries(
                     } else {
                         null
                     },
+                    hiddenStatusLabel = trackHiddenStatusLabel(track),
+                    onHide = if (onTrackHide != null && !isTrackDirectlyHidden(track) && !isTrackInheritedHidden(track)) {
+                        { onTrackHide(track) }
+                    } else {
+                        null
+                    },
+                    onUnhide = if (onTrackUnhide != null && isTrackDirectlyHidden(track)) {
+                        { onTrackUnhide(track) }
+                    } else {
+                        null
+                    },
+                    onOpenHiddenAncestor = if (onTrackOpenHiddenAncestor != null && isTrackInheritedHidden(track)) {
+                        { onTrackOpenHiddenAncestor(track) }
+                    } else {
+                        null
+                    },
                 )
             }
             is LibraryEntry.File -> {
@@ -113,18 +136,18 @@ internal fun LazyListScope.libraryEntries(
 internal fun buildLibrarySelectionActions(
     context: Context,
     includeAudioActions: Boolean,
-    playlists: List<PlaylistEntity>,
     removalPlan: LocalRemovalPlan?,
     canRemoveFromLibrary: Boolean = false,
     onPlayNext: () -> Unit,
     onAppend: () -> Unit,
     onDownload: () -> Unit,
     onPickPlaylist: () -> Unit,
-    onNoPlaylists: () -> Unit,
     onDeleteDownloaded: (LocalRemovalPlan) -> Unit,
     onRemoveFromLibrary: () -> Unit = {},
+    selectionPlan: LibrarySelectionPlan? = null,
+    onBatchWhisper: (() -> Unit)? = null,
 ): List<SelectionAction> = buildList {
-    if (includeAudioActions) {
+    if (selectionPlan?.includeAudioActions ?: includeAudioActions) {
         add(SelectionAction(context.getString(R.string.library_play_next), Icons.Default.SkipNext, onPlayNext))
         add(SelectionAction(context.getString(R.string.library_add_queue), Icons.AutoMirrored.Filled.PlaylistAdd, onAppend))
         add(SelectionAction(context.getString(R.string.library_download_selected), Icons.Default.Download, onDownload))
@@ -132,11 +155,18 @@ internal fun buildLibrarySelectionActions(
             SelectionAction(
                 context.getString(R.string.library_add_playlist),
                 Icons.AutoMirrored.Filled.QueueMusic,
-                {
-                    if (playlists.isEmpty()) onNoPlaylists() else onPickPlaylist()
-                },
+                onPickPlaylist,
             ),
         )
+        if (onBatchWhisper != null) {
+            add(
+                SelectionAction(
+                    context.getString(R.string.library_batch_whisper),
+                    Icons.Default.Subtitles,
+                    onBatchWhisper,
+                ),
+            )
+        }
     }
     if (removalPlan != null) {
         add(
@@ -189,6 +219,10 @@ internal fun LibrarySharedDialogs(
             onPick = { id ->
                 onDismissPlaylist()
                 viewModel.addSelectionToPlaylist(id)
+            },
+            onCreateAndAdd = { name ->
+                onDismissPlaylist()
+                viewModel.createPlaylistAndAdd(name)
             },
             onDismiss = onDismissPlaylist,
         )

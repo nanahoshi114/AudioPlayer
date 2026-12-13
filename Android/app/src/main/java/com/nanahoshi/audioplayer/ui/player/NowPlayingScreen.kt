@@ -1,5 +1,6 @@
 package com.nanahoshi.audioplayer.ui.player
 
+import com.nanahoshi.audioplayer.AudioPlayerApplication
 import com.nanahoshi.audioplayer.text.asString
 import com.nanahoshi.audioplayer.R
 import androidx.compose.ui.res.stringResource
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,12 +66,14 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
@@ -81,6 +85,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -89,12 +94,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -103,8 +111,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,9 +129,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.WatchLater
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.WatchLater
+import androidx.compose.material3.HorizontalDivider
+import com.nanahoshi.audioplayer.data.WorkReturnTarget
+import com.nanahoshi.audioplayer.playback.SleepTimerState
+import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
+import com.nanahoshi.audioplayer.playback.PlaybackPhase
 import com.nanahoshi.audioplayer.playback.PlayerUiState
+import com.nanahoshi.audioplayer.playback.TrialSessionState
+import com.nanahoshi.audioplayer.data.ConfirmedSubtitlePlan
 import com.nanahoshi.audioplayer.data.TaskKey
 import com.nanahoshi.audioplayer.data.TaskKind
 import com.nanahoshi.audioplayer.data.TaskProgressSnapshot
@@ -129,6 +164,7 @@ import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.TrackEntity
 import com.nanahoshi.audioplayer.data.db.TranslateMark
 import com.nanahoshi.audioplayer.data.db.WhisperJobEntity
+import com.nanahoshi.audioplayer.data.effectiveWhisperBase
 import com.nanahoshi.audioplayer.data.fraction
 import com.nanahoshi.audioplayer.japaneseasmr.JapaneseAsmrClient
 import com.nanahoshi.audioplayer.text.PersistedErrors
@@ -154,9 +190,12 @@ import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.SourceBadge
+import com.nanahoshi.audioplayer.ui.components.StatusBadge
+import com.nanahoshi.audioplayer.ui.components.StatusTone
 import com.nanahoshi.audioplayer.ui.components.formatDuration
 import com.nanahoshi.audioplayer.ui.components.pressScale
 import com.nanahoshi.audioplayer.ui.components.rememberLocalNetworkAccess
+import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 import com.nanahoshi.audioplayer.ui.theme.LocalDarkTheme
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
 import com.nanahoshi.audioplayer.ui.theme.Motion
@@ -175,11 +214,38 @@ fun NowPlayingScreen(
     viewModel: PlayerViewModel = viewModel(),
     coverModifier: Modifier = Modifier,
     onOpenCollection: (com.nanahoshi.audioplayer.bilibili.BiliCollection) -> Unit = {},
+    onOpenLibraryWork: (Long) -> Unit = {},
+    onOpenBiliVideo: (Long) -> Unit = {},
+    onOpenLibraryFolder: (Long?) -> Unit = {},
+    onOpenOnlineWork: (String) -> Unit = {},
+    onOpenModelSettings: () -> Unit = {},
+    onOpenTranslateSettings: () -> Unit = onOpenModelSettings,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val trialSession by viewModel.trialSession.collectAsStateWithLifecycle()
+    val subtitlePrepReadiness by viewModel.subtitlePrepReadiness.collectAsStateWithLifecycle()
+    val pendingSubtitlePlan by viewModel.pendingSubtitlePlan.collectAsStateWithLifecycle()
+    val wrongTargetPrompt by viewModel.wrongTargetPrompt.collectAsStateWithLifecycle()
     val activeWhisperJob by viewModel.activeWhisperJob.collectAsStateWithLifecycle()
     val failedWhisperJob by viewModel.failedWhisperJob.collectAsStateWithLifecycle()
     val taskProgress by viewModel.taskProgress.collectAsStateWithLifecycle()
+    val workReturnTarget by viewModel.workReturnTarget.collectAsStateWithLifecycle()
+    val currentContentKey by viewModel.currentContentKey.collectAsStateWithLifecycle()
+    val isCurrentFavorite by viewModel.isCurrentFavorite.collectAsStateWithLifecycle()
+    val isCurrentWatchLater by viewModel.isCurrentWatchLater.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarksForCurrentItem.collectAsStateWithLifecycle()
+    val subtitleDisplayMode by viewModel.subtitleDisplayMode.collectAsStateWithLifecycle()
+    val subtitleOffsetMs by viewModel.subtitleOffsetMs.collectAsStateWithLifecycle()
+    val readerFontScale by viewModel.readerFontScale.collectAsStateWithLifecycle()
+    val readerLineSpacing by viewModel.readerLineSpacing.collectAsStateWithLifecycle()
+    val desktopSubtitlesEnabled by viewModel.desktopSubtitlesEnabled.collectAsStateWithLifecycle()
+    val desktopLocked by viewModel.desktopLocked.collectAsStateWithLifecycle()
+    val showDesktopUnlockHint by viewModel.showDesktopUnlockHint.collectAsStateWithLifecycle()
+    val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
+    val playbackSpeed by viewModel.playbackSpeed.collectAsStateWithLifecycle()
+    val channelMode by viewModel.channelMode.collectAsStateWithLifecycle()
+    val channelStatus by viewModel.channelStatus.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val jaFailure by viewModel.client.jaPlaybackFailure.collectAsStateWithLifecycle()
     jaFailure?.takeIf { it.queueId == state.queueItemId }?.let { failure ->
         val verifyPost = failure.postId?.takeIf { failure.reason == com.nanahoshi.audioplayer.japaneseasmr.JaFailure.VERIFY }
@@ -207,6 +273,7 @@ fun NowPlayingScreen(
     val collectionLink by viewModel.collectionLink.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle(emptyList())
     val remaining by viewModel.client.sleepRemainingMs.collectAsStateWithLifecycle()
+    val sleepNoticeAtMs by viewModel.client.sleepNoticeAtMs.collectAsStateWithLifecycle()
     var sleepDialog by remember { mutableStateOf(false) }
     var queueExpanded by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -219,7 +286,7 @@ fun NowPlayingScreen(
     }
     val listState = rememberLazyListState()
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
-        viewModel.client.move(from.index, to.index)
+        if (trialSession == null) viewModel.client.move(from.index, to.index)
     }
     val subtitleState by viewModel.subtitles.collectAsStateWithLifecycle()
     val subtitleSelection by viewModel.subtitleSelection.collectAsStateWithLifecycle()
@@ -318,17 +385,76 @@ fun NowPlayingScreen(
     }
     val subtitleBusy = subtitleTask != null || activeWhisperJob != null
     val cues = loaded?.cues.orEmpty()
-    val chinese = !selected || subtitleSelection.chinese
-    val subtitle = cues.textAt(state.positionMs, chinese)
+    val effectiveDisplayMode = if (selected) subtitleDisplayMode else SubtitleDisplayMode.TRANSLATED
+    val subtitle = cues.lastOrNull { state.positionMs in it.startMs until it.endMs }
+        ?.line(effectiveDisplayMode).orEmpty()
     var showSubtitles by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var audioTuningSheet by remember { mutableStateOf(false) }
+    var bookmarksSheet by remember { mutableStateOf(false) }
+    var confirmDesktopLock by remember { mutableStateOf(false) }
+    var awaitingOverlayReturn by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingSubtitleDelete?>(null) }
+    var pendingClearBindingTrackId by remember(state.queueItemId) { mutableStateOf<Long?>(null) }
     fun requestSubtitleDelete(mode: SubtitleDeleteMode) {
         current?.let {
             pendingDelete = PendingSubtitleDelete(it, mode, loaded?.generatedFingerprint, loaded?.overlayOutputName)
         }
     }
     var fullTitle by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val appGraph = remember(context) { (context.applicationContext as AudioPlayerApplication).graph }
     val localNetwork = rememberLocalNetworkAccess { viewModel.reportLocalNetworkDenied() }
+    val notificationPermission = rememberNotificationPermissionRequester()
+    var prepWantTranslate by rememberSaveable { mutableStateOf(false) }
+    var prepForceRegenerate by rememberSaveable { mutableStateOf(false) }
+    var awaitingSettingsReturn by rememberSaveable { mutableStateOf(false) }
+    fun openSubtitlePrep(translate: Boolean, forceRegenerate: Boolean = false, targetRow: QueuedTrack? = current) {
+        prepWantTranslate = translate
+        prepForceRegenerate = forceRegenerate
+        viewModel.openSubtitlePrep(
+            translate = translate,
+            forceRegenerate = forceRegenerate,
+            targetRow = targetRow,
+        )
+    }
+    fun toggleDesktopSubtitles() {
+        val target = !desktopSubtitlesEnabled
+        if (!viewModel.setDesktopSubtitlesEnabled(target) && target) {
+            awaitingOverlayReturn = true
+            viewModel.showMessage(R.string.player_error_desktop_overlay)
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }.onFailure { awaitingOverlayReturn = false }
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentPendingPlan by rememberUpdatedState(pendingSubtitlePlan)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (awaitingOverlayReturn) {
+                    awaitingOverlayReturn = false
+                    viewModel.setDesktopSubtitlesEnabled(true)
+                }
+                if (awaitingSettingsReturn || currentPendingPlan != null) {
+                    awaitingSettingsReturn = false
+                    currentPendingPlan?.let { parked ->
+                        prepWantTranslate = parked.wantTranslate
+                        prepForceRegenerate = parked.forceRegenerate
+                    }
+                    viewModel.resumePendingSubtitlePlan()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(queueExpanded, state.queueItemId) {
         if (!queueExpanded) return@LaunchedEffect
         val index = queue.indexOfFirst { it.queueItemId == state.queueItemId }
@@ -469,7 +595,195 @@ fun NowPlayingScreen(
                                                 Icon(Icons.Default.OpenInBrowser, contentDescription = stringResource(R.string.a11y_verify_current_post))
                                             }
                                         }
-                                        current?.let { SourceBadge(it.source, Modifier.padding(end = 12.dp)) }
+                                        current?.let { SourceBadge(it.source, Modifier.padding(end = 4.dp)) }
+                                        val activeCollection = com.nanahoshi.audioplayer.playback.playingBiliCollection(current, collectionLink)
+                                        Box {
+                                            IconButton(onClick = { moreMenu = true }) {
+                                                Icon(
+                                                    Icons.Default.MoreVert,
+                                                    contentDescription = stringResource(R.string.a11y_player_more),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = moreMenu,
+                                                onDismissRequest = { moreMenu = false },
+                                            ) {
+                                                workReturnTarget?.let { target ->
+                                                    val returnLabelRes = when (target) {
+                                                        is WorkReturnTarget.Work -> R.string.player_return_to_work
+                                                        is WorkReturnTarget.BiliVideo -> R.string.player_return_to_video
+                                                        is WorkReturnTarget.Folder -> R.string.player_return_to_folder
+                                                    }
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(returnLabelRes)) },
+                                                        leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                                        onClick = {
+                                                            moreMenu = false
+                                                            when (target) {
+                                                                is WorkReturnTarget.Work -> onOpenLibraryWork(target.folderId)
+                                                                is WorkReturnTarget.BiliVideo -> onOpenBiliVideo(target.folderId)
+                                                                is WorkReturnTarget.Folder -> onOpenLibraryFolder(target.folderId)
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                if (activeCollection != null) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.player_collection_label, activeCollection.title)) },
+                                                        leadingIcon = { Icon(Icons.Default.CollectionsBookmark, contentDescription = null) },
+                                                        onClick = {
+                                                            moreMenu = false
+                                                            onOpenCollection(activeCollection)
+                                                        },
+                                                    )
+                                                }
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(
+                                                                if (isCurrentFavorite) R.string.player_unfavorite else R.string.player_favorite,
+                                                            ),
+                                                        )
+                                                    },
+                                                    enabled = trialSession == null,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            if (isCurrentFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                                                            contentDescription = null,
+                                                            tint = if (isCurrentFavorite && trialSession == null) {
+                                                                MaterialTheme.colorScheme.primary
+                                                            } else {
+                                                                LocalContentColor.current
+                                                            },
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        viewModel.toggleFavorite()
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(
+                                                                if (isCurrentWatchLater) R.string.player_remove_watch_later else R.string.player_watch_later,
+                                                            ),
+                                                        )
+                                                    },
+                                                    enabled = trialSession == null,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            if (isCurrentWatchLater) Icons.Default.WatchLater else Icons.Outlined.WatchLater,
+                                                            contentDescription = null,
+                                                            tint = if (isCurrentWatchLater && trialSession == null) {
+                                                                MaterialTheme.colorScheme.primary
+                                                            } else {
+                                                                LocalContentColor.current
+                                                            },
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        viewModel.toggleWatchLater()
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (bookmarks.isEmpty()) {
+                                                                stringResource(R.string.player_bookmarks)
+                                                            } else {
+                                                                stringResource(R.string.player_bookmarks_count, bookmarks.size)
+                                                            },
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            if (bookmarks.isNotEmpty()) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                                                            contentDescription = null,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        bookmarksSheet = true
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.player_add_bookmark)) },
+                                                    leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        if (trialSession != null) {
+                                                            viewModel.showMessage(R.string.player_bookmark_trial_disabled)
+                                                        } else {
+                                                            viewModel.addBookmark()
+                                                        }
+                                                    },
+                                                )
+                                                HorizontalDivider()
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.player_audio_tuning)) },
+                                                    leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        audioTuningSheet = true
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            stringResource(
+                                                                if (desktopSubtitlesEnabled) {
+                                                                    R.string.player_desktop_subtitle_disable
+                                                                } else {
+                                                                    R.string.player_desktop_subtitle_enable
+                                                                },
+                                                            ),
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            if (desktopSubtitlesEnabled) Icons.Filled.Subtitles else Icons.Outlined.Subtitles,
+                                                            contentDescription = null,
+                                                            tint = if (desktopSubtitlesEnabled) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        moreMenu = false
+                                                        toggleDesktopSubtitles()
+                                                    },
+                                                )
+                                                if (desktopSubtitlesEnabled) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                stringResource(
+                                                                    if (desktopLocked) {
+                                                                        R.string.player_unlock_desktop_subtitle
+                                                                    } else {
+                                                                        R.string.desktop_subtitle_lock
+                                                                    },
+                                                                ),
+                                                            )
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                if (desktopLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                                                contentDescription = null,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            moreMenu = false
+                                                            if (desktopLocked) {
+                                                                viewModel.unlockDesktop()
+                                                            } else {
+                                                                confirmDesktopLock = true
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                     },
                                 )
                                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -619,17 +933,21 @@ fun NowPlayingScreen(
                                                             AppTonalButton(
                                                                 text = stringResource(R.string.player_generate_subtitle_translate),
                                                                 onClick = {
-                                                                    localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
-                                                                        viewModel.requestGenerate(translate = true, targetRow = current)
-                                                                    }
+                                                                    openSubtitlePrep(
+                                                                        translate = true,
+                                                                        forceRegenerate = false,
+                                                                        targetRow = current,
+                                                                    )
                                                                 },
                                                             )
                                                             AppOutlinedButton(
                                                                 text = stringResource(R.string.player_generate_subtitle),
                                                                 onClick = {
-                                                                    localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
-                                                                        viewModel.requestGenerate(translate = false, targetRow = current)
-                                                                    }
+                                                                    openSubtitlePrep(
+                                                                        translate = false,
+                                                                        forceRegenerate = false,
+                                                                        targetRow = current,
+                                                                    )
                                                                 },
                                                             )
                                                         }
@@ -645,21 +963,46 @@ fun NowPlayingScreen(
                                 }
                             }
                         } else {
+                            val failedReaderNotice = if (loaded?.notice == null && failedWhisperJob?.takeIf { !PersistedErrors.isCancelled(it.error) } != null) {
+                                stringResource(R.string.player_subtitle_failed_notice)
+                            } else {
+                                null
+                            }
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 SubtitleReader(
                                     mediaId = state.queueItemId,
                                     cues = cues,
                                     positionMs = state.positionMs,
-                                    chinese = chinese,
+                                    displayMode = effectiveDisplayMode,
                                     translating = subtitleTask?.operation == SubtitleTask.TRANSLATE,
                                     canDelete = loaded?.generated == true,
-                                    onChinese = { viewModel.showChinese(current?.queueItemId ?: state.queueItemId, true) },
-                                    onJapanese = { viewModel.showChinese(current?.queueItemId ?: state.queueItemId, false) },
-                                    onTranslate = { viewModel.requestTranslation(current) },
+                                    onDisplayMode = viewModel::setSubtitleDisplayMode,
+                                    readerFontScale = readerFontScale,
+                                    readerLineSpacing = readerLineSpacing,
+                                    onReaderFontScale = viewModel::setReaderFontScale,
+                                    onReaderLineSpacing = viewModel::setReaderLineSpacing,
+                                    canAdjustOffset = loaded?.offsetKey != null &&
+                                        (loaded.unshiftedCues.isNotEmpty() || subtitleOffsetMs != 0L),
+                                    subtitleOffsetMs = subtitleOffsetMs,
+                                    onAdjustOffset = viewModel::adjustSubtitleOffset,
+                                    onResetOffset = viewModel::resetSubtitleOffset,
+                                    onTranslate = {
+                                        val targetRow = current
+                                        val targetLoaded = loaded
+                                        notificationPermission.run {
+                                            viewModel.requestTranslation(targetRow, targetLoaded)
+                                        }
+                                    },
                                     canTranslate = loaded?.canTranslate == true,
                                     onStop = { subtitleTask?.id?.let(viewModel::cancelSubtitleOperation) },
                                     polishing = subtitleTask?.operation == SubtitleTask.POLISH,
-                                    onPolish = { viewModel.requestPolish(current) },
+                                    onPolish = {
+                                        val targetRow = current
+                                        val targetLoaded = loaded
+                                        notificationPermission.run {
+                                            viewModel.requestPolish(targetRow, targetLoaded)
+                                        }
+                                    },
                                     onStopPolish = { subtitleTask?.id?.let(viewModel::cancelSubtitleOperation) },
                                     whisperJob = activeWhisperJob,
                                     whisperProgress = activeWhisperJob?.let { taskProgress[TaskKey(TaskKind.WHISPER, it.id)] },
@@ -670,15 +1013,15 @@ fun NowPlayingScreen(
                                     canRegenerate = current != null && activeWhisperJob == null && loaded?.disabledByUser != true,
                                     onSelectSubtitle = { openSubtitlePicker() },
                                     onRegenerate = {
-                                        localNetwork.run(viewModel.generateNeedsLocalNetwork()) {
-                                            viewModel.requestGenerate(
-                                                translate = cues.hasTranslation(), forceRegenerate = true, targetRow = current,
-                                            )
-                                        }
+                                        openSubtitlePrep(
+                                            translate = cues.hasTranslation(),
+                                            forceRegenerate = true,
+                                            targetRow = current,
+                                        )
                                     },
                                     // 解除关联同样以点击时的曲目为准。
                                     onClearBinding = {
-                                        current?.trackId?.takeIf { it > 0L }?.let(viewModel::clearSubtitleBinding)
+                                        pendingClearBindingTrackId = current?.trackId?.takeIf { it > 0L }
                                     },
                                     canDeleteChinese = !subtitleBusy && cues.hasTranslation() &&
                                         (loaded?.generated == true || loaded?.overlayOutputName != null),
@@ -687,11 +1030,43 @@ fun NowPlayingScreen(
                                     onDeleteOriginal = { requestSubtitleDelete(SubtitleDeleteMode.ORIGINAL_ONLY) },
                                     onDelete = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) },
                                     onSeek = viewModel.client::seekTo,
+                                    onBookmarkCue = { cue ->
+                                        val key = currentContentKey
+                                        if (trialSession != null) {
+                                            viewModel.showMessage(R.string.player_bookmark_trial_disabled)
+                                        } else if (!key.isNullOrBlank()) {
+                                            viewModel.addBookmarkAt(
+                                                expectedContentKey = key,
+                                                positionMs = cue.startMs,
+                                                subtitleExcerpt = cue.line(effectiveDisplayMode).takeIf { it.isNotBlank() },
+                                            )
+                                        }
+                                    },
                                     onBack = { showSubtitles = false },
                                     embedded = true,
                                     compactEmbedded = maxHeight < 160.dp,
                                     trackTitle = state.title,
                                     coverUri = state.coverUri,
+                                    originalLanguageLabel = formatSubtitleLanguageLabel(loaded?.language),
+                                    subtitleLoading = current != null && loaded == null,
+                                    generatedEmpty = loaded?.generatedEmpty == true,
+                                    canGenerate = current != null && loaded != null && !loaded.disabledByUser && !loaded.generatedEmpty,
+                                    onGenerateTranslate = {
+                                        openSubtitlePrep(
+                                            translate = true,
+                                            forceRegenerate = false,
+                                            targetRow = current,
+                                        )
+                                    },
+                                    onGenerateOriginal = {
+                                        openSubtitlePrep(
+                                            translate = false,
+                                            forceRegenerate = false,
+                                            targetRow = current,
+                                        )
+                                    },
+                                    emptyNotice = loaded?.notice,
+                                    emptyErrorNotice = failedReaderNotice,
                                 )
                             }
                         }
@@ -703,6 +1078,104 @@ fun NowPlayingScreen(
                             .padding(horizontal = 16.dp)
                             .padding(top = if (compactHeight) 0.dp else 4.dp, bottom = if (compactHeight) 4.dp else 10.dp),
                     ) {
+                        val isLoadingPhase = state.phase == PlaybackPhase.Preparing ||
+                            state.phase == PlaybackPhase.Buffering ||
+                            state.phase == PlaybackPhase.Recovering
+                        val errorPhase = state.phase as? PlaybackPhase.Error
+                        val bannerEnter = if (reduce) {
+                            EnterTransition.None
+                        } else {
+                            fadeIn(tween(Motion.medium, easing = Motion.enter)) +
+                                slideInVertically(tween(Motion.medium, easing = Motion.enter)) { it / 2 }
+                        }
+                        val bannerExit = if (reduce) {
+                            ExitTransition.None
+                        } else {
+                            fadeOut(tween(Motion.short, easing = Motion.exit)) +
+                                slideOutVertically(tween(Motion.short, easing = Motion.exit)) { it / 2 }
+                        }
+                        AnimatedVisibility(
+                            visible = desktopSubtitlesEnabled && desktopLocked,
+                            enter = bannerEnter,
+                            exit = bannerExit,
+                        ) {
+                            DesktopSubtitleLockedBanner(
+                                explanationRes = viewModel.desktopLockExplanation,
+                                showUnlockHint = showDesktopUnlockHint,
+                                onUnlock = viewModel::unlockDesktop,
+                                onDismissHint = viewModel::dismissDesktopUnlockHint,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = trialSession != null,
+                            enter = bannerEnter,
+                            exit = bannerExit,
+                        ) {
+                            trialSession?.let { activeTrial ->
+                                TrialSessionBanner(
+                                    session = activeTrial,
+                                    onReturn = viewModel::exitTrial,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = errorPhase != null,
+                            enter = bannerEnter,
+                            exit = bannerExit,
+                        ) {
+                            errorPhase?.let { err ->
+                                PlaybackErrorBanner(
+                                    error = err,
+                                    onRetry = viewModel::retryPlayback,
+                                    onPlayLocalCopy = viewModel::playOfflineFallback,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = sleepNoticeAtMs != null,
+                            enter = bannerEnter,
+                            exit = bannerExit,
+                        ) {
+                            SleepNoticeBanner(
+                                onDismiss = viewModel.client::dismissSleepNotice,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = isLoadingPhase,
+                            enter = if (reduce) EnterTransition.None else fadeIn(tween(Motion.short, easing = Motion.enter)),
+                            exit = if (reduce) ExitTransition.None else fadeOut(tween(Motion.short, easing = Motion.exit)),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.player_buffering_cancel),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 4.dp),
+                            )
+                        }
+                        if (!compactHeight) {
+                            PlayerQuickBar(
+                                repeatMode = repeatMode,
+                                onCycleRepeatMode = viewModel::cycleRepeatMode,
+                                playbackSpeed = playbackSpeed,
+                                channelMode = channelMode,
+                                onOpenAudioTuning = { audioTuningSheet = true },
+                                isFavorite = isCurrentFavorite,
+                                favoriteEnabled = trialSession == null,
+                                onToggleFavorite = { viewModel.toggleFavorite() },
+                                bookmarkCount = bookmarks.size,
+                                onOpenBookmarks = { bookmarksSheet = true },
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            )
+                        }
                         SeekBar(state, onSeek = viewModel.client::seekTo)
                         BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = if (compactHeight) 0.dp else 4.dp)) {
                             val wrapControls = maxWidth < 268.dp
@@ -735,8 +1208,11 @@ fun NowPlayingScreen(
                                         Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
                                     }
                                     PlayButton(
-                                        playing = state.isPlaying,
-                                        onClick = viewModel.client::toggle,
+                                        phase = state.phase,
+                                        onClick = {
+                                            if (state.phase is PlaybackPhase.Error) viewModel.retryPlayback()
+                                            else viewModel.client.toggle()
+                                        },
                                         horizontalPadding = 0.dp,
                                     )
                                     IconButton(
@@ -767,8 +1243,11 @@ fun NowPlayingScreen(
                                         Icon(Icons.Default.Replay10, contentDescription = stringResource(R.string.a11y_seek_back_10s), modifier = Modifier.size(28.dp))
                                     }
                                     PlayButton(
-                                        playing = state.isPlaying,
-                                        onClick = viewModel.client::toggle,
+                                        phase = state.phase,
+                                        onClick = {
+                                            if (state.phase is PlaybackPhase.Error) viewModel.retryPlayback()
+                                            else viewModel.client.toggle()
+                                        },
                                         horizontalPadding = playHPadding,
                                     )
                                     IconButton(
@@ -788,10 +1267,18 @@ fun NowPlayingScreen(
                             Modifier.fillMaxWidth().padding(top = if (compactHeight) 4.dp else 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            val sleepActive = sleepTimerState != SleepTimerState.Off || remaining != null
+                            val sleepLabel = when (val currentTimer = sleepTimerState) {
+                                is SleepTimerState.EndOfTrack -> stringResource(R.string.player_sleep_end_of_track)
+                                is SleepTimerState.EndOfChapter -> stringResource(R.string.player_sleep_end_of_chapter)
+                                is SleepTimerState.Minutes -> formatDuration(remaining ?: currentTimer.totalMs)
+                                SleepTimerState.Off -> remaining?.let { formatDuration(it) }
+                                    ?: stringResource(R.string.player_sleep_timer)
+                            }
                             PlayerDockAction(
-                                icon = if (remaining != null) Icons.Filled.Timer else Icons.Outlined.Timer,
-                                label = remaining?.let { formatDuration(it) } ?: stringResource(R.string.player_sleep_timer),
-                                active = remaining != null,
+                                icon = if (sleepActive) Icons.Filled.Timer else Icons.Outlined.Timer,
+                                label = sleepLabel,
+                                active = sleepActive,
                                 onClick = { sleepDialog = true },
                                 modifier = Modifier.weight(1f),
                             )
@@ -830,15 +1317,67 @@ fun NowPlayingScreen(
     if (sleepDialog) {
         SleepTimerDialog(
             onDismiss = { sleepDialog = false },
-            onStart = { totalMs ->
-                viewModel.client.startSleepTimer(totalMs)
-                sleepDialog = false
-            },
+            onStartMinutes = viewModel::startSleepMinutes,
+            onStartCustomMs = viewModel.client::startSleepTimer,
+            onStartAtTrackEnd = viewModel::startSleepAtTrackEnd,
+            onStartAtChapterEnd = viewModel::startSleepAtChapterEnd,
+            sleepTimerState = sleepTimerState,
             remainingMs = remaining,
-            onCancelTimer = viewModel.client::cancelSleepTimer,
+            hasChapters = chapters.isNotEmpty(),
+            onCancelTimer = viewModel::cancelSleepTimer,
+        )
+    }
+    if (audioTuningSheet) {
+        AudioTuningSheet(
+            repeatMode = repeatMode,
+            onRepeatModeChange = viewModel::setRepeatMode,
+            playbackSpeed = playbackSpeed,
+            onPlaybackSpeedChange = viewModel::setPlaybackSpeed,
+            channelMode = channelMode,
+            channelStatus = channelStatus,
+            onChannelModeChange = viewModel::setChannelMode,
+            onDismiss = { audioTuningSheet = false },
+        )
+    }
+    if (bookmarksSheet) {
+        BookmarksSheet(
+            contentKey = currentContentKey,
+            bookmarks = bookmarks,
+            trialActive = trialSession != null,
+            onJump = viewModel::jumpToBookmark,
+            onAddBookmark = { note -> viewModel.addBookmark(note = note, expectedContentKey = currentContentKey) },
+            onDeleteBookmark = viewModel::deleteBookmark,
+            onDismiss = { bookmarksSheet = false },
+        )
+    }
+    pendingClearBindingTrackId?.let { trackId ->
+        ConfirmActionDialog(
+            title = stringResource(R.string.player_clear_subtitle_binding),
+            message = stringResource(R.string.player_clear_subtitle_binding_confirm),
+            confirmLabel = stringResource(R.string.common_confirm),
+            destructive = true,
+            onConfirm = {
+                pendingClearBindingTrackId = null
+                viewModel.clearSubtitleBinding(trackId)
+            },
+            onDismiss = { pendingClearBindingTrackId = null },
+        )
+    }
+    if (confirmDesktopLock) {
+        ConfirmActionDialog(
+            title = stringResource(R.string.player_desktop_subtitle_lock_title),
+            message = stringResource(viewModel.desktopLockExplanation),
+            confirmLabel = stringResource(R.string.player_desktop_subtitle_lock_confirm),
+            destructive = false,
+            onConfirm = {
+                confirmDesktopLock = false
+                viewModel.setDesktopLocked(true)
+            },
+            onDismiss = { confirmDesktopLock = false },
         )
     }
     if (queueExpanded) {
+        val queueEditingLocked = trialSession != null
         ModalBottomSheet(
             onDismissRequest = { queueExpanded = false },
             sheetState = queueSheet,
@@ -853,12 +1392,41 @@ fun NowPlayingScreen(
                     AppOutlinedButton(
                         text = stringResource(R.string.player_clear_queue),
                         onClick = { confirmClear = true },
-                        enabled = queue.isNotEmpty(),
+                        enabled = queue.isNotEmpty() && !queueEditingLocked,
                         destructive = true,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     )
                 },
             )
+            if (queueEditingLocked) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge(
+                            text = stringResource(R.string.player_trial_badge),
+                            tone = StatusTone.Active,
+                        )
+                        Text(
+                            text = stringResource(R.string.player_trial_queue_locked),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
             if (queue.isEmpty()) {
                 EmptyState(
                     title = stringResource(R.string.player_queue_empty_title),
@@ -875,20 +1443,51 @@ fun NowPlayingScreen(
                             val playing = item.queueItemId == state.queueItemId
                             ListItem(
                                 headlineContent = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                supportingContent = { Text(item.artist.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = item.artist?.takeIf { it.isNotBlank() }?.let { artist ->
+                                    { Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                },
                                 leadingContent = {
                                     Icon(
                                         Icons.Default.DragHandle,
                                         contentDescription = stringResource(R.string.a11y_drag_sort),
-                                        modifier = Modifier.size(48.dp).draggableHandle().padding(12.dp),
+                                        tint = if (queueEditingLocked) {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                        } else {
+                                            LocalContentColor.current
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .then(if (queueEditingLocked) Modifier else Modifier.draggableHandle())
+                                            .padding(12.dp),
                                     )
                                 },
                                 trailingContent = {
-                                    IconButton(onClick = { viewModel.client.remove(index, item.queueItemId) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.a11y_queue_remove))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (playing) {
+                                            AppOutlinedButton(
+                                                text = stringResource(R.string.player_restart_from_beginning),
+                                                onClick = {
+                                                    viewModel.client.playQueueItem(item.queueItemId, restartIfCurrent = true)
+                                                    closeQueue()
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.client.remove(index, item.queueItemId) },
+                                            enabled = !queueEditingLocked,
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.a11y_queue_remove))
+                                        }
                                     }
                                 },
-                                modifier = Modifier.clickable { viewModel.client.playQueueItem(item.queueItemId) },
+                                modifier = Modifier.clickable {
+                                    viewModel.client.playQueueItem(item.queueItemId, restartIfCurrent = false)
+                                    closeQueue()
+                                },
                                 colors = ListItemDefaults.colors(
                                     containerColor = if (playing) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                                 ),
@@ -925,6 +1524,70 @@ fun NowPlayingScreen(
         ChapterSplitProgressDialog(
             state = task,
             onCancel = viewModel::cancelSplit,
+        )
+    }
+    subtitlePrepReadiness?.let { readiness ->
+        val engineId = appGraph.credentials.resolvedWhisperModel()
+        val endpoint = effectiveWhisperBase(engineId, appGraph.credentials.whisperBaseUrl(engineId))
+        val effectiveTranslate = pendingSubtitlePlan?.wantTranslate ?: prepWantTranslate
+        val effectiveForceRegenerate = pendingSubtitlePlan?.forceRegenerate ?: prepForceRegenerate
+        fun parkAndNavigate(navigate: () -> Unit) {
+            viewModel.parkPendingSubtitlePlan(
+                ConfirmedSubtitlePlan(
+                    target = readiness.target,
+                    requestedAtMs = System.currentTimeMillis(),
+                    wantTranslate = effectiveTranslate,
+                    forceRegenerate = effectiveForceRegenerate,
+                    engineId = engineId,
+                    endpoint = endpoint,
+                    saveToLibraryConfirmed = false,
+                    cloudUploadConfirmed = false,
+                    dlsiteMode = null,
+                ),
+            )
+            awaitingSettingsReturn = true
+            viewModel.dismissSubtitlePrep()
+            navigate()
+        }
+        SubtitlePrepSheet(
+            readiness = readiness,
+            wantTranslate = effectiveTranslate,
+            forceRegenerate = effectiveForceRegenerate,
+            engineId = engineId,
+            endpoint = endpoint,
+            onConfirm = { plan ->
+                notificationPermission.run {
+                    localNetwork.run(readiness.needsLocalNetworkPermission || viewModel.generateNeedsLocalNetwork()) {
+                        viewModel.executeConfirmedSubtitlePlan(plan)
+                    }
+                }
+            },
+            onDismiss = viewModel::dismissSubtitlePrep,
+            onConfigureModel = { parkAndNavigate(onOpenModelSettings) },
+            onConfigureTranslate = { parkAndNavigate(onOpenTranslateSettings) },
+            onRequestLocalNetworkPermission = {
+                localNetwork.run(true) {
+                    viewModel.reinspectParkedSubtitlePrep(
+                        translate = effectiveTranslate,
+                        forceRegenerate = effectiveForceRegenerate,
+                    )
+                }
+            },
+        )
+    }
+    wrongTargetPrompt?.let { plan ->
+        ConfirmActionDialog(
+            title = stringResource(R.string.subtitle_prep_wrong_target_title),
+            message = stringResource(R.string.subtitle_prep_wrong_target_message, plan.target.title),
+            confirmLabel = stringResource(R.string.subtitle_prep_wrong_target_confirm),
+            dismissLabel = stringResource(R.string.common_cancel),
+            destructive = false,
+            onConfirm = {
+                notificationPermission.run {
+                    viewModel.confirmWrongTargetExecution()
+                }
+            },
+            onDismiss = viewModel::dismissWrongTargetPrompt,
         )
     }
 }
@@ -976,4 +1639,170 @@ private fun FillTailScrollColumn(
             tail.placeRelative(x = (totalWidth - tail.width) / 2, y = y)
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TrialSessionBanner(
+    session: TrialSessionState,
+    onReturn: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusBadge(
+                    text = stringResource(R.string.player_trial_badge),
+                    tone = StatusTone.Active,
+                )
+                val returnDesc = stringResource(R.string.a11y_player_trial_return)
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_trial_return),
+                    onClick = onReturn,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.semantics { contentDescription = returnDesc },
+                )
+            }
+            session.suspendedTitle?.takeIf { it.isNotBlank() }?.let { suspended ->
+                Text(
+                    text = suspended,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackErrorBanner(
+    error: PlaybackPhase.Error,
+    onRetry: () -> Unit,
+    onPlayLocalCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = error.message.ifBlank { stringResource(R.string.player_status_failed) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AppTonalButton(
+                    text = stringResource(R.string.common_retry),
+                    onClick = onRetry,
+                    leadingIcon = Icons.Default.Refresh,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                )
+                if (error.hasOfflineFallback) {
+                    val localCopyDesc = stringResource(R.string.a11y_player_play_local_copy)
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_play_local_copy),
+                        onClick = onPlayLocalCopy,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.semantics { contentDescription = localCopyDesc },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepNoticeBanner(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                Icons.Outlined.Timer,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.player_sleep_timer_notice_banner),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            AppOutlinedButton(
+                text = stringResource(R.string.player_got_it),
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+            )
+        }
+    }
+}
+
+internal fun formatSubtitleLanguageLabel(language: String?): String? {
+    val raw = language.orEmpty().trim().replace('_', '-').removePrefix("ai-").removePrefix("AI-")
+    if (raw.isEmpty()) return null
+    val lower = raw.lowercase(java.util.Locale.ROOT)
+    if (lower == "und" || lower == "auto" || lower == "unknown") return null
+    val locale = java.util.Locale.forLanguageTag(raw)
+    val langCode = locale.language.lowercase(java.util.Locale.ROOT)
+    if (langCode.isEmpty() || langCode == "und") return null
+    val display = locale.getDisplayLanguage(java.util.Locale.SIMPLIFIED_CHINESE).trim()
+    return display.takeIf { it.isNotEmpty() && !it.equals(raw, ignoreCase = true) && !it.equals(langCode, ignoreCase = true) }
 }

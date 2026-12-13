@@ -79,11 +79,42 @@ enum class LibrarySourceFilter {
     LOCAL,
 }
 
+sealed interface InlineHitDestination {
+    data class Work(val workRootId: Long, val targetFolderId: Long, val source: TrackSource, val trackId: Long) :
+        InlineHitDestination
+    data class BiliVideo(val folderId: Long, val trackId: Long) : InlineHitDestination
+    data class Folder(val folderId: Long, val trackId: Long) : InlineHitDestination
+}
+
+internal fun InlineTrackHit.destination(root: FolderEntity): InlineHitDestination? {
+    if (root.id != workFolderId || track.id <= 0) return null
+    val target = folderId ?: return null
+    return when {
+        root.biliBvid != null -> if (source == TrackSource.BILIBILI && root.biliBvid == track.bvid && root.id == target)
+            InlineHitDestination.BiliVideo(root.id, track.id) else null
+        root.asmrSourceId != null -> InlineHitDestination.Work(root.id, target, source, track.id)
+        else -> InlineHitDestination.Folder(target, track.id)
+    }
+}
+
+data class InlineTrackHit(val track: TrackEntity, val workFolderId: Long) {
+    val folderId get() = track.folderId
+    val source get() = track.source
+}
+
+data class WorkSearchHit(val work: FolderEntity, val matches: List<InlineTrackHit>) {
+    val totalCount get() = matches.size
+    val preview get() = matches.take(3)
+    fun tracks(expanded: Boolean) = if (expanded) matches else preview
+}
+
 data class LibraryListing(
     val folders: List<FolderEntity>,
     val entries: List<LibraryEntry>,
     val browsing: Boolean = true,
     val hiddenSubtitleCount: Int = 0,
+    val playbackCandidates: List<TrackEntity>? = null,
+    val workHits: Map<Long, WorkSearchHit> = emptyMap(),
 )
 
 sealed interface LibraryEntry {

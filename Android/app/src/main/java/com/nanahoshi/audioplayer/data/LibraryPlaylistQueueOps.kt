@@ -3,6 +3,7 @@ package com.nanahoshi.audioplayer.data
 import androidx.room.withTransaction
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.bilibili.BiliPart
+import com.nanahoshi.audioplayer.data.db.PlaybackStateEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistItemEntity
 import com.nanahoshi.audioplayer.data.db.QueueItemEntity
@@ -15,13 +16,37 @@ import com.nanahoshi.audioplayer.text.UserFacingException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class QueueInsertionResult(val index: Int, val queueItemIds: List<Long>)
+
+internal fun insertionIndex(order: List<Long>, anchor: Long?, persisted: Long?): Int {
+    if (order.isEmpty()) return 0
+    val index = order.indexOfFirst { it == anchor }.takeIf { it >= 0 }
+        ?: order.indexOfFirst { it == persisted }.takeIf { it >= 0 }
+    return index?.plus(1) ?: order.size
+}
+
 /** 自建播放列表与播放队列的读写。 */
+internal fun playlistAdditions(ids: List<Long>, valid: Set<Long>, existing: Set<Long>) =
+    ids.distinct().filter { it > 0 && it in valid && it !in existing }
+
 internal class LibraryPlaylistQueueOps(private val repo: LibraryRepository) {
     private val db get() = repo.db
 
     suspend fun createPlaylist(name: String): Long = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         db.playlists().insert(PlaylistEntity(name = name.trim(), createdAt = now, updatedAt = now))
+    }
+
+    suspend fun createPlaylistAndAdd(name: String, trackIds: List<Long>): Long = db.withTransaction {
+        require(name.isNotBlank())
+        val valid = playlistAdditions(trackIds, existingTrackIds(trackIds.toSet()), emptySet())
+        if (valid.isEmpty()) throw UserFacingException(TextRef.Res(R.string.library_no_audio_to_add))
+        val now = System.currentTimeMillis()
+        val id = db.playlists().insert(PlaylistEntity(name = name.trim(), createdAt = now, updatedAt = now))
+        valid.forEachIndexed { position, trackId ->
+            db.playlists().insertItem(PlaylistItemEntity(playlistId = id, trackId = trackId, position = position))
+        }
+        id
     }
 
     suspend fun publishBiliPlaylist(name: String, parts: List<BiliPart>): Long? = withContext(Dispatchers.IO) {
@@ -50,11 +75,11 @@ internal class LibraryPlaylistQueueOps(private val repo: LibraryRepository) {
     }
 
     suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<Long>) = withContext(Dispatchers.IO) {
-        if (db.collections().get(playlistId) != null) throw UserFacingException(TextRef.Res(R.string.library_online_playlist_readonly))
         db.withTransaction {
+            if (db.collections().get(playlistId) != null) throw UserFacingException(TextRef.Res(R.string.library_online_playlist_readonly))
             val existing = db.playlists().trackIds(playlistId).toSet()
             var position = db.playlists().maxPosition(playlistId)
-            trackIds.filterNot { it in existing }.forEach { trackId ->
+            playlistAdditions(trackIds, existingTrackIds(trackIds.toSet()), existing).forEach { trackId ->
                 position += 1
                 db.playlists().insertItem(
                     PlaylistItemEntity(playlistId = playlistId, trackId = trackId, position = position),
@@ -87,72 +112,53 @@ internal class LibraryPlaylistQueueOps(private val repo: LibraryRepository) {
         db.playlists().tracks(playlistId).map { it.toTrack() }
     }
 
-    suspend fun insertQueueAfter(anchorQueueItemId: Long?, trackIds: List<Long>): Pair<Int, List<Long>> =
-        withContext(Dispatchers.IO) {
-            if (trackIds.isEmpty()) return@withContext 0 to emptyList()
-            db.withTransaction {
-                val existing = db.queue().items()
-                val anchorIndex = existing.indexOfFirst { it.id == anchorQueueItemId }
-                val insertAt = if (anchorIndex < 0) 0 else anchorIndex + 1
-                val newIds = trackIds.mapIndexed { offset, trackId ->
-                    db.queue().insert(QueueItemEntity(trackId = trackId, position = insertAt + offset))
-                }
-                val ordered = existing.map { it.id }.toMutableList()
-                ordered.addAll(insertAt, newIds)
-                ordered.forEachIndexed { index, id -> db.queue().updatePosition(id, index) }
-                insertAt to newIds
-            }
-        }
-
-    suspend fun appendQueue(trackIds: List<Long>): List<Long> = withContext(Dispatchers.IO) {
-        db.withTransaction {
-            var position = db.queue().maxPosition()
-            trackIds.map { trackId ->
-                position += 1
-                db.queue().insert(QueueItemEntity(trackId = trackId, position = position))
-            }
-        }
+    private suspend fun insertAfter(anchor: Long?, rows: List<QueueItemEntity>) = db.withTransaction {
+        val order = db.queue().items().map { it.id }
+        val index = insertionIndex(order, anchor, db.queue().playbackState()?.queueItemId)
+        val ids = rows.mapIndexed { offset, row -> db.queue().insert(row.copy(position = index + offset)) }
+        order.drop(index).forEachIndexed { offset, id -> db.queue().updatePosition(id, index + ids.size + offset) }
+        if (order.isEmpty() && ids.isNotEmpty()) db.queue().savePlayback(PlaybackStateEntity(queueItemId = ids.first()))
+        QueueInsertionResult(index, ids)
     }
 
-    suspend fun replaceQueue(trackIds: List<Long>): List<Long> = withContext(Dispatchers.IO) {
-        db.withTransaction {
-            db.queue().clear()
-            trackIds.mapIndexed { index, trackId ->
-                db.queue().insert(QueueItemEntity(trackId = trackId, position = index))
-            }
-        }
+    suspend fun insertMixedQueueAfter(anchorQueueItemId: Long?, items: List<QueuePlayable>): QueueInsertionResult =
+        insertAfter(anchorQueueItemId, items.map { it.queueRow(0) })
+
+    suspend fun insertQueueAfter(anchorQueueItemId: Long?, trackIds: List<Long>): Pair<Int, List<Long>> {
+        val result = insertAfter(anchorQueueItemId, trackIds.map { QueueItemEntity(trackId = it, position = 0) })
+        return result.index to result.queueItemIds
     }
 
-    suspend fun writeMixedQueue(items: List<QueuePlayable>, replace: Boolean): List<Long> = withContext(Dispatchers.IO) {
-        db.withTransaction {
-            if (replace) db.queue().clear()
-            val start = if (replace) 0 else db.queue().maxPosition() + 1
-            items.mapIndexed { index, item -> db.queue().insert(item.queueRow(start + index)) }
+    suspend fun appendQueue(trackIds: List<Long>): List<Long> =
+        writeRows(trackIds.map { QueueItemEntity(trackId = it, position = 0) }, false)
+
+    suspend fun replaceQueue(trackIds: List<Long>): List<Long> =
+        writeRows(trackIds.map { QueueItemEntity(trackId = it, position = 0) }, true)
+
+    private suspend fun writeRows(
+        rows: List<QueueItemEntity>, replace: Boolean, startIndex: Int = 0, startPositionMs: Long = 0,
+    ): List<Long> = db.withTransaction {
+        if (replace) db.queue().clear()
+        val start = db.queue().maxPosition() + 1
+        val ids = rows.mapIndexed { index, row -> db.queue().insert(row.copy(position = start + index)) }
+        if (replace || start == 0) {
+            val id = if (ids.isEmpty()) null else ids[startIndex.coerceIn(ids.indices)]
+            db.queue().savePlayback(PlaybackStateEntity(
+                queueItemId = id ?: -1, positionMs = if (id == null) 0 else startPositionMs.coerceAtLeast(0),
+            ))
         }
+        ids
     }
 
-    suspend fun replaceRemoteQueue(items: List<RemotePlayable>): List<Long> = withContext(Dispatchers.IO) {
-        db.withTransaction {
-            db.queue().clear()
-            items.mapIndexed { index, item ->
-                db.queue().insert(
-                    QueueItemEntity(
-                        position = index,
-                        title = item.title,
-                        artist = item.artist,
-                        coverUri = item.coverUri,
-                        remoteUrl = item.remoteUrl,
-                        source = item.source.name,
-                        referer = item.referer,
-                        workno = item.workno,
-                        fileKey = item.fileKey,
-                        mediaKind = item.mediaKind,
-                        mediaPathHash = item.mediaPathHash,
-                    ),
-                )
-            }
-        }
-    }
+    suspend fun writeMixedQueue(
+        items: List<QueuePlayable>, replace: Boolean, startIndex: Int, startPositionMs: Long,
+    ) = writeRows(items.map { it.queueRow(0) }, replace, startIndex, startPositionMs)
+
+    suspend fun replaceRemoteQueue(items: List<RemotePlayable>) =
+        writeMixedQueue(items.map(QueuePlayable::Remote), true, 0, 0)
+
+    suspend fun existingTrackIds(ids: Set<Long>): Set<Long> =
+        ids.chunked(500).flatMap { db.tracks().getByIds(it) }.mapTo(mutableSetOf()) { it.id }
 
     suspend fun queueSnapshot(): List<com.nanahoshi.audioplayer.data.db.QueuedTrack> = withContext(Dispatchers.IO) {
         db.queue().snapshot()

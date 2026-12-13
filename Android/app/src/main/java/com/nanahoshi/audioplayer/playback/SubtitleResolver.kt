@@ -62,22 +62,50 @@ internal suspend fun SubtitleSource.boundCues(binding: TrackSubtitleBindingEntit
     return TrackSubtitles(cues, notice, sourceKind = kind, sourceLabel = name)
 }
 
-internal fun SubtitleSource.loadedAttachment(row: QueuedTrack, attachment: TrackSubtitles, binding: TrackSubtitleBindingEntity?): LoadedSubtitles {
+internal suspend fun SubtitleSource.loadedAttachment(row: QueuedTrack, attachment: TrackSubtitles, binding: TrackSubtitleBindingEntity?): LoadedSubtitles {
     val (cues, outputName) = withOverlay(row, attachment.cues, binding == null && attachment.allowLegacyOverlay)
-    val offset = binding?.offsetMs ?: 0L
-    return LoadedSubtitles(
-        offsetCues(cues, offset), false, false, attachment.notice, attachment.language,
+    return resolveOffset(row, LoadedSubtitles(
+        cues, false, false, attachment.notice, attachment.language,
         sourceCues = attachment.cues, sourceKind = attachment.sourceKind, sourceLabel = attachment.sourceLabel,
-        hasManualBinding = binding != null, appliedOffsetMs = offset, overlayOutputName = outputName, unshiftedCues = cues,
-    )
+        hasManualBinding = binding != null, overlayOutputName = outputName, unshiftedCues = cues,
+    ), binding)
 }
 
-internal fun SubtitleSource.offsetCues(cues: List<SubtitleCue>, offset: Long): List<SubtitleCue> {
+internal suspend fun SubtitleSource.manualSourceKey(binding: TrackSubtitleBindingEntity): String? {
+    val locator = binding.uri ?: binding.fileId?.let { db.files().get(it)?.fileHash } ?: return null
+    return binding.kind + ":" + com.nanahoshi.audioplayer.data.sha256Hex(locator)
+}
+
+internal suspend fun SubtitleSource.resolveOffset(
+    row: QueuedTrack, loaded: LoadedSubtitles, binding: TrackSubtitleBindingEntity?,
+): LoadedSubtitles {
+    if (loaded.unshiftedCues.isEmpty()) return loaded
+    val content = com.nanahoshi.audioplayer.data.ContentIdentity.resolve(row)?.contentKey
+    val matched = binding?.takeIf { it.kind == loaded.sourceKind.name }
+    val source = loaded.generatedFingerprint?.let { "generated:$it" }
+        ?: matched?.let { manualSourceKey(it) }
+        ?: (loaded.sourceKind.name + ":" + sourceFingerprint(loaded.sourceCues))
+    val key = content?.let {
+        SubtitleOffsetKey(it, source, row.trackId?.takeIf { id -> id > 0 }, binding?.id, binding?.updatedAt,
+            automatic = matched == null && !loaded.generated)
+    }
+    val offset = resolvedOffset(key?.let { db.history().offset(it.contentKey, source)?.offsetMs },
+        loaded.sourceKind, binding)
+    return loaded.copy(offsetKey = key).withOffset(offset)
+}
+
+internal fun resolvedOffset(saved: Long?, kind: SubtitleSourceKind, binding: TrackSubtitleBindingEntity?) =
+    saved ?: binding?.takeIf { it.kind == kind.name }?.offsetMs ?: 0L
+
+internal fun LoadedSubtitles.withOffset(offset: Long) =
+    copy(cues = offsetCues(unshiftedCues, offset), appliedOffsetMs = offset)
+
+internal fun offsetCues(cues: List<SubtitleCue>, offset: Long): List<SubtitleCue> {
     if (offset == 0L) return cues
     fun shifted(time: Long) = (time.coerceIn(0L, Long.MAX_VALUE - offset.coerceAtLeast(0)) + offset).coerceAtLeast(0L)
     return cues.mapNotNull { cue ->
         val start = shifted(cue.startMs)
-        val end = shifted(cue.endMs)
+        val end = if (cue.endMs == Long.MAX_VALUE) Long.MAX_VALUE else shifted(cue.endMs)
         if (end > start) cue.copy(startMs = start, endMs = end) else null
     }
 }

@@ -24,11 +24,14 @@ import com.nanahoshi.audioplayer.ui.components.JAPANESE_ASMR_VERIFY_ACTION
 import com.nanahoshi.audioplayer.ui.components.JAPANESE_ASMR_VERIFY_HINT
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ClipboardImportDialog(
     state: ClipboardImportState,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    onPlayNow: () -> Unit = {},
+    onWatchLaterDownload: () -> Unit = {},
     onOpenDetails: (String) -> Unit,
 ) {
     val preview = state.preview
@@ -72,24 +75,70 @@ internal fun ClipboardImportDialog(
             state.error?.let { Text(it.asString(), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error) }
         } },
         confirmButton = {
-            when {
-                preview.alreadyInLibrary -> if (hasWorkDetails) {
-                    AppTonalButton(stringResource(R.string.import_view_details), onClick = openDetails, enabled = !state.busy)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    preview.jaVerificationPage != null -> {
+                        AppPrimaryButton(
+                            stringResource(JAPANESE_ASMR_VERIFY_ACTION),
+                            onClick = openDetails,
+                            enabled = !state.busy,
+                        )
+                    }
+                    preview.jaBrowserUrl != null -> {
+                        AppOutlinedButton(
+                            stringResource(R.string.download_open_article),
+                            onClick = openDetails,
+                            enabled = !state.busy,
+                        )
+                    }
+                    preview.detailsOnly -> {
+                        AppTonalButton(
+                            stringResource(R.string.import_view_details),
+                            onClick = openDetails,
+                            enabled = !state.busy,
+                        )
+                    }
+                    else -> {
+                        if (preview.canPlayDirectly) {
+                            AppTonalButton(
+                                stringResource(R.string.import_action_play_now),
+                                onClick = onPlayNow,
+                                enabled = !state.busy,
+                            )
+                        }
+                        AppOutlinedButton(
+                            stringResource(R.string.import_action_watch_later_download),
+                            onClick = onWatchLaterDownload,
+                            enabled = !state.busy,
+                        )
+                        when {
+                            preview.alreadyInLibrary -> if (hasWorkDetails) {
+                                AppTonalButton(
+                                    stringResource(R.string.import_view_details),
+                                    onClick = openDetails,
+                                    enabled = !state.busy,
+                                )
+                            }
+                            preview.alreadySaved && preview.jaArticle != null -> {
+                                AppTonalButton(
+                                    stringResource(R.string.import_view_details),
+                                    onClick = openDetails,
+                                    enabled = !state.busy,
+                                )
+                            }
+                            else -> {
+                                AppPrimaryButton(
+                                    stringResource(if (preview.multiPartBili) R.string.import_choose_mode else R.string.import_action),
+                                    onClick = onConfirm,
+                                    enabled = state.canImport,
+                                )
+                            }
+                        }
+                    }
                 }
-                preview.jaVerificationPage != null -> {
-                    AppPrimaryButton(stringResource(JAPANESE_ASMR_VERIFY_ACTION), onClick = openDetails, enabled = !state.busy)
-                }
-                preview.jaBrowserUrl != null -> {
-                    AppOutlinedButton(stringResource(R.string.download_open_article), onClick = openDetails, enabled = !state.busy)
-                }
-                preview.detailsOnly || (preview.alreadySaved && preview.jaArticle != null) -> {
-                    AppTonalButton(stringResource(R.string.import_view_details), onClick = openDetails, enabled = !state.busy)
-                }
-                else -> AppPrimaryButton(
-                    stringResource(if (preview.multiPartBili) R.string.import_choose_mode else R.string.import_action),
-                    onClick = onConfirm,
-                    enabled = state.canImport,
-                )
             }
         },
         dismissButton = {

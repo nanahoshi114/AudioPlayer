@@ -14,6 +14,7 @@ import com.nanahoshi.audioplayer.text.UserFacingException
 import com.nanahoshi.audioplayer.text.resolve
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** 本地文件夹导入与作品目录识别。 */
@@ -75,7 +76,7 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         if (dlsiteCatalog is DlsiteCatalog.Ready) {
             when (val fit = fitLocalFolder(local, dlsiteMatchTree(dlsiteCatalog.nodes))) {
                 is FolderFit.Ready -> {
-                    adoptDlsite(root, dlsiteCatalog.workno, fit.assignment)
+                    adoptDlsite(root, dlsiteCatalog.workno, fit.assignment, local)
                     return@withContext context.resolve(recognizeNotice(CatalogSide.Matched, asmrMatched = false))
                 }
                 is FolderFit.Extra -> extraPath = fit.path
@@ -93,7 +94,7 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
             if (repo.folderBySource(asmrWork.sourceId) != null) throw UserFacingException(TextRef.Res(R.string.library_work_already_in_library))
             when (val fit = fitLocalFolder(local, asmrMatchTree(asmrWork.nodes))) {
                 is FolderFit.Ready -> {
-                    adoptAsmr(root, asmrWork, fit.assignment)
+                    adoptAsmr(root, asmrWork, fit.assignment, local)
                     return@withContext context.resolve(recognizeNotice(CatalogSide.Missed, asmrMatched = true))
                 }
                 is FolderFit.Extra -> extraPath = fit.path
@@ -229,7 +230,7 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         return false
     }
 
-    private suspend fun adoptDlsite(root: FolderEntity, workno: String, assignment: FolderFitReady) {
+    private suspend fun adoptDlsite(root: FolderEntity, workno: String, assignment: FolderFitReady, expected: LocalLevel) {
         val shown = try {
             dlsite.showcase(workno)
         } catch (cancelled: CancellationException) {
@@ -257,11 +258,11 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
                 workId = sourceId.filter { it.isDigit() }.toLongOrNull() ?: 0L,
                 meta = facts.copy(sourceId = sourceId).toJson(),
             ),
-            assignment,
+            assignment, expected,
         )
     }
 
-    private suspend fun adoptAsmr(root: FolderEntity, work: AsmrWork, assignment: FolderFitReady) {
+    private suspend fun adoptAsmr(root: FolderEntity, work: AsmrWork, assignment: FolderFitReady, expected: LocalLevel) {
         adoptLocalWork(
             root,
             AdoptedWork(
@@ -273,11 +274,11 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
                 workId = work.id,
                 meta = work.facts().toJson(),
             ),
-            assignment,
+            assignment, expected,
         )
     }
 
-    private data class AdoptedWork(
+    internal data class AdoptedWork(
         val source: TrackSource,
         val sourceId: String,
         val title: String,
@@ -287,16 +288,51 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         val meta: String,
     )
 
-    private suspend fun adoptLocalWork(root: FolderEntity, work: AdoptedWork, assignment: FolderFitReady) {
-        val tracks = if (assignment.tracks.isEmpty()) {
-            emptyList()
-        } else {
-            assignment.tracks.keys.toList().chunked(500).flatMap { db.tracks().getByIds(it) }
+    internal suspend fun adoptLocalWork(root: FolderEntity, work: AdoptedWork, assignment: FolderFitReady, expected: LocalLevel) {
+        repo.workImportLock.withLock {
+            adoptLocked(root, work, assignment, expected)
         }
-        val foreign = tracks.firstOrNull { it.source != TrackSource.LOCAL }
-        if (foreign != null) throw UserFacingException(TextRef.Res(R.string.library_not_local_import, listOf(foreign.title)))
+    }
+
+    private suspend fun adoptLocked(
+        root: FolderEntity, work: AdoptedWork, assignment: FolderFitReady, expected: LocalLevel,
+    ) {
         try {
             db.withTransaction {
+                val latest = db.folders().get(root.id)
+                    ?: throw UserFacingException(TextRef.Res(R.string.library_folder_not_found))
+                if (latest != root || localLevel(root.id) != expected) {
+                    throw UserFacingException(TextRef.Res(R.string.library_folder_not_found))
+                }
+                var parent = latest.parentId
+                val visited = mutableSetOf(root.id)
+                while (parent != null) {
+                    val ancestor = db.folders().get(parent)
+                    if (ancestor == null || !visited.add(parent) || ancestor.asmrWorkId != null ||
+                        ancestor.asmrSourceId != null || ancestor.biliBvid != null) {
+                        throw UserFacingException(TextRef.Res(R.string.library_folder_inside_work))
+                    }
+                    parent = ancestor.parentId
+                }
+                val entries = HiddenWorkEntriesRepository(db, ContentIdentityResolver(context, db))
+                val before = checkNotNull(entries.index(root.id))
+                if (before.paths.keys != assignment.folderIds.toSet() + root.id ||
+                    before.parents.keys != assignment.tracks.keys) {
+                    throw UserFacingException(TextRef.Res(R.string.library_folder_not_found))
+                }
+                if (latest.biliBvid != null || latest.asmrSourceId != null || latest.asmrWorkId != null) {
+                    throw UserFacingException(TextRef.Res(R.string.library_folder_is_work))
+                }
+                if (repo.folderBySource(work.sourceId) != null) {
+                    throw UserFacingException(TextRef.Res(R.string.library_work_already_in_library))
+                }
+                val tracks = assignment.tracks.keys.chunked(500).flatMap { db.tracks().getByIds(it) }
+                if (tracks.size != assignment.tracks.size) {
+                    throw UserFacingException(TextRef.Res(R.string.library_folder_not_found))
+                }
+                tracks.firstOrNull { it.source != TrackSource.LOCAL }?.let {
+                    throw UserFacingException(TextRef.Res(R.string.library_not_local_import, listOf(it.title)))
+                }
                 db.folders().markAsWork(
                     root.id,
                     sanitizeEntryName("${work.sourceId} ${work.title}"),
@@ -305,8 +341,10 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
                     work.coverUrl,
                     work.meta,
                 )
+                val history = db.history()
                 for (track in tracks) {
                     val remote = assignment.tracks.getValue(track.id)
+                    val hash = scopedFileHash(work.source, remote.storageKey)
                     db.tracks().attachWork(
                         track.id,
                         work.source,
@@ -314,12 +352,15 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
                         track.coverUri ?: work.coverUrl,
                         remote.streamUrl,
                         work.workId,
-                        scopedFileHash(work.source, remote.storageKey),
+                        hash,
                     )
                 }
                 for (folderId in assignment.folderIds) {
                     db.folders().markWorkChild(folderId, work.workId, work.source.name)
                 }
+                val after = checkNotNull(entries.index(root.id))
+                val remainingWorks = db.queue().localCandidates().mapNotNull { ContentIdentity.resolve(it)?.workKey }.toSet()
+                history.adoptTree(before, after, work.source, remainingWorks)
                 for ((fileId, remote) in assignment.libraryFiles) {
                     val existing = db.files().get(fileId)
                     db.files().attachWork(
@@ -338,15 +379,18 @@ internal class LibraryLocalTreeMatcher(private val repo: LibraryRepository) {
         }
     }
 
-    private suspend fun localLevel(folderId: Long): LocalLevel {
+    internal suspend fun localLevel(folderId: Long): LocalLevel {
         val folders = db.folders().childrenOf(folderId).map { child ->
+            if (child.asmrWorkId != null || child.asmrSourceId != null || child.biliBvid != null) {
+                throw UserFacingException(TextRef.Res(R.string.library_folder_inside_work))
+            }
             LocalMatchFolder(child.id, child.name, localLevel(child.id))
         }
         val tracks = db.tracks().inFolder(folderId).map { track ->
-            LocalMatchFile(localFileName(track), track.id, null)
+            LocalMatchFile(localFileName(track), track.id, null, track.localUri)
         }
         val files = db.files().listIn(folderId).map { file ->
-            LocalMatchFile(file.name, null, file.id)
+            LocalMatchFile(file.name, null, file.id, file.localUri)
         }
         return LocalLevel(tracks + files, folders)
     }

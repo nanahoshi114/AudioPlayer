@@ -25,6 +25,7 @@ import com.nanahoshi.audioplayer.data.LocalAudio
 import com.nanahoshi.audioplayer.data.LocalRemoval
 import com.nanahoshi.audioplayer.data.LocalRemovalPlan
 import com.nanahoshi.audioplayer.data.TrackSource
+import com.nanahoshi.audioplayer.data.WorkIds
 import com.nanahoshi.audioplayer.data.WorkFill
 import com.nanahoshi.audioplayer.data.canonicalPath
 import com.nanahoshi.audioplayer.data.db.FolderEntity
@@ -82,6 +83,8 @@ internal data class LibraryListKey(
     val folderId: Long?,
     val filter: LibrarySourceFilter,
     val isSearching: Boolean,
+    val offlineOnly: Boolean = false,
+    val withSubtitlesOnly: Boolean = false,
 )
 
 internal data class LoadedLibraryListing(val key: LibraryListKey, val listing: LibraryListing)
@@ -89,7 +92,10 @@ internal data class LoadedLibraryListing(val key: LibraryListKey, val listing: L
 internal fun libraryListKey(folderId: Long?, filter: LibrarySourceFilter, query: String): LibraryListKey =
     LibraryListKey(folderId, if (folderId == null) filter else LibrarySourceFilter.ALL, query.isNotBlank())
 
-internal val RJ_QUERY = Regex("\\d{1,7}")
+private val LOCAL_RJ_QUERY = Regex("\\d{1,8}")
+
+internal fun onlineLookupSuggestion(query: String, folderId: Long?): String? =
+    if (folderId == null) WorkIds.onlineLookupCode(query) else null
 
 internal fun effectiveLibrarySort(global: LibrarySort, workRootId: Long?): LibrarySort =
     if (workRootId != null) LibrarySort.NAME else global
@@ -125,10 +131,16 @@ internal fun searchListing(
         }
     }
 
-    val digits = RJ_QUERY.matches(query)
+    val digits = LOCAL_RJ_QUERY.matches(query)
+    val prefixed = WorkIds.parts(query)
     for (folder in folders) {
         if (scope != null && (folder.id !in scope || folder.id == scopeFolderId)) continue
-        val rjMatch = digits && folder.matchesRj(query)
+        val rjMatch = when {
+            digits -> folder.matchesRj(query)
+            prefixed != null -> folder.asmrSourceId?.startsWith(prefixed.prefix, ignoreCase = true) == true &&
+                folder.matchesRj(prefixed.digits)
+            else -> false
+        }
         val nameMatch = folder.name.contains(query, ignoreCase = true) || folder.biliBvid?.contains(query, ignoreCase = true) == true
         val tagMatch = folder.asmrSourceId != null &&
             !rjMatch &&
@@ -137,12 +149,16 @@ internal fun searchListing(
         if (rjMatch || nameMatch || tagMatch) addFolder(folder)
     }
 
+    val matches = mutableMapOf<Long, MutableList<TrackEntity>>()
     val directTracks = mutableListOf<TrackEntity>()
     tracks.forEach { track ->
         if (scope != null && track.folderId !in scope) return@forEach
         if (!track.title.contains(query, ignoreCase = true)) return@forEach
         val root = groupRoot(track.folderId)
-        if (root != null) workRoots[root.id] = root else directTracks += track
+        if (root != null) {
+            workRoots[root.id] = root
+            matches.getOrPut(root.id) { mutableListOf() }.add(track)
+        } else directTracks += track
     }
 
     val directFiles = mutableListOf<LibraryFileEntity>()
@@ -157,13 +173,17 @@ internal fun searchListing(
         folders = (workRoots.values + directFolders.values).sortedForLibrary(sort),
         entries = mixedEntries(directTracks, directFiles, sort, files),
         browsing = false,
+        workHits = workRoots.mapValues { (id, work) ->
+            WorkSearchHit(work, matches[id].orEmpty().sortedForLibrary(sort).map { InlineTrackHit(it, id) })
+        },
     )
 }
 
 /** 向上找最近的作品根；普通文件夹返回 null。 */
 internal fun workRootOf(folderId: Long?, byId: Map<Long, FolderEntity>): FolderEntity? {
     var current = folderId?.let(byId::get)
-    while (current != null) {
+    val seen = mutableSetOf<Long>()
+    while (current != null && seen.add(current.id)) {
         if (!current.asmrSourceId.isNullOrBlank() || current.biliBvid != null) return current
         current = current.parentId?.let(byId::get)
     }
@@ -176,7 +196,13 @@ private fun FolderEntity.workTags(): List<String> =
 internal fun FolderEntity.isOrdinaryFolder(): Boolean =
     asmrSourceId.isNullOrBlank() && asmrWorkId == null && biliBvid == null
 
-internal fun applySearchSourceFilter(found: LibraryListing, filter: LibrarySourceFilter): LibraryListing = when (filter) {
+internal fun applySearchSourceFilter(found: LibraryListing, filter: LibrarySourceFilter): LibraryListing =
+    filterSearch(found, filter).let { result ->
+        val ids = result.folders.mapTo(hashSetOf()) { it.id }
+        result.copy(workHits = result.workHits.filterKeys { it in ids })
+    }
+
+private fun filterSearch(found: LibraryListing, filter: LibrarySourceFilter): LibraryListing = when (filter) {
     LibrarySourceFilter.ALL -> found
     LibrarySourceFilter.ASMR -> found.copy(
         folders = found.folders.filter { !it.asmrSourceId.isNullOrBlank() },
@@ -260,10 +286,83 @@ internal fun mixedEntries(
     }
 }
 
-internal fun FolderEntity.matchesRj(digits: String): Boolean {
+private fun FolderEntity.matchesRj(digits: String): Boolean {
     val sourceId = asmrSourceId ?: return false
     return rjNumber(sourceId) == rjNumber(digits)
 }
 
 private fun rjNumber(raw: String): String =
     raw.uppercase().removePrefix("RJ").removePrefix("VJ").filter { it.isDigit() }.trimStart('0').ifEmpty { "0" }
+
+internal data class LibraryMatches(
+    val offline: Set<Long>?,
+    val subtitles: Set<Long>?,
+    val parents: Set<Long> = emptySet(),
+) {
+    fun accepts(id: Long) = (offline == null || id in offline) && (subtitles == null || id in subtitles)
+
+    fun apply(list: LibraryListing): LibraryListing {
+        if (offline == null && subtitles == null) return list
+        val candidates = list.entries.filterIsInstance<LibraryEntry.Audio>()
+            .filter { subtitles == null || it.track.id in subtitles }
+        return list.copy(
+            folders = list.folders.filter { it.id in parents },
+            entries = candidates.filter { accepts(it.track.id) }.map {
+                if (subtitles != null) it.copy(hasSubtitle = true) else it
+            },
+            playbackCandidates = candidates.map { it.track },
+            workHits = list.workHits.filterKeys { it in parents }.mapValues { (_, hit) ->
+                hit.copy(matches = hit.matches.filter { accepts(it.track.id) })
+            },
+        )
+    }
+}
+
+internal fun readableSubtitleNames(files: List<LibraryFileEntity>, readable: (String) -> Boolean) =
+    files.filter { isSubtitleFile(it.name) && (it.localUri?.let(readable) ?: it.remoteUrl.isNotBlank()) }
+        .groupBy({ it.folderId }, { it.name })
+
+internal fun AppGraph.libraryMatches(context: Context, offline: Boolean, subtitlesOnly: Boolean, source: TrackSource?) =
+    if (!offline && !subtitlesOnly) flowOf(LibraryMatches(null, null))
+    else combine(
+        library.observeAllFolders(), library.observeTracks(), library.observeAllFiles(),
+        db.invalidationTracker.createFlow("track_subtitles", "whisper_jobs", "subtitle_publications"),
+        subtitles.revision,
+    ) { folders, all, files, _, _ ->
+        val tracks = all.filter { source == null || it.source == source }
+        val stored = if (!offline) null else tracks.filter { track ->
+            LocalAudio.hasStoredCopy(context, track.localUri)
+        }.mapTo(hashSetOf()) { it.id }
+        val badges = if (!subtitlesOnly) null else {
+            val ids = subtitleBindings.verifiedBadgeIds(tracks).toMutableSet()
+            val names = readableSubtitleNames(files) { uri -> LocalAudio.hasStoredCopy(context, uri) }
+            val boundIds = tracks.chunked(500).flatMap { group ->
+                db.trackSubtitles().getForTracks(group.map { it.id })
+            }.mapTo(hashSetOf()) { it.trackId }
+            tracks.forEach {
+                if (it.id !in boundIds && pickSubtitleName(it.title, names[it.folderId].orEmpty()) != null) ids.add(it.id)
+            }
+            ids
+        }
+        val matches = LibraryMatches(stored, badges)
+        val byId = folders.associateBy { it.id }
+        val parents = hashSetOf<Long>()
+        tracks.filter { matches.accepts(it.id) }.forEach {
+            var id = it.folderId
+            while (id != null && parents.add(id)) id = byId[id]?.parentId
+        }
+        matches.copy(parents = parents)
+    }.flowOn(Dispatchers.IO)
+
+internal data class OfflineQueue<T>(val items: List<T>, val skipped: Int, val startIndex: Int) {
+    val notice get() = when {
+        items.isEmpty() -> R.string.offline_none
+        skipped > 0 -> R.string.offline_skipped
+        else -> null
+    }
+}
+
+internal fun <T> offlineQueue(items: List<T>, selected: Int, playable: (T) -> Boolean): OfflineQueue<T> {
+    val kept = items.withIndex().filter { playable(it.value) }
+    return OfflineQueue(kept.map { it.value }, items.size - kept.size, kept.indexOfFirst { it.index == selected })
+}

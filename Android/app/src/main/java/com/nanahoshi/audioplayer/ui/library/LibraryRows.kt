@@ -2,9 +2,16 @@ package com.nanahoshi.audioplayer.ui.library
 
 import com.nanahoshi.audioplayer.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -28,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
@@ -37,12 +45,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -74,6 +84,7 @@ import com.nanahoshi.audioplayer.data.db.FolderEntity
 import com.nanahoshi.audioplayer.data.db.LibraryFileEntity
 import com.nanahoshi.audioplayer.data.db.PlaylistEntity
 import com.nanahoshi.audioplayer.data.db.TrackEntity
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.BadgeItem
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
@@ -90,6 +101,8 @@ import com.nanahoshi.audioplayer.ui.components.toWorkFacts
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
 import com.nanahoshi.audioplayer.ui.theme.LocalSourceColors
 import com.nanahoshi.audioplayer.ui.theme.Motion
+import com.nanahoshi.audioplayer.ui.theme.enterSpec
+import com.nanahoshi.audioplayer.ui.theme.exitSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -223,9 +236,13 @@ internal fun LazyItemScope.libraryMotionModifier(): Modifier {
 internal fun PlaylistPickDialog(
     playlists: List<PlaylistEntity>,
     onPick: (Long) -> Unit,
+    onCreateAndAdd: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val reduceMotion = LocalReduceMotion.current
+    var creating by rememberSaveable { mutableStateOf(playlists.isEmpty()) }
+    var newName by rememberSaveable { mutableStateOf("") }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -237,19 +254,96 @@ internal fun PlaylistPickDialog(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .heightIn(max = 460.dp)
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
-            items(playlists, key = { it.id }) { playlist ->
+            item(key = "create-playlist-entry") {
                 ListItem(
-                    headlineContent = { Text(playlist.name) },
+                    headlineContent = {
+                        Text(
+                            text = stringResource(R.string.library_playlist_create_and_add),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
-                        .clickable { onPick(playlist.id) },
+                        .clickable { creating = !creating },
                 )
+                AnimatedVisibility(
+                    visible = creating,
+                    enter = if (reduceMotion) EnterTransition.None else fadeIn(enterSpec()) + expandVertically(enterSpec()),
+                    exit = if (reduceMotion) ExitTransition.None else fadeOut(exitSpec()) + shrinkVertically(exitSpec()),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text(stringResource(R.string.library_playlist_name_hint)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            if (playlists.isNotEmpty()) {
+                                AppTextButton(
+                                    text = stringResource(R.string.common_cancel),
+                                    onClick = {
+                                        creating = false
+                                        newName = ""
+                                    },
+                                )
+                            }
+                            AppPrimaryButton(
+                                text = stringResource(R.string.playlist_create),
+                                enabled = newName.isNotBlank(),
+                                onClick = {
+                                    val trimmed = newName.trim()
+                                    if (trimmed.isNotEmpty()) onCreateAndAdd(trimmed)
+                                },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            if (playlists.isEmpty()) {
+                item(key = "playlist-empty-hint") {
+                    Text(
+                        text = stringResource(R.string.library_playlist_empty_pick_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            } else {
+                items(playlists, key = { it.id }) { playlist ->
+                    ListItem(
+                        headlineContent = { Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable { onPick(playlist.id) },
+                    )
+                }
             }
         }
     }
@@ -280,7 +374,7 @@ internal fun ItemName(name: String, expanded: Boolean) {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun FolderRow(
     folder: FolderEntity,
@@ -293,6 +387,10 @@ internal fun FolderRow(
     onRecognize: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    hiddenStatusLabel: String? = null,
+    onHide: (() -> Unit)? = null,
+    onUnhide: (() -> Unit)? = null,
+    onOpenHiddenAncestor: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     val reduce = LocalReduceMotion.current
@@ -323,7 +421,18 @@ internal fun FolderRow(
     )
     ListItem(
         headlineContent = { ItemName(folder.name, selected) },
-        supportingContent = { Text(stringResource(R.string.library_folder)) },
+        supportingContent = {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.library_folder))
+                if (hiddenStatusLabel != null) {
+                    LabelBadge(hiddenStatusLabel, MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
         leadingContent = {
             SelectableLeading(
                 selecting = selecting,
@@ -335,7 +444,9 @@ internal fun FolderRow(
             }
         },
         trailingContent = {
-            if (!selecting && (onCache != null || onRecognize != null || onDelete != null)) {
+            val hasActions = onCache != null || onRecognize != null || onDelete != null ||
+                onHide != null || onUnhide != null || onOpenHiddenAncestor != null
+            if (!selecting && hasActions) {
                 Box {
                     IconButton(onClick = { menu = true }) {
                         Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.a11y_folder_actions))
@@ -346,6 +457,15 @@ internal fun FolderRow(
                         }
                         if (onRecognize != null) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.library_recognize_work)) }, onClick = { menu = false; onRecognize() })
+                        }
+                        if (onHide != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_action_hide_entry)) }, onClick = { menu = false; onHide() })
+                        }
+                        if (onUnhide != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_action_unhide_entry)) }, onClick = { menu = false; onUnhide() })
+                        }
+                        if (onOpenHiddenAncestor != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_action_open_hidden_ancestor)) }, onClick = { menu = false; onOpenHiddenAncestor() })
                         }
                         if (onDelete != null) DropdownMenuItem(text = { Text(stringResource(R.string.library_remove_from_library)) }, onClick = { menu = false; onDelete() })
                     }
@@ -476,6 +596,7 @@ internal fun TrackMetaRow(
     downloaded: Boolean,
     hasSubtitle: Boolean,
     modifier: Modifier = Modifier,
+    hiddenStatusLabel: String? = null,
 ) {
     val cleanArtist = artist?.takeIf { it.isNotBlank() }
     Column(modifier) {
@@ -503,6 +624,9 @@ internal fun TrackMetaRow(
             if (hasSubtitle) {
                 LabelBadge(stringResource(R.string.library_badge_has_subtitle), MaterialTheme.colorScheme.primary)
             }
+            if (hiddenStatusLabel != null) {
+                LabelBadge(hiddenStatusLabel, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -524,6 +648,10 @@ internal fun TrackRow(
     modifier: Modifier = Modifier,
     onBindSubtitle: (() -> Unit)? = null,
     onSplitChapters: (() -> Unit)? = null,
+    hiddenStatusLabel: String? = null,
+    onHide: (() -> Unit)? = null,
+    onUnhide: (() -> Unit)? = null,
+    onOpenHiddenAncestor: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     val reduce = LocalReduceMotion.current
@@ -553,6 +681,7 @@ internal fun TrackRow(
                 source = track.source,
                 downloaded = downloaded,
                 hasSubtitle = hasSubtitle,
+                hiddenStatusLabel = hiddenStatusLabel,
             )
         },
         leadingContent = {
@@ -589,6 +718,15 @@ internal fun TrackRow(
                                 text = { Text(label) },
                                 onClick = { menu = false; onDeleteDownloaded() },
                             )
+                        }
+                        if (onHide != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_action_hide_entry)) }, onClick = { menu = false; onHide() })
+                        }
+                        if (onUnhide != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_action_unhide_entry)) }, onClick = { menu = false; onUnhide() })
+                        }
+                        if (onOpenHiddenAncestor != null) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.library_action_open_hidden_ancestor)) }, onClick = { menu = false; onOpenHiddenAncestor() })
                         }
                         if (onDelete != null) DropdownMenuItem(text = { Text(stringResource(R.string.library_remove_from_library)) }, onClick = { menu = false; onDelete() })
                     }

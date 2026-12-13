@@ -47,11 +47,11 @@
     <string name="whisper_translate_failed">翻译失败，请重试</string>
 
     <!-- 翻译任务 -->
-    <string name="translate_no_japanese">没有找到日文字幕</string>
+    <string name="translate_no_japanese">没有找到原字幕</string>
     <string name="translate_model_changed">听写模型已变化，请重新翻译</string>
     <string name="translate_subtitle_updated">字幕已更新，请重新翻译</string>
     <string name="translate_config_required">请先配置翻译服务</string>
-    <string name="translate_nothing">没有需要翻译的日文</string>
+    <string name="translate_nothing">没有需要翻译的原文</string>
     <string name="translate_source_missing">找不到原字幕，请从播放页重新发起</string>
     <string name="translate_duplicate_notice">这份字幕已在排队或处理中</string>
     <string name="translate_source_missing_short">找不到原字幕</string>

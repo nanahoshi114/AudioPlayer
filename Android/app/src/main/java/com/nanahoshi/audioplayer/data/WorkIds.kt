@@ -10,6 +10,14 @@ object WorkIds {
     private val PREFIXED_RAW = Regex("(?i)(RJ|VJ|BJ)(\\d+)")
     private val PREFIXED_DIGITS = Regex("(?i)(RJ|VJ|BJ)0*(\\d+)")
 
+    private val ONLINE_CODE = Regex("""(?i)(?:RJ)?([0-9]{6,8})""")
+
+    /** 仅接受完整编号；在线查询始终保留原始位数。 */
+    fun onlineLookupCode(query: String): String? {
+        val match = ONLINE_CODE.matchEntire(query.trim()) ?: return null
+        return "RJ" + match.groupValues[1]
+    }
+
     /** 输入中第一个作品编号（含前缀），已转为大写。 */
     fun find(input: String): String? = WORK_ID.find(input)?.value?.uppercase()
 

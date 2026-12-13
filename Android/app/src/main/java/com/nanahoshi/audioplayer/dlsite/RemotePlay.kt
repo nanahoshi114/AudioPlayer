@@ -15,6 +15,8 @@ data class RemotePlayable(
     val fileKey: String? = null,
     val mediaKind: String? = null,
     val mediaPathHash: String? = null,
+    val workSourceId: String? = null,
+    val localPath: String? = null,
 )
 
 data class RemotePreview(

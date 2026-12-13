@@ -15,9 +15,16 @@ import com.nanahoshi.audioplayer.data.TrackSource
 import com.nanahoshi.audioplayer.japaneseasmr.jaAudioIdentity
 import com.nanahoshi.audioplayer.japaneseasmr.jaIdentity
 import java.io.File
+import com.nanahoshi.audioplayer.data.downloadLookupUrl
+import com.nanahoshi.audioplayer.data.overlayIdentity
+import com.nanahoshi.audioplayer.data.isReconnectSentinel
+import com.nanahoshi.audioplayer.data.whisperRemoteIdentity
 
 internal suspend fun SubtitleSource.subtitleQueueRow(track: TrackEntity): QueuedTrack {
     val ja = if (track.source == TrackSource.JAPANESE_ASMR) db.japaneseAsmr().mediaForTrack(track.id) else null
+    val hint = if (track.source in setOf(TrackSource.ASMR, TrackSource.DLSITE, TrackSource.JAPANESE_ASMR)) {
+        db.queue().identityHints(listOf(track.id)).singleOrNull()
+    } else null
     return storedQueueRow(track.id, track.localUri, track.remoteUrl).copy(
         source = track.source,
         title = track.title,
@@ -28,7 +35,8 @@ internal suspend fun SubtitleSource.subtitleQueueRow(track: TrackEntity): Queued
         cid = track.cid,
         page = track.page,
         workno = ja?.postId,
-        fileKey = ja?.mediaKey,
+        fileKey = ja?.mediaKey ?: hint?.fileKey ?: track.fileHash,
+        workSourceId = hint?.workSourceId,
         youtubeVideoId = track.youtubeVideoId,
         mediaKind = ja?.kind,
         mediaPathHash = ja?.pathHash,
@@ -71,8 +79,7 @@ internal suspend fun SubtitleSource.jaSubtitleIdentity(row: QueuedTrack): String
     ?: row.trackId?.let { db.japaneseAsmr().mediaForTrack(it) }?.let { jaIdentity(it.postId, it.mediaKey) }
 
 internal suspend fun SubtitleSource.subtitleIdentity(row: QueuedTrack): String? = jaSubtitleIdentity(row)
-    ?: row.remoteUrl?.takeIf { row.source != TrackSource.JAPANESE_ASMR && it.isNotBlank() &&
-        (row.source != TrackSource.BILIBILI || it.startsWith("/")) }
+    ?: row.whisperRemoteIdentity()
 
 internal suspend fun SubtitleSource.storedAudioPath(row: QueuedTrack): String? {
     val track = row.trackId?.let { db.tracks().getById(it) }
@@ -97,7 +104,7 @@ internal suspend fun SubtitleSource.storedAudioPath(row: QueuedTrack): String? {
             .firstOrNull { it.fileKey == key && isFile(it.localPath) }?.localPath
     }
     if (row.source == TrackSource.JAPANESE_ASMR) return null
-    val url = row.remoteUrl
+    val url = row.downloadLookupUrl()
     if (!url.isNullOrBlank()) {
         val done = db.downloads().latestForUrl(url)
         if (done?.status == DownloadStatus.DONE && isFile(done.localPath)) return done.localPath
@@ -176,7 +183,7 @@ internal fun SubtitleSource.overlayVersions(base: File): List<File> =
 internal fun SubtitleSource.overlayFile(row: QueuedTrack, useBiliIdentity: Boolean = true): File {
     val bili = if (useBiliIdentity) bilibiliRowTrack(row) else null
     return File(File(context.filesDir, "subtitles"),
-        overlayFileName(row.trackId, row.jaAudioIdentity() ?: row.remoteUrl, row.localUri, row.queueItemId, bili?.bvid, bili?.cid)!!)
+        overlayFileName(row.trackId, row.overlayIdentity(), row.localUri, row.queueItemId, bili?.bvid, bili?.cid)!!)
 }
 
 /** 下载管理等只有路径/曲目身份的入口，用同一构造方式合成队列行。 */
@@ -204,10 +211,10 @@ internal fun storedQueueRow(trackId: Long?, localPath: String?, remoteUrl: Strin
  * 借按路径（或地址）匹配的听写任务找回身份，询问和删除都不漏掉这些覆盖文件与记录。
  */
 internal fun recoveredOverlayIdentities(row: QueuedTrack, jobs: List<WhisperJobEntity>): List<QueuedTrack> {
-    val known = overlayFileName(row.trackId, row.remoteUrl, row.localUri, row.queueItemId)
+    val known = overlayFileName(row.trackId, row.overlayIdentity(), row.localUri, row.queueItemId)
     return jobs.mapNotNull { job ->
         val trackId = job.trackId?.takeIf { it > 0L }
-        val url = job.awaitRemoteUrl?.takeIf { it.isNotBlank() }
+        val url = job.awaitRemoteUrl?.takeIf { it.isNotBlank() && !it.isReconnectSentinel() }
         if (trackId == null && url == null) return@mapNotNull null
         val name = overlayFileName(trackId, url, null, null)
         if (name == null || name == known) null else storedQueueRow(trackId, null, url)

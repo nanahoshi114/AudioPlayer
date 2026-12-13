@@ -449,10 +449,16 @@ class DownloadCenter internal constructor(
 
     internal data class Enqueued(val id: Long?, val added: Boolean)
 
-    internal suspend fun enqueueTrack(trackId: Long): Enqueued = prepare {
+    internal suspend fun enqueueTrack(trackId: Long, allowArchiveFallback: Boolean = true): Enqueued = prepare {
+        fun requireScope(track: TrackEntity) {
+            if (!allowArchiveFallback && track.source == TrackSource.DLSITE &&
+                !supportsDownloadMode(DlsiteDownloadMode.PARTIAL, track.fileHash)
+            ) throw UserFacingException(TextRef.Res(R.string.player_error_dlsite_original_missing))
+        }
         val track = db.tracks().getById(trackId) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
         rejectSplitDownload(track)
         if (track.source == TrackSource.LOCAL || LocalAudio.hasStoredCopy(appContext, track.localUri)) return@prepare Enqueued(null, false)
+        requireScope(track)
         if (track.source == TrackSource.DLSITE && track.fileHash.isNullOrBlank()) {
             val workno = requestWorkno(track) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
             val folderId = library.folderBySource(workno)?.id ?: error(DOWNLOAD_LIBRARY_REQUIRED)
@@ -462,6 +468,7 @@ class DownloadCenter internal constructor(
         db.withTransaction {
             val current = db.tracks().getById(trackId) ?: error(DOWNLOAD_LIBRARY_REQUIRED)
             rejectSplitDownload(current)
+            requireScope(current)
             db.downloads().activeForTrack(trackId)?.let { return@withTransaction Enqueued(it.id, false) }
             val ja = if (current.source == TrackSource.JAPANESE_ASMR) {
                 db.japaneseAsmr().mediaForTrack(current.id) ?: error(

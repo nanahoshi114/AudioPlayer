@@ -16,6 +16,12 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE id = :id")
     fun observe(id: Long): Flow<PlaylistEntity?>
 
+    @Query("""
+        SELECT COUNT(DISTINCT p.playlistId) FROM playlist_items p JOIN tracks t ON p.trackId = t.id
+        WHERE t.source = 'YOUTUBE' AND p.playlistId NOT IN (SELECT playlistId FROM bili_collections)
+    """)
+    fun youtubePlaylistCount(): Flow<Int>
+
     @Insert
     suspend fun insert(playlist: PlaylistEntity): Long
 
@@ -35,7 +41,8 @@ interface PlaylistDao {
             tracks.artist AS artist, tracks.durationMs AS durationMs, tracks.coverUri AS coverUri,
             tracks.localUri AS localUri, tracks.bvid AS bvid, tracks.cid AS cid, tracks.page AS page,
             tracks.youtubeVideoId AS youtubeVideoId, tracks.folderId AS folderId,
-            CASE WHEN tracks.remoteUrl LIKE 'japaneseasmr://split?%' THEN tracks.remoteUrl END AS remoteUrl
+            tracks.fileHash AS fileHash, tracks.asmrWorkId AS asmrWorkId,
+            CASE WHEN tracks.remoteUrl LIKE 'japaneseasmr://file?%' OR tracks.remoteUrl LIKE 'japaneseasmr://split?%' THEN tracks.remoteUrl END AS remoteUrl
         FROM playlist_items
         INNER JOIN tracks ON tracks.id = playlist_items.trackId
         WHERE playlist_items.playlistId = :playlistId
@@ -51,7 +58,8 @@ interface PlaylistDao {
             tracks.artist AS artist, tracks.durationMs AS durationMs, tracks.coverUri AS coverUri,
             tracks.localUri AS localUri, tracks.bvid AS bvid, tracks.cid AS cid, tracks.page AS page,
             tracks.youtubeVideoId AS youtubeVideoId, tracks.folderId AS folderId,
-            CASE WHEN tracks.remoteUrl LIKE 'japaneseasmr://split?%' THEN tracks.remoteUrl END AS remoteUrl
+            tracks.fileHash AS fileHash, tracks.asmrWorkId AS asmrWorkId,
+            CASE WHEN tracks.remoteUrl LIKE 'japaneseasmr://file?%' OR tracks.remoteUrl LIKE 'japaneseasmr://split?%' THEN tracks.remoteUrl END AS remoteUrl
         FROM playlist_items
         INNER JOIN tracks ON tracks.id = playlist_items.trackId
         WHERE playlist_items.playlistId = :playlistId

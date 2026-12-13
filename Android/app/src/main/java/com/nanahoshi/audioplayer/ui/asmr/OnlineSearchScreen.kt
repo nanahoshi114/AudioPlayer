@@ -14,8 +14,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
@@ -42,8 +42,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,13 +56,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.RadioButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +82,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.data.db.SearchHistoryEntity
 import com.nanahoshi.audioplayer.dlsite.DlsiteGenre
 import com.nanahoshi.audioplayer.dlsite.DlsiteGenres
 import com.nanahoshi.audioplayer.dlsite.DlsiteSearchSite
@@ -87,9 +92,12 @@ import com.nanahoshi.audioplayer.ui.CollapsingTop
 import com.nanahoshi.audioplayer.ui.canCollapseHeader
 import com.nanahoshi.audioplayer.ui.components.AppAssistChip
 import com.nanahoshi.audioplayer.ui.components.AppFilterChip
+import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.SearchField
 import com.nanahoshi.audioplayer.ui.components.TopBarOverride
 import com.nanahoshi.audioplayer.ui.components.BadgeItem
 import com.nanahoshi.audioplayer.ui.components.DropdownFilterButton
@@ -115,6 +123,9 @@ private fun WorkSearchScreen(
     val listState = rememberLazyListState()
     com.nanahoshi.audioplayer.ui.components.ResetOnNewSearch(listState, viewModel.searchRevision)
     var composing by rememberSaveable { mutableStateOf(false) }
+    val searchHistoryEnabled by viewModel.searchHistoryEnabled.collectAsStateWithLifecycle()
+    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+    val visibleHistory = if (searchHistoryEnabled) searchHistory else emptyList()
     val pendingWork = pendingSearch as? PendingOnlineSearch.WorkPiece
     LaunchedEffect(pendingWork?.id) {
         pendingWork?.let { request ->
@@ -145,10 +156,13 @@ private fun WorkSearchScreen(
                 active = composing,
                 text = viewModel.draftText,
                 pieces = viewModel.draftPieces,
+                searchHistory = visibleHistory,
+                onClearSearchHistory = viewModel::clearSearchHistory,
                 onTextChange = { viewModel.draftText = it },
                 onPiecesChange = { viewModel.draftPieces = it },
                 onBack = { composing = false },
                 onSearch = { text, pieces ->
+                    viewModel.recordExplicitSearch(OnlineSearchSource.WORKS, text)
                     viewModel.applyQuery(text, pieces)
                     composing = false
                 },
@@ -168,37 +182,66 @@ private fun WorkSearchScreen(
                 isEmpty = works.isEmpty(),
                 canCollapse = listState::canCollapseHeader,
                 header = {
-                    val hasQuery = viewModel.text.isNotBlank() || viewModel.pieces.isNotEmpty()
-                    Surface(
+                    val submitDirectSearch: (String) -> Unit = { raw ->
+                        val cleaned = raw.replace("$", "").trim()
+                        viewModel.draftText = cleaned
+                        viewModel.recordExplicitSearch(OnlineSearchSource.WORKS, cleaned)
+                        viewModel.applyQuery(cleaned, viewModel.draftPieces)
+                    }
+                    SearchField(
+                        value = viewModel.draftText,
+                        onValueChange = { viewModel.draftText = it.replace("$", "") },
+                        placeholder = stringResource(R.string.online_search_works),
+                        onSearch = { submitDirectSearch(viewModel.draftText) },
+                        showSubmitButton = true,
+                        submitEnabled = !viewModel.loading,
+                        trailing = {
+                            IconButton(onClick = { composing = true }) {
+                                Icon(
+                                    Icons.Default.Tune,
+                                    contentDescription = stringResource(R.string.a11y_online_advanced_filters),
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        onClick = { composing = true },
-                    ) {
-                        Row(
-                            Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    )
+                    if (viewModel.pieces.isNotEmpty()) {
+                        val context = LocalContext.current
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                viewModel.summary().ifBlank { stringResource(R.string.online_search_works) },
-                                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                color = if (viewModel.summary().isBlank()) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                            if (hasQuery) {
-                                IconButton(onClick = { viewModel.applyQuery("", emptyList()) }) {
-                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.a11y_clear_search))
+                            items(viewModel.pieces, key = { "${it.kind.name}:${it.genreId ?: it.name}" }) { piece ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            piece.caption(context),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(start = 12.dp),
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                val remaining = viewModel.pieces.filterNot { it == piece }
+                                                viewModel.draftPieces = remaining
+                                                viewModel.applyQuery(viewModel.text, remaining)
+                                            },
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = stringResource(R.string.a11y_delete_filter),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -261,6 +304,37 @@ private fun WorkSearchScreen(
                             label = stringResource(R.string.online_filter_exclude_ai),
                         )
                     }
+                    if (skipAsmr) {
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.online_skip_asmr_banner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                AppTonalButton(
+                                    text = stringResource(R.string.online_skip_asmr_reset),
+                                    onClick = viewModel::resetAsmrBlockingFilters,
+                                )
+                            }
+                        }
+                    }
+                    if (visibleHistory.isNotEmpty()) {
+                        SearchHistoryBar(
+                            entries = visibleHistory,
+                            onPick = submitDirectSearch,
+                            onClear = viewModel::clearSearchHistory,
+                        )
+                    }
                 },
             ) { topInset ->
                 when {
@@ -309,6 +383,8 @@ internal enum class OnlineSearchSource(val saveableKey: String) {
     BILIBILI("bilibili"),
     YOUTUBE("youtube");
 
+    val sourceScope get() = saveableKey
+
     fun topBarOwnerKey(entryId: String) = "online:$entryId:$name"
 }
 
@@ -323,6 +399,11 @@ internal fun OnlineSearchScreen(
     pendingSearch: PendingOnlineSearch? = null,
     onConsumeSearch: (Long) -> Unit = {},
 ) {
+    val history = viewModel<OnlineSearchViewModel>()
+    LaunchedEffect(source) { history.selectSearchSource(source) }
+    val searchHistoryEnabled by history.searchHistoryEnabled.collectAsStateWithLifecycle()
+    val searchHistory by history.searchHistory.collectAsStateWithLifecycle()
+    val visibleHistory = if (searchHistoryEnabled) searchHistory else emptyList()
     val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
         val sources = OnlineSearchSource.entries
@@ -345,13 +426,19 @@ internal fun OnlineSearchScreen(
             holder.SaveableStateProvider(source.saveableKey) {
                 when (source) {
                     OnlineSearchSource.BILIBILI -> com.nanahoshi.audioplayer.ui.bilibili.BiliBrowser(
+                        onExplicitSearch = { history.recordExplicitSearch(source, it) },
                         topBarOwnerKey = source.topBarOwnerKey(entryId),
                         onOpenCollection = onOpenBiliCollection,
                         pendingUploaderSearch = pendingSearch as? PendingOnlineSearch.BiliUploader,
                         onConsumeSearch = onConsumeSearch,
+                        searchHistory = visibleHistory,
+                        onClearSearchHistory = history::clearSearchHistory,
                     )
                     OnlineSearchSource.YOUTUBE -> com.nanahoshi.audioplayer.ui.youtube.YouTubeBrowser(
+                        onExplicitSearch = { history.recordExplicitSearch(source, it) },
                         topBarOwnerKey = source.topBarOwnerKey(entryId),
+                        searchHistory = visibleHistory,
+                        onClearSearchHistory = history::clearSearchHistory,
                     )
                     OnlineSearchSource.WORKS -> WorkSearchScreen(
                         onOpenWork = onOpenWork,
@@ -411,6 +498,47 @@ private fun SortMenu(
     )
 }
 
+@Composable
+internal fun SearchHistoryBar(
+    entries: List<SearchHistoryEntity>,
+    onPick: (String) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (entries.isEmpty()) return
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.online_search_history_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            AppOutlinedButton(
+                text = stringResource(R.string.online_search_history_clear),
+                onClick = onClear,
+                destructive = true,
+            )
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(entries, key = { it.id }) { entry ->
+                AppAssistChip(
+                    label = entry.query,
+                    leadingIcon = Icons.Default.History,
+                    onClick = { onPick(entry.query) },
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchComposer(
@@ -418,6 +546,8 @@ private fun SearchComposer(
     active: Boolean,
     text: String,
     pieces: List<SearchPiece>,
+    searchHistory: List<SearchHistoryEntity>,
+    onClearSearchHistory: () -> Unit,
     onTextChange: (String) -> Unit,
     onPiecesChange: (List<SearchPiece>) -> Unit,
     onBack: () -> Unit,
@@ -526,13 +656,31 @@ private fun SearchComposer(
                 )
             }
         }
+        if (searchHistory.isNotEmpty()) {
+            SearchHistoryBar(
+                entries = searchHistory,
+                onPick = { picked ->
+                    onTextChange(picked)
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    onSearch(picked, pieces)
+                },
+                onClear = onClearSearchHistory,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
     }
     val kind = pendingKind
     if (kind == PieceKind.TAG) {
         TagPicker(
             taken = pieces.mapNotNull { it.genreId }.toSet(),
-            onPick = { genre ->
-                onPiecesChange(pieces + SearchPiece(PieceKind.TAG, genre.name, genre.id))
+            onConfirm = { genres ->
+                val existingIds = pieces.mapNotNull { it.genreId }.toSet()
+                val added = genres.filter { it.id !in existingIds }
+                    .map { SearchPiece(PieceKind.TAG, it.name, it.id) }
+                if (added.isNotEmpty()) {
+                    onPiecesChange(pieces + added)
+                }
                 pendingKind = null
             },
             onDismiss = { pendingKind = null },
@@ -553,7 +701,10 @@ private fun SearchComposer(
                 AppPrimaryButton(
                     text = stringResource(R.string.online_add_action),
                     onClick = {
-                        onPiecesChange(pieces + SearchPiece(kind, pendingName.trim()))
+                        val piece = SearchPiece(kind, pendingName.trim())
+                        if (pieces.none { it.kind == piece.kind && (it.genreId ?: it.name) == (piece.genreId ?: piece.name) }) {
+                            onPiecesChange(pieces + piece)
+                        }
                         pendingKind = null
                     },
                     enabled = pendingName.isNotBlank(),
@@ -567,18 +718,24 @@ private fun SearchComposer(
 @Composable
 private fun TagPicker(
     taken: Set<String>,
-    onPick: (DlsiteGenre) -> Unit,
+    onConfirm: (List<DlsiteGenre>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var draftSelectedIds by rememberSaveable(
+        stateSaver = listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() },
+        ),
+    ) {
+        mutableStateOf(emptySet<String>())
+    }
     val matches = remember(query, taken) {
         val needle = query.trim()
         DlsiteGenres.all.filter { genre ->
             genre.id !in taken && (needle.isEmpty() || genre.name.contains(needle, ignoreCase = true))
         }
     }
-    val selected = matches.firstOrNull { it.id == selectedId }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.online_add_tag_title)) },
@@ -586,22 +743,32 @@ private fun TagPicker(
             Column {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = {
-                        query = it
-                        selectedId = null
-                    },
+                    onValueChange = { query = it },
                     singleLine = true,
                     label = { Text(stringResource(R.string.online_filter)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                LazyColumn(Modifier.fillMaxWidth().height(320.dp).padding(top = 8.dp).selectableGroup()) {
+                LazyColumn(Modifier.fillMaxWidth().height(320.dp).padding(top = 8.dp)) {
                     items(matches, key = { it.id }) { genre ->
-                        val checked = genre.id == selectedId
+                        val checked = genre.id in draftSelectedIds
                         ListItem(
-                            headlineContent = { Text(genre.name) },
-                            leadingContent = { RadioButton(selected = checked, onClick = null) },
+                            headlineContent = { Text(genre.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.selectable(checked, role = Role.RadioButton, onClick = { selectedId = genre.id }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = checked,
+                                    role = Role.Checkbox,
+                                    onValueChange = { next ->
+                                        draftSelectedIds = if (next) {
+                                            draftSelectedIds + genre.id
+                                        } else {
+                                            draftSelectedIds - genre.id
+                                        }
+                                    },
+                                ),
                         )
                     }
                     if (matches.isEmpty()) {
@@ -612,11 +779,28 @@ private fun TagPicker(
         },
         confirmButton = {
             AppPrimaryButton(
-                text = stringResource(R.string.online_add_action),
-                onClick = { selected?.let(onPick) },
-                enabled = selected != null,
+                text = stringResource(R.string.online_tag_confirm_count, draftSelectedIds.size),
+                onClick = {
+                    onConfirm(DlsiteGenres.all.filter { it.id in draftSelectedIds })
+                },
+                enabled = draftSelectedIds.isNotEmpty(),
             )
         },
-        dismissButton = { AppTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
+        dismissButton = {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                AppOutlinedButton(
+                    text = stringResource(R.string.online_tag_clear),
+                    onClick = { draftSelectedIds = emptySet() },
+                    enabled = draftSelectedIds.isNotEmpty(),
+                )
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = onDismiss,
+                )
+            }
+        },
     )
 }

@@ -68,7 +68,12 @@ class DlsiteOriginalStore(
         onCommitted: () -> Unit = {},
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): DlsiteOriginalImportResult = withContext(Dispatchers.IO) {
-        val code = DlsiteClient.canonicalWorkno(workno)
+        val parts = requireNotNull(WorkIds.parts(workno))
+        val requested = parts.prefix + parts.digits
+        val previousRoot = library.folderBySource(requested)
+        val code = listOfNotNull(requested, previousRoot?.asmrSourceId, db.dlsiteOriginals().work(requested)?.workno)
+            .filter { WorkIds.matches(it) && WorkIds.canonical(it) == WorkIds.canonical(requested) }
+            .maxBy { it.length }
         val rootDirectory = directory.canonicalFile
         if (!rootDirectory.isDirectory || !rootDirectory.path.startsWith(filesDir.path + File.separator)) {
             throw UserFacingException(TextRef.Res(R.string.dlsite_archive_error_unpacked_missing))
@@ -78,7 +83,6 @@ class DlsiteOriginalStore(
             throw UserFacingException(TextRef.Res(R.string.dlsite_archive_error_empty_contents))
         }
         val originalLeaves = disk.filter { it.kind != DlsiteOriginalKind.FOLDER }.map { it.path }
-        val previousRoot = library.folderBySource(code)
         if (expectedRootId != null && (previousRoot?.id != expectedRootId || db.dlsiteOriginals().work(code)?.generation != generation)) {
             return@withContext DlsiteOriginalImportResult(code, expectedRootId, 0, 0)
         }
@@ -265,7 +269,10 @@ class DlsiteOriginalStore(
                     }
                 }
                 onProgress(disk.size, disk.size)
-                db.dlsiteOriginals().deleteEntries(code)
+                // Rekey only the manifest; keep all underlying tracks, files and queue references.
+                val previousCode = db.dlsiteOriginals().work(code)?.workno ?: code
+                db.dlsiteOriginals().deleteEntries(previousCode)
+                if (previousCode != code) db.dlsiteOriginals().deleteWork(previousCode)
                 db.dlsiteOriginals().upsertEntries(entries)
                 db.dlsiteOriginals().upsertWork(DlsiteOriginalWorkEntity(code, root.id, rootDirectory.absolutePath, generation))
                 beforeCommit()

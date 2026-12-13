@@ -26,8 +26,8 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
         loadedQueueItemId: Long?,
     ): WhisperMatchTargets = withContext(Dispatchers.IO) {
         val track = downloads.libraryTrack(row)
-        val byUrl = if (row.source == TrackSource.JAPANESE_ASMR) null
-            else completedAudioPath(row.whisperRemoteIdentity())
+        val byUrl = if (row.source == TrackSource.JAPANESE_ASMR || row.detachedOriginal()) null
+            else completedAudioPath(row.downloadLookupUrl())
         com.nanahoshi.audioplayer.data.resolveReadOnlyMatchTargets(
             row, loaded, loadedQueueItemId, center.appContext.filesDir, track,
             savedPaths = listOfNotNull(byUrl, savedWorkAudioPath(row)),
@@ -38,11 +38,16 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
         url?.takeIf { it.isNotBlank() }?.let { db.downloads().latestForUrl(it) }
             ?.takeIf { it.status == DownloadStatus.DONE }?.localPath
 
+    private fun QueuedTrack.detachedOriginal() = source == TrackSource.DLSITE && trackId == null &&
+        rawFileKey(fileKey ?: fileHash)?.startsWith("original:") == true
+
     internal suspend fun savedWorkAudioPath(row: QueuedTrack): String? {
         if (row.remoteUrl.isJaSplitIdentity()) {
             return db.jaSplitFile(center.appContext.filesDir, row.remoteUrl)?.path
         }
-        val work = row.workno ?: return null
+        val work = if (row.source == TrackSource.ASMR || row.source == TrackSource.DLSITE) {
+            row.workSourceId ?: row.workno ?: return null
+        } else row.workno ?: return null
         return when (row.source) {
             TrackSource.JAPANESE_ASMR -> {
                 if (row.remoteUrl?.startsWith("japaneseasmr://file?") == true) {
@@ -51,7 +56,7 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
                 } else downloads.savedRemotePath(row.source, work, row.fileKey)
             }
             TrackSource.ASMR, TrackSource.DLSITE ->
-                if (work.isNotBlank()) downloads.savedRemotePath(row.source, work, row.fileKey) else null
+                if (work.isNotBlank()) downloads.savedRemotePath(row.source, work, row.fileKey ?: row.fileHash) else null
             else -> null
         }
     }
@@ -59,6 +64,9 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
     internal suspend fun existingFile(row: QueuedTrack): File? = withContext(Dispatchers.IO) {
         if (row.remoteUrl.isJaSplitIdentity()) {
             return@withContext db.jaSplitFile(center.appContext.filesDir, row.remoteUrl)
+        }
+        if (row.detachedOriginal()) {
+            return@withContext center.stagingOps.materialize(savedWorkAudioPath(row))
         }
         val track = downloads.libraryTrack(row)
         if (track?.remoteUrl.isJaSplitIdentity()) {
@@ -78,7 +86,7 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
         if (row.source == TrackSource.JAPANESE_ASMR) {
             return@withContext center.stagingOps.materialize(savedWorkAudioPath(row))
         }
-        center.stagingOps.materialize(completedAudioPath(row.remoteUrl))?.let { return@withContext it }
+        center.stagingOps.materialize(completedAudioPath(row.downloadLookupUrl()))?.let { return@withContext it }
         center.stagingOps.materialize(savedWorkAudioPath(row))
     }
 
@@ -112,8 +120,15 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
             job.trackId?.let { downloads.originalPathForTrack(it) }?.let { return it }
             val workno = download.workKey ?: return null
             val key = job.awaitFileKey ?: return null
+            val rawKey = rawFileKey(key)
+            if (rawKey?.startsWith("original:") == true) {
+                val expectedWork = WorkIds.parts(workno)?.let { it.prefix + it.digits } ?: workno
+                originalAudioPath(workno, rawKey, db.dlsiteOriginals().entries(expectedWork)) {
+                    File(it).isFile && File(it).length() > 0L
+                }?.let { return it }
+            }
             return db.dlsiteOriginals().entryForPlay(
-                com.nanahoshi.audioplayer.dlsite.DlsiteClient.canonicalWorkno(workno), rawFileKey(key) ?: key,
+                com.nanahoshi.audioplayer.dlsite.DlsiteClient.canonicalWorkno(workno), rawKey ?: key,
             )?.localPath?.takeIf { File(it).isFile }
         }
         val trackId = job.trackId
