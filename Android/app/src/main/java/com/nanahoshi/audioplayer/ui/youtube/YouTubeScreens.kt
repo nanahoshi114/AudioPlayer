@@ -250,10 +250,12 @@ class YouTubeViewModel(app: Application) : AndroidViewModel(app) {
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun YouTubeBrowser(
+internal fun YouTubeBrowser(
     playlistId: String? = null,
     onBack: (() -> Unit)? = null,
     topBarOwnerKey: String? = null,
+    handoffQuery: com.nanahoshi.audioplayer.ui.asmr.SearchHandoffQuery? = null,
+    onConsumeHandoff: (Long) -> Unit = {},
     viewModel: YouTubeViewModel = viewModel(key = "youtube:${playlistId ?: "search"}"),
     onExplicitSearch: (String) -> Unit = {},
     searchHistory: List<com.nanahoshi.audioplayer.data.db.SearchHistoryEntity> = emptyList(),
@@ -263,6 +265,15 @@ fun YouTubeBrowser(
     val listState = rememberLazyListState()
     ResetOnNewSearch(listState, viewModel.searchRevision)
     LaunchedEffect(playlistId) { if (playlistId != null) viewModel.search(playlistId) }
+    LaunchedEffect(handoffQuery?.token, playlistId) {
+        if (playlistId == null) {
+            handoffQuery?.let { request ->
+                viewModel.query = request.query
+                viewModel.search()
+                onConsumeHandoff(request.token)
+            }
+        }
+    }
     val selecting = viewModel.selected.isNotEmpty()
     BackHandler(selecting) { viewModel.clearSelection() }
     val selectionBar: (@Composable () -> Unit)? = if (selecting) {
@@ -343,7 +354,7 @@ fun YouTubeBrowser(
                                 Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            AppOutlinedButton(stringResource(R.string.common_stop), onClick = { viewModel.cancelSearch() })
+                            AppOutlinedButton(stringResource(R.string.common_stop), onClick = { viewModel.cancelSearch() }, compact = true)
                         } else {
                             Text(
                                 stringResource(R.string.youtube_video_count, viewModel.videos.size),
@@ -352,7 +363,7 @@ fun YouTubeBrowser(
                             )
                         }
                         if (!selecting && viewModel.videos.isNotEmpty()) {
-                            AppOutlinedButton(stringResource(R.string.youtube_select_all_loaded), onClick = viewModel::selectAll)
+                            AppOutlinedButton(stringResource(R.string.youtube_select_all_loaded), onClick = viewModel::selectAll, compact = true)
                         }
                     }
                     if (viewModel.loading) RoundedProgress(progress = null)

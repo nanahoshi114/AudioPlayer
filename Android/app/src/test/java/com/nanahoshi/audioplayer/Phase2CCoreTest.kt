@@ -99,7 +99,7 @@ class Phase2CCoreTest {
     }
 
     @Test fun privacyAndReset() {
-        assertEquals(3, OnlineSearchSource.entries.map { it.sourceScope }.distinct().size)
+        assertEquals(4, OnlineSearchSource.entries.map { it.sourceScope }.distinct().size)
         assertNull(explicitQuery(false, "music"))
         assertEquals("music", explicitQuery(true, " music "))
         for (input in listOf("https://example.org", "token abc", "RJ01234567", "01234567")) {

@@ -33,6 +33,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nanahoshi.audioplayer.bilibili.*
 import com.nanahoshi.audioplayer.ui.CollapsingTop
 import com.nanahoshi.audioplayer.ui.asmr.PendingOnlineSearch
+import com.nanahoshi.audioplayer.ui.asmr.SearchHandoffQuery
 import com.nanahoshi.audioplayer.ui.canCollapseHeader
 import com.nanahoshi.audioplayer.ui.components.AppFilterChip
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
@@ -63,6 +64,8 @@ internal fun BiliBrowser(
     onOpenCollection: (BiliCollection) -> Unit = {},
     pendingUploaderSearch: PendingOnlineSearch.BiliUploader? = null,
     onConsumeSearch: (Long) -> Unit = {},
+    handoffQuery: SearchHandoffQuery? = null,
+    onConsumeHandoff: (Long) -> Unit = {},
     viewModel: BiliBrowserViewModel = viewModel(),
     onExplicitSearch: (String) -> Unit = {},
     searchHistory: List<com.nanahoshi.audioplayer.data.db.SearchHistoryEntity> = emptyList(),
@@ -72,6 +75,15 @@ internal fun BiliBrowser(
         pendingUploaderSearch?.let { request ->
             viewModel.searchUploader(request.name)
             onConsumeSearch(request.id)
+        }
+    }
+    LaunchedEffect(handoffQuery?.token) {
+        handoffQuery?.let { request ->
+            viewModel.closeUploader()
+            viewModel.switchMode(BiliSearchMode.VIDEO)
+            viewModel.updateQuery(request.query)
+            viewModel.search()
+            onConsumeHandoff(request.token)
         }
     }
     val videoStats by viewModel.videoStats.collectAsStateWithLifecycle()
@@ -240,10 +252,11 @@ internal fun BiliBrowser(
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    if (loading) AppOutlinedButton(stringResource(R.string.common_stop), onClick = viewModel::cancelSearch)
+                    if (loading) AppOutlinedButton(stringResource(R.string.common_stop), onClick = viewModel::cancelSearch, compact = true)
                     if (!selecting && !users && items.isNotEmpty()) AppOutlinedButton(
                         stringResource(R.string.bilibili_select_all_loaded),
                         onClick = viewModel::selectAll,
+                        compact = true,
                     )
                 }
                 if (viewModel.resolving) {
@@ -253,7 +266,7 @@ internal fun BiliBrowser(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(stringResource(R.string.bilibili_reading_parts), Modifier.weight(1f))
-                        AppOutlinedButton(stringResource(R.string.common_stop), onClick = viewModel::cancelParts)
+                        AppOutlinedButton(stringResource(R.string.common_stop), onClick = viewModel::cancelParts, compact = true)
                     }
                 }
                 if (loading || viewModel.resolving || viewModel.working) RoundedProgress(progress = null)
@@ -395,6 +408,7 @@ internal fun BiliBrowser(
                     if (!play) AppOutlinedButton(
                         text = stringResource(if (choice.selected.size == allParts) R.string.bilibili_deselect_all else R.string.bilibili_select_all),
                         onClick = viewModel::selectAllParts,
+                        compact = true,
                     )
                     LazyColumn(Modifier.heightIn(max = 420.dp).then(if (play) Modifier.selectableGroup() else Modifier)) {
                         for (group in choice.groups) {

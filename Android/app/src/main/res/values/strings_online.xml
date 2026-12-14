@@ -259,4 +259,16 @@
     <string name="online_purchases_empty_filter_title">当前筛选下没有作品</string>
     <string name="online_purchases_empty_filter_message">可以切换状态筛选查看其他已购作品。</string>
     <string name="online_purchases_reset_filter">显示全部状态</string>
+
+    <!-- Phase 3B：综合多来源搜索（C08） -->
+    <string name="online_source_all">综合</string>
+    <string name="online_aggregated_search_hint">同时搜索作品、B 站与 YouTube</string>
+    <string name="online_aggregated_empty_title">综合多来源搜索</string>
+    <string name="online_aggregated_empty_message">输入关键词后将分区展示作品、B 站与 YouTube 的前 5 条预览结果。</string>
+    <string name="online_aggregated_view_all">查看全部</string>
+    <string name="online_aggregated_section_empty">暂无匹配结果</string>
+    <string name="online_aggregated_bili_pick_part_title">选择播放分 P</string>
+    <string name="online_aggregated_bili_part_label">P%1$d · %2$s</string>
+    <string name="online_aggregated_bili_resolving">正在读取分 P…</string>
+    <string name="a11y_online_aggregated_view_all">查看 %1$s 全部搜索结果</string>
 </resources>

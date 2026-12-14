@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,8 +81,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -108,6 +113,7 @@ import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.WorkCard
 import com.nanahoshi.audioplayer.ui.components.SkeletonWorkList
+import com.nanahoshi.audioplayer.ui.components.pressScale
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
 import com.nanahoshi.audioplayer.ui.theme.Motion
 
@@ -118,6 +124,8 @@ private fun WorkSearchScreen(
     topBarOwnerKey: String,
     pendingSearch: PendingOnlineSearch? = null,
     onConsumeSearch: (Long) -> Unit = {},
+    handoffQuery: SearchHandoffQuery? = null,
+    onConsumeHandoff: (Long) -> Unit = {},
     viewModel: OnlineSearchViewModel = viewModel(),
 ) {
     val listState = rememberLazyListState()
@@ -132,6 +140,14 @@ private fun WorkSearchScreen(
             composing = false
             viewModel.applyQuery("", listOf(request.piece))
             onConsumeSearch(request.id)
+        }
+    }
+    LaunchedEffect(handoffQuery?.token) {
+        handoffQuery?.let { request ->
+            composing = false
+            val cleaned = request.query.replace("$", "").trim()
+            viewModel.applyQuery(cleaned, emptyList())
+            onConsumeHandoff(request.token)
         }
     }
     val reduceMotion = LocalReduceMotion.current
@@ -208,41 +224,19 @@ private fun WorkSearchScreen(
                     if (viewModel.pieces.isNotEmpty()) {
                         val context = LocalContext.current
                         LazyRow(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(viewModel.pieces, key = { "${it.kind.name}:${it.genreId ?: it.name}" }) { piece ->
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) {
-                                        Text(
-                                            piece.caption(context),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(start = 12.dp),
-                                        )
-                                        IconButton(
-                                            onClick = {
-                                                val remaining = viewModel.pieces.filterNot { it == piece }
-                                                viewModel.draftPieces = remaining
-                                                viewModel.applyQuery(viewModel.text, remaining)
-                                            },
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = stringResource(R.string.a11y_delete_filter),
-                                            )
-                                        }
-                                    }
-                                }
+                                SearchPieceChip(
+                                    label = piece.caption(context),
+                                    onRemove = {
+                                        val remaining = viewModel.pieces.filterNot { it == piece }
+                                        viewModel.draftPieces = remaining
+                                        viewModel.applyQuery(viewModel.text, remaining)
+                                    },
+                                )
                             }
                         }
                     }
@@ -328,13 +322,6 @@ private fun WorkSearchScreen(
                             }
                         }
                     }
-                    if (visibleHistory.isNotEmpty()) {
-                        SearchHistoryBar(
-                            entries = visibleHistory,
-                            onPick = submitDirectSearch,
-                            onClear = viewModel::clearSearchHistory,
-                        )
-                    }
                 },
             ) { topInset ->
                 when {
@@ -379,6 +366,7 @@ private fun WorkSearchScreen(
 }
 
 internal enum class OnlineSearchSource(val saveableKey: String) {
+    ALL("all"),
     WORKS("works"),
     BILIBILI("bilibili"),
     YOUTUBE("youtube");
@@ -405,8 +393,11 @@ internal fun OnlineSearchScreen(
     val searchHistory by history.searchHistory.collectAsStateWithLifecycle()
     val visibleHistory = if (searchHistoryEnabled) searchHistory else emptyList()
     val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    var handoffQuery by remember { mutableStateOf<SearchHandoffQuery?>(null) }
+    var nextHandoffToken by remember { mutableLongStateOf(0L) }
     Column(Modifier.fillMaxSize()) {
         val sources = OnlineSearchSource.entries
+        val allLabel = stringResource(R.string.online_source_all)
         val worksLabel = stringResource(R.string.online_source_works)
         val biliLabel = stringResource(R.string.library_badge_bilibili)
         SegmentedTabBar(
@@ -414,6 +405,7 @@ internal fun OnlineSearchScreen(
             selected = source,
             label = { item ->
                 when (item) {
+                    OnlineSearchSource.ALL -> allLabel
                     OnlineSearchSource.WORKS -> worksLabel
                     OnlineSearchSource.BILIBILI -> biliLabel
                     OnlineSearchSource.YOUTUBE -> stringResource(R.string.clipboard_source_youtube)
@@ -425,18 +417,31 @@ internal fun OnlineSearchScreen(
         Box(Modifier.weight(1f)) {
             holder.SaveableStateProvider(source.saveableKey) {
                 when (source) {
+                    OnlineSearchSource.ALL -> AggregatedSearchScreen(
+                        onOpenWork = onOpenWork,
+                        onHandoff = { handoff ->
+                            handoffQuery = SearchHandoffQuery(++nextHandoffToken, handoff.source, handoff.query)
+                            onSourceChange(handoff.source)
+                        },
+                        searchHistory = visibleHistory,
+                        onClearSearchHistory = history::clearSearchHistory,
+                    )
                     OnlineSearchSource.BILIBILI -> com.nanahoshi.audioplayer.ui.bilibili.BiliBrowser(
                         onExplicitSearch = { history.recordExplicitSearch(source, it) },
                         topBarOwnerKey = source.topBarOwnerKey(entryId),
                         onOpenCollection = onOpenBiliCollection,
                         pendingUploaderSearch = pendingSearch as? PendingOnlineSearch.BiliUploader,
                         onConsumeSearch = onConsumeSearch,
+                        handoffQuery = handoffQuery?.takeIf { it.source == OnlineSearchSource.BILIBILI },
+                        onConsumeHandoff = { token -> if (handoffQuery?.token == token) handoffQuery = null },
                         searchHistory = visibleHistory,
                         onClearSearchHistory = history::clearSearchHistory,
                     )
                     OnlineSearchSource.YOUTUBE -> com.nanahoshi.audioplayer.ui.youtube.YouTubeBrowser(
                         onExplicitSearch = { history.recordExplicitSearch(source, it) },
                         topBarOwnerKey = source.topBarOwnerKey(entryId),
+                        handoffQuery = handoffQuery?.takeIf { it.source == OnlineSearchSource.YOUTUBE },
+                        onConsumeHandoff = { token -> if (handoffQuery?.token == token) handoffQuery = null },
                         searchHistory = visibleHistory,
                         onClearSearchHistory = history::clearSearchHistory,
                     )
@@ -445,6 +450,8 @@ internal fun OnlineSearchScreen(
                         topBarOwnerKey = source.topBarOwnerKey(entryId),
                         pendingSearch = pendingSearch,
                         onConsumeSearch = onConsumeSearch,
+                        handoffQuery = handoffQuery?.takeIf { it.source == OnlineSearchSource.WORKS },
+                        onConsumeHandoff = { token -> if (handoffQuery?.token == token) handoffQuery = null },
                     )
                 }
             }
@@ -453,7 +460,7 @@ internal fun OnlineSearchScreen(
 }
 
 @Composable
-private fun OnlineResultCard(item: OnlineHit, onClick: () -> Unit) {
+internal fun OnlineResultCard(item: OnlineHit, onClick: () -> Unit) {
     WorkCard(
         facts = item.facts(),
         coverUrl = item.coverUrl,
@@ -498,43 +505,106 @@ private fun SortMenu(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SearchHistoryBar(
     entries: List<SearchHistoryEntity>,
     onPick: (String) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 16.dp,
+    wrapItems: Boolean = false,
 ) {
     if (entries.isEmpty()) return
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 text = stringResource(R.string.online_search_history_title),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             AppOutlinedButton(
                 text = stringResource(R.string.online_search_history_clear),
                 onClick = onClear,
                 destructive = true,
+                compact = true,
             )
         }
-        LazyRow(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(entries, key = { it.id }) { entry ->
-                AppAssistChip(
-                    label = entry.query,
-                    leadingIcon = Icons.Default.History,
-                    onClick = { onPick(entry.query) },
-                )
+        if (wrapItems) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                entries.forEach { entry ->
+                    AppAssistChip(
+                        label = entry.query,
+                        leadingIcon = Icons.Default.History,
+                        onClick = { onPick(entry.query) },
+                    )
+                }
             }
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                contentPadding = PaddingValues(horizontal = horizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(entries, key = { it.id }) { entry ->
+                    AppAssistChip(
+                        label = entry.query,
+                        leadingIcon = Icons.Default.History,
+                        onClick = { onPick(entry.query) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchPieceChip(
+    label: String,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val deleteLabel = stringResource(R.string.a11y_delete_filter)
+    Surface(
+        onClick = onRemove,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .pressScale(interactionSource)
+            .semantics { onClick(label = deleteLabel, action = null) },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
@@ -595,19 +665,16 @@ private fun SearchComposer(
             },
         ) {
             FlowRow(
-                Modifier.fillMaxWidth().padding(8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 pieces.forEach { piece ->
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(piece.caption(LocalContext.current), modifier = Modifier.padding(start = 10.dp))
-                            IconButton(onClick = { onPiecesChange(pieces.filterNot { it == piece }) }) {
-                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.a11y_delete_filter))
-                            }
-                        }
-                    }
+                    SearchPieceChip(
+                        label = piece.caption(LocalContext.current),
+                        onRemove = { onPiecesChange(pieces.filterNot { it == piece }) },
+                    )
                 }
                 BasicTextField(
                     value = text,
@@ -666,7 +733,9 @@ private fun SearchComposer(
                     onSearch(picked, pieces)
                 },
                 onClear = onClearSearchHistory,
-                modifier = Modifier.padding(top = 12.dp),
+                horizontalPadding = 0.dp,
+                wrapItems = true,
+                modifier = Modifier.padding(top = 16.dp),
             )
         }
     }
