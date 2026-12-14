@@ -21,6 +21,7 @@ internal data class SubtitlePrepFacts(
     val durationMs: Long,
     val missingJaFile: Boolean = false,
     val blockingReason: String? = null,
+    val supportsTempMedia: Boolean = false,
 )
 
 internal fun inspectReadiness(facts: SubtitlePrepFacts): SubtitlePrepReadiness = with(facts) {
@@ -28,6 +29,7 @@ internal fun inspectReadiness(facts: SubtitlePrepFacts): SubtitlePrepReadiness =
     SubtitlePrepReadiness(
         target = target,
         audioReady = readableAudio,
+        supportsTempMedia = supportsTempMedia && download && !saved,
         needsLibrarySave = download && !saved,
         needsDownload = download,
         asrEngineReady = engineReady,
@@ -57,7 +59,12 @@ private val ConfirmedSubtitlePlan.legacyConsent: Boolean
 
 // Bind legacy one-checkbox confirmations to exactly what was displayed, not a later inspection.
 internal fun ConfirmedSubtitlePlan.pinScope(shown: SubtitlePrepReadiness) = copy(
-    approvedOperations = approvedOperations.toSet().ifEmpty { setOf(shown.operation) },
+    tempMediaConfirmed = tempMediaConfirmed && shown.supportsTempMedia && shown.needsLibrarySave,
+    approvedOperations = approvedOperations.toSet().ifEmpty {
+        if (tempMediaConfirmed && shown.supportsTempMedia && shown.needsLibrarySave && !librarySaveConfirmed)
+            setOf(SubtitlePrepOperation.TEMP_MEDIA_ONLY)
+        else setOf(shown.operation)
+    },
     librarySaveConfirmed = (librarySaveConfirmed || legacyConsent) && shown.needsLibrarySave,
     downloadConfirmed = (downloadConfirmed || legacyConsent) && shown.needsDownload,
 )
@@ -65,7 +72,7 @@ internal fun ConfirmedSubtitlePlan.pinScope(shown: SubtitlePrepReadiness) = copy
 internal fun <T> parkedTarget(frozen: T?, pending: ConfirmedSubtitlePlan?, key: (T) -> String?): T? =
     frozen?.takeIf { pending == null || key(it) == pending.target.contentKey }
 
-internal enum class SubtitleDecision { RECHECK, WRONG_TARGET, LOCAL, DOWNLOAD, IMPORT_AND_DOWNLOAD }
+internal enum class SubtitleDecision { RECHECK, WRONG_TARGET, LOCAL, DOWNLOAD, IMPORT_AND_DOWNLOAD, TEMP_MEDIA }
 
 internal fun subtitleDecision(
     plan: ConfirmedSubtitlePlan,
@@ -75,11 +82,19 @@ internal fun subtitleDecision(
     endpoint: String?,
     originalConfirmed: Boolean = false,
 ): SubtitleDecision = with(readiness) {
+    val temporary = plan.tempMediaConfirmed && !plan.librarySaveConfirmed && needsLibrarySave && supportsTempMedia
+    val required = if (temporary) SubtitlePrepOperation.TEMP_MEDIA_ONLY else operation
     if (plan.target != target || plan.engineId != model || plan.endpoint != endpoint ||
         !asrEngineReady || !localModelReady || needsLocalNetworkPermission || jaMissingSplitOrOriginal ||
         blockingReason != null || (plan.wantTranslate && !translationReady) ||
         (isCloudEngine && !plan.cloudUploadConfirmed) ||
-        (plan.approvedOperations.isNotEmpty() && operation !in plan.approvedOperations) ||
+        (plan.approvedOperations.isNotEmpty() && required !in plan.approvedOperations)
+    ) return SubtitleDecision.RECHECK
+    if (temporary) {
+        return if (currentKey != target.contentKey && !originalConfirmed) SubtitleDecision.WRONG_TARGET
+        else SubtitleDecision.TEMP_MEDIA
+    }
+    if (
         (needsLibrarySave && !plan.librarySaveConfirmed && !plan.legacyConsent) ||
         (needsDownload && !plan.downloadConfirmed && !plan.legacyConsent) ||
         (dlsiteNeedsModeChoice && plan.dlsiteMode == DlsiteDownloadMode.PARTIAL.name &&

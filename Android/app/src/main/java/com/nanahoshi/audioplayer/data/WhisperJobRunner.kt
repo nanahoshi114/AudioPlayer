@@ -44,7 +44,14 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
             current to token
         }
         try {
-            if (attempt != null) translateWritten(job, attempt) else runJob(job)
+            val store = center.tempMedia
+            val path = job.localPath
+            when {
+                attempt != null -> translateWritten(job, attempt)
+                store != null && path != null && store.isTempMediaPath(path) ->
+                    store.withLease(requireNotNull(File(path).parentFile)) { runJob(job) }
+                else -> runJob(job)
+            }
         } catch (cancelled: CancellationException) {
             val reason = coroutineContext.cancellationCause() ?: cancelled
             val message = (reason as? SubtitleTaskStopped)?.persistedError ?: PersistedErrors.CANCELLED
@@ -66,6 +73,7 @@ internal class WhisperJobRunner(private val center: WhisperCenter) {
                             center.progress.finishFromDb(TaskKey(TaskKind.WHISPER, id), part)
                         }
                     }
+                    center.syncTempMedia()
                     center.stagingOps.sweepStaged()
                 } finally {
                     center.subtitles.generatedWriteLock.withLock {

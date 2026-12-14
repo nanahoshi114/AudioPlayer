@@ -31,7 +31,8 @@ internal class SubtitleReadinessInspector(private val graph: AppGraph, private v
             val path = graph.whisper.matcher.savedWorkAudioPath(row.copy(remoteUrl = saved?.remoteUrl ?: row.remoteUrl))
             LocalAudio.hasStoredCopy(app, path)
         } else {
-            (paths + listOfNotNull(row.localUri, saved?.localUri)).any { LocalAudio.hasStoredCopy(app, it) }
+            (paths + listOfNotNull(row.localUri, saved?.localUri)).any { LocalAudio.hasStoredCopy(app, it) } ||
+                graph.tempMedia.existingReadyFile(identity.contentKey, touch = false) != null
         }
         val reason = when {
             audio -> null
@@ -55,6 +56,12 @@ internal class SubtitleReadinessInspector(private val graph: AppGraph, private v
                 app.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED,
             graph.credentials.hasTranslate(), isCloudWhisperModel(model) || (!device && !lan && base != null),
             duration, !audio && (split || original), reason?.let { app.getString(it) },
+            supportsTempMedia = !audio && saved == null && reason == null && when (row.source) {
+                TrackSource.ASMR, TrackSource.BILIBILI, TrackSource.YOUTUBE -> true
+                TrackSource.DLSITE -> !rawFileKey(row.fileKey).isNullOrBlank() &&
+                    supportsDownloadMode(DlsiteDownloadMode.PARTIAL, row.fileKey)
+                else -> false
+            },
         )).let { info ->
             if (row.source == TrackSource.DLSITE && saved != null) {
                 info.copy(partialDownloadSupported = info.partialDownloadSupported &&

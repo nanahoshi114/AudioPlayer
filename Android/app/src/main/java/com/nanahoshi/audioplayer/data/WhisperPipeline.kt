@@ -25,7 +25,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     private val downloads get() = center.downloads
     private val subtitles get() = center.subtitles
 
-    private fun verify(
+    internal fun verify(
         row: QueuedTrack, model: String, authorization: WhisperExecutionAuthorization?,
     ): String? {
         val live = if (authorization != null && model == WHISPER_MODEL_GEMINI) {
@@ -56,10 +56,14 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         requestedAt: Long,
         authorization: WhisperExecutionAuthorization?,
     ): WhisperStart {
+        val store = center.tempMedia?.takeIf { it.isTempMediaPath(file.absolutePath) }
+        if (store != null) store.acquireLease(requireNotNull(file.parentFile))
         try {
             if (!file.isFile) return WhisperStart.Unavailable
             val fingerprint = sha256(file)
             return center.taskLock.withLock {
+                if (store == null && ContentIdentity.resolve(row)?.contentKey?.let(center::isTempPreparationActive) == true)
+                    return@withLock WhisperStart.AlreadyRunning
                 startLocked(
                     row, authorization,
                     title = row.title.ifBlank { center.appContext.getString(R.string.whisper_audio_label) },
@@ -75,8 +79,16 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 )
             }
         } finally {
-            center.stagingOps.releaseStaged(file.absolutePath)
-            withContext(NonCancellable) { center.stagingOps.sweepStaged() }
+            if (store != null) {
+                try {
+                    center.syncTempMedia()
+                } finally {
+                    store.releaseLease(requireNotNull(file.parentFile))
+                }
+            } else {
+                center.stagingOps.releaseStaged(file.absolutePath)
+                withContext(NonCancellable) { center.stagingOps.sweepStaged() }
+            }
         }
     }
 
@@ -96,7 +108,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             ?: libraryTrack?.remoteUrl?.takeIf { it.isJaSplitIdentity() }
         if (split != null) {
             val savedRow = row.copy(trackId = libraryTrack?.id, remoteUrl = split)
-            val file = center.matcher.existingFile(savedRow)
+            val file = center.matcher.existingFile(savedRow, includeTempMedia = false)
                 ?: return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.ja_error_split_file_missing))
             return@submitStart startWithFile(savedRow, file, translate, model, submission, forceRegenerate, requestedAt, authorization)
         }
@@ -107,7 +119,9 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.player_error_dlsite_original_missing))
         }
         val archive = track.source == TrackSource.DLSITE && dlsiteMode == DlsiteDownloadMode.ARCHIVE
-        val ready = if (archive) center.stagingOps.materialize(downloads.originalPathForTrack(track.id)) else center.matcher.existingFile(savedRow)
+        val ready = if (archive) {
+            center.stagingOps.materialize(downloads.originalPathForTrack(track.id))
+        } else center.matcher.existingFile(savedRow, includeTempMedia = false)
         if (ready != null) {
             return@submitStart startWithFile(savedRow, ready, translate, model, submission, forceRegenerate, requestedAt, authorization)
         }
@@ -115,6 +129,9 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
             return@submitStart WhisperStart.BackgroundUnavailable(TextRef.Res(R.string.ja_error_work_file_missing))
         }
         center.taskLock.withLock {
+            val contentKey = ContentIdentity.resolve(savedRow)?.contentKey
+            if (contentKey != null && (center.isTempPreparationActive(contentKey) ||
+                    db.whisper().activeForUrl(contentKey) != null)) return@withLock WhisperStart.AlreadyRunning
             center.missingOfflineModel(model)?.let { return@withLock WhisperStart.NeedModelDownload(it) }
             if (db.whisper().activeForTrack(track.id) != null) return@withLock WhisperStart.AlreadyRunning
             val download = checkNotNull(submission.audio).run {
@@ -125,7 +142,7 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
                 } else downloads.enqueueTrack(track.id, allowArchiveFallback = false).id
             }
             if (download == null) {
-                val file = center.matcher.existingFile(savedRow) ?: return@withLock WhisperStart.Unavailable
+                val file = center.matcher.existingFile(savedRow, includeTempMedia = false) ?: return@withLock WhisperStart.Unavailable
                 try {
                     return@withLock startLocked(savedRow, authorization, row.title, file, track.id, savedRow.whisperRemoteIdentity(),
                         !translate, sha256(file), model, submission, forceRegenerate, requestedAt)
@@ -224,6 +241,23 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
     private suspend fun retryLocked(job: WhisperJobEntity, dlsiteMode: DlsiteDownloadMode, submission: WhisperCenter.Submission): Boolean {
         requireRetryAvailable(job)
         val path = job.localPath
+        val store = center.tempMedia
+        if (store != null && path != null && store.isTempMediaPath(path)) {
+            val key = job.awaitRemoteUrl ?: return false
+            val dir = store.entryDir(key)
+            if (dir != File(path).parentFile) return false
+            return store.withLease(dir) {
+                val file = store.existingReadyFile(key) ?: return@withLease false
+                val fingerprint = sha256(file)
+                if (job.fingerprint.isNotBlank() && fingerprint != job.fingerprint) return@withLease false
+                requireRetryAvailable(job, fingerprint)
+                try {
+                    requeueWithFile(job, fingerprint, path, submission, retry = true)
+                } finally {
+                    center.syncTempMedia()
+                }
+            }
+        }
         if (dlsiteMode != DlsiteDownloadMode.ARCHIVE && !path.isNullOrBlank() && File(path).isFile) {
             if (center.stagingOps.isStagedPath(path)) {
                 return center.stagingOps.stagingLock(path).withLock {
@@ -391,7 +425,9 @@ internal class WhisperPipeline(private val center: WhisperCenter) {
         val failed = prior.lastOrNull {
             it.status == DownloadStatus.FAILED && sameWhisperEndpoint(it.endpoint, endpoint, model) &&
                 whisperModelsMatch(it.model, model) &&
-                (trackId == null || it.trackId == trackId)
+                (trackId == null || it.trackId == trackId) &&
+                (center.tempMedia?.isTempMediaPath(file.absolutePath) != true ||
+                    (it.trackId == null && it.awaitRemoteUrl == remoteUrl))
         }
         if (failed != null && !forceRegenerate && failed.forceRegenerate != true) {
             if (center.runners.containsKey(failed.id) || center.translationRunners.containsKey(failed.id)) return WhisperStart.AlreadyRunning

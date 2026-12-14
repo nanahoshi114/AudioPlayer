@@ -65,6 +65,8 @@ class WhisperCenter internal constructor(
     http: OkHttpClient = HttpRoots.shared,
     internal val workContextResolver: WorkContextResolver? = null,
     cache: CacheStore? = null,
+    internal val tempMedia: TempMediaStore? = null,
+    private val onMessage: (String) -> Unit = {},
 ) {
     internal val appContext = context.applicationContext
     internal val calls = InflightCalls()
@@ -101,13 +103,11 @@ class WhisperCenter internal constructor(
             subtitles.generatedWriteLock.withLock {
                 if (runners.containsKey(id) || translationRunners.containsKey(id)) return
                 val dao = db.whisper()
-                if (dao.deleteFailed(id) > 0) {
-                    stagingOps.sweepStaged()
-                    return
-                }
-                dao.dismissTerminal(id, System.currentTimeMillis())
+                if (dao.deleteFailed(id) > 0) stagingOps.sweepStaged()
+                else dao.dismissTerminal(id, System.currentTimeMillis())
             }
         }
+        syncTempMedia()
     }
 
     suspend fun clearCompletedSubtitles() {
@@ -202,6 +202,7 @@ class WhisperCenter internal constructor(
             }
             stagingOps.sweepStaged()
         }
+        syncTempMedia()
     }
 
     internal suspend fun resolveReadOnlyMatchTargets(
@@ -213,6 +214,113 @@ class WhisperCenter internal constructor(
     internal suspend fun existingFile(row: QueuedTrack): File? = matcher.existingFile(row)
 
     internal suspend fun progressDependency(job: WhisperJobEntity): Long? = matcher.progressDependency(job)
+
+    private val tempPreparations = ConcurrentHashMap<String, Job>()
+    private val tempSync = Mutex()
+
+    internal fun isTempPreparationActive(contentKey: String): Boolean = tempPreparations.containsKey(contentKey)
+
+    internal suspend fun syncTempMedia() {
+        val store = tempMedia ?: return
+        withContext(NonCancellable + Dispatchers.IO) {
+            tempSync.withLock {
+                // Serialize the snapshot as well as the update: a stale snapshot must not
+                // release a protection acquired by a newer foreground submission.
+                runCatching {
+                    store.syncActiveJobProtections(db.whisper().activeLocalPaths())
+                    store.cleanup()
+                }
+            }
+        }
+    }
+
+    internal suspend fun startWithTempMedia(
+        row: QueuedTrack,
+        translate: Boolean,
+        model: String,
+        forceRegenerate: Boolean = false,
+        requestedAt: Long = System.currentTimeMillis(),
+        authorization: WhisperExecutionAuthorization,
+    ): WhisperStart {
+        val store = tempMedia ?: return WhisperStart.Unavailable
+        val key = ContentIdentity.resolve(row)?.contentKey ?: return WhisperStart.Unavailable
+        if (tempPreparations.containsKey(key) || db.whisper().activeForUrl(key) != null)
+            return WhisperStart.AlreadyRunning
+        missingOfflineModel(model)?.let { return WhisperStart.NeedModelDownload(it) }
+        try {
+            pipeline.verify(row, model, authorization)
+        } catch (error: UserFacingException) {
+            return WhisperStart.BackgroundUnavailable(error.userText)
+        }
+        val started = CompletableDeferred<WhisperStart>()
+        val reservation = Job()
+        taskLock.withLock {
+            if (db.whisper().activeForUrl(key) != null || tempPreparations.putIfAbsent(key, reservation) != null)
+                return WhisperStart.AlreadyRunning
+        }
+        val failure = TextRef.Res(R.string.temp_media_download_failed)
+        val request = try {
+            requests.submit(SubtitleTask.WHISPER) {
+                val submission = Submission(null)
+                var queued = false
+                try {
+                    recovery.join()
+                    pipeline.verify(row, model, authorization)
+                    if (db.whisper().activeForUrl(key) != null) {
+                        started.complete(WhisperStart.AlreadyRunning)
+                        return@submit
+                    }
+                    started.complete(WhisperStart.Started)
+                    val result = store.withLease(store.entryDir(key)) {
+                        val file = store.prepareTempAudio(row)
+                        pipeline.verify(row, model, authorization)
+                        pipeline.startWithFile(row.copy(trackId = null), file, translate, model,
+                            submission, forceRegenerate, requestedAt, authorization)
+                    }
+                    queued = result == WhisperStart.Started
+                    tempPreparations.remove(key, reservation)
+                    when (result) {
+                        WhisperStart.Started -> runForegroundQueue()
+                        WhisperStart.AlreadyDone -> if (translate) {
+                            val tempRow = row.copy(trackId = null)
+                            val loaded = subtitles.load(tempRow)
+                            if (loaded.canTranslate || loaded.cues.isEmpty()) {
+                                try {
+                                    translator.submit(SubtitleTask.TRANSLATE, tempRow, loaded.takeIf { it.canTranslate })
+                                    subtitles.invalidate()
+                                } catch (stopped: SubtitleTaskStopped) {
+                                    onMessage(appContext.resolveNoUrl(stopped.userText, R.string.whisper_translate_failed))
+                                }
+                            }
+                        }
+                        WhisperStart.AlreadyRunning -> onMessage(appContext.getString(R.string.player_subtitle_already_running))
+                        else -> onMessage(appContext.getString(R.string.temp_media_download_failed))
+                    }
+                } catch (error: Exception) {
+                    val text = (error as? UserFacingException)?.userText ?: failure
+                    if (!started.complete(WhisperStart.BackgroundUnavailable(text)) && !queued) {
+                        onMessage(appContext.resolveNoUrl(text, R.string.temp_media_download_failed))
+                    }
+                    throw error
+                } finally {
+                    withContext(NonCancellable) {
+                        submission.failIfUnclaimed(SUBTITLE_INTERRUPTED)
+                        syncTempMedia()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            tempPreparations.remove(key, reservation)
+            reservation.complete()
+            return WhisperStart.BackgroundUnavailable(failure)
+        }
+        request.result.invokeOnCompletion { cause ->
+            tempPreparations.remove(key, reservation)
+            reservation.complete()
+            started.complete(WhisperStart.BackgroundUnavailable((cause as? SubtitleTaskStopped)?.userText ?: failure))
+        }
+        return started.await()
+    }
 
     internal suspend fun startIfLocal(
         row: QueuedTrack,
@@ -371,6 +479,7 @@ class WhisperCenter internal constructor(
                 progress.finishFromDb(TaskKey(TaskKind.WHISPER, id), if (translating) ProgressPart.TRANSLATION else ProgressPart.TRANSCRIPTION, true)
             }
             kick.trySend(Unit)
+            syncTempMedia()
             stagingOps.sweepStaged()
         }
     }

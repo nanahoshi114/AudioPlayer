@@ -5,8 +5,34 @@ import androidx.room.Insert
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class PortableJaIdentity(val trackId: Long, val contentKey: String, val workKey: String)
+
 @Dao
 interface PlaylistDao {
+    @Query("SELECT * FROM playlists WHERE id NOT IN (SELECT playlistId FROM bili_collections) ORDER BY updatedAt DESC")
+    suspend fun editablePlaylists(): List<PlaylistEntity>
+
+    // Do not materialize device locators or media URLs even transiently in the backup process.
+    @Query("""
+        SELECT id, source, title, bvid, cid, fileHash, youtubeVideoId,
+            NULL AS artist, 0 AS durationMs, NULL AS coverUri, NULL AS localUri, NULL AS page,
+            0 AS addedAt, NULL AS folderId, NULL AS remoteUrl, NULL AS asmrWorkId
+        FROM tracks WHERE source != 'LOCAL'
+    """)
+    suspend fun portableTracks(): List<TrackEntity>
+
+    // Detached originals and chapters normally derive their keys from a query-bearing
+    // internal URI. Project the stable components directly instead.
+    @Query("""
+        SELECT trackId, 'ja_split:' || rj || ':' || sourceKey || ':' || contentVersion AS contentKey,
+               'ja:post:' || postId AS workKey
+        FROM japaneseasmr_chapter_splits WHERE trackId IS NOT NULL
+        UNION ALL
+        SELECT trackId, 'ja:' || postId || ':' || relativePath AS contentKey, 'ja:post:' || postId AS workKey
+        FROM japaneseasmr_download_entries WHERE trackId IS NOT NULL
+    """)
+    suspend fun portableJaIdentities(): List<PortableJaIdentity>
+
     @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<PlaylistEntity>>
 

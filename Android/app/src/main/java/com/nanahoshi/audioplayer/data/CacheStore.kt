@@ -95,7 +95,9 @@ class CacheStore(
         protectedDirectories.add(directory.canonicalPath)
     }
 
-    fun release(directory: File) { protectedDirectories.remove(directory.canonicalPath) }
+    fun release(directory: File) {
+        if (protectedDirectories.remove(directory.canonicalPath)) scheduleTrim()
+    }
 
     private fun protected(file: File): Boolean = protectedDirectories.any {
         val path = file.canonicalPath
@@ -131,8 +133,10 @@ class CacheStore(
         }
     }
 
-    fun trimOnStart() {
-        scope.launch { gate.withLock { trimLocked() } }
+    fun trimOnStart() = scheduleTrim()
+
+    private fun scheduleTrim() {
+        scope.launch { trim() }
     }
 
     fun onImageLoaded() {
@@ -140,16 +144,29 @@ class CacheStore(
         val previous = lastImageTrim.get()
         if (now - previous < IMAGE_TRIM_GAP_MS) return
         if (!lastImageTrim.compareAndSet(previous, now)) return
-        scope.launch { gate.withLock { trimLocked() } }
+        scheduleTrim()
     }
+
+    internal suspend fun trim() = gate.withLock { trimLocked() }
 
     private fun trimLocked() {
         val root = appContext.cacheDir
         if (!root.exists()) return
-        val files = root.walkTopDown().filter { it.isFile && !protected(it) }.toList()
-        val infos = files.map { CacheFileInfo(it.name, it.lastModified(), it.length()) }
-        for (index in cacheFilesToRemove(infos, limitState.value)) {
-            files[index].delete()
+        val (leased, files) = root.walkTopDown().filter { it.isFile }.partition(::protected)
+        val protectedBytes = leased.sumOf { it.length() }
+        val effectiveLimit = (limitState.value - protectedBytes).coerceAtLeast(0L)
+        val tempRoot = File(root, "temp_media")
+        // Count both siblings as one eviction so we do not also evict unrelated files.
+        val groups = files.groupBy { file ->
+            file.parentFile?.takeIf { it.parentFile == tempRoot && !protected(it) } ?: file
+        }.entries.toList()
+        val infos = groups.map { (victim, members) ->
+            CacheFileInfo(victim.name, members.minOf { it.lastModified() }, members.sumOf { it.length() })
+        }
+        for (index in cacheFilesToRemove(infos, effectiveLimit)) {
+            val victim = groups[index].key
+            if (victim.parentFile == tempRoot && victim.isDirectory) victim.deleteRecursively()
+            else victim.delete()
         }
     }
 

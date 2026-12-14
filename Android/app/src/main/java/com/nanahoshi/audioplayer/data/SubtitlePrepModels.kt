@@ -29,9 +29,10 @@ data class SubtitlePrepReadiness(
     val jaMissingSplitOrOriginal: Boolean,
     val blockingReason: String?,
     val partialDownloadSupported: Boolean = true,
+    val supportsTempMedia: Boolean = false,
 )
 
-enum class SubtitlePrepOperation { LOCAL_AUDIO, DOWNLOAD_ONLY, IMPORT_AND_DOWNLOAD }
+enum class SubtitlePrepOperation { LOCAL_AUDIO, DOWNLOAD_ONLY, IMPORT_AND_DOWNLOAD, TEMP_MEDIA_ONLY }
 
 data class ConfirmedSubtitlePlan(
     val target: SubtitlePrepTarget,
@@ -46,4 +47,5 @@ data class ConfirmedSubtitlePlan(
     val downloadConfirmed: Boolean = saveToLibraryConfirmed,
     val librarySaveConfirmed: Boolean = saveToLibraryConfirmed,
     val approvedOperations: Set<SubtitlePrepOperation> = emptySet(),
+    val tempMediaConfirmed: Boolean = false,
 )

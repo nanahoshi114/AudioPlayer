@@ -15,6 +15,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
+// A previously resolved local path can itself point into temp_media.
+internal fun File.allowedWhisperInput(store: TempMediaStore?, includeTempMedia: Boolean): Boolean =
+    includeTempMedia || store?.isTempMediaPath(absolutePath) != true
+
 /** 听写输入音频、字幕目标与下载依赖的解析。 */
 internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
     private val db get() = center.db
@@ -61,21 +65,24 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
         }
     }
 
-    internal suspend fun existingFile(row: QueuedTrack): File? = withContext(Dispatchers.IO) {
+    internal suspend fun existingFile(row: QueuedTrack, includeTempMedia: Boolean = true): File? = withContext(Dispatchers.IO) {
+        suspend fun materialize(path: String?) = center.stagingOps.materialize(path)
+            ?.takeIf { it.allowedWhisperInput(center.tempMedia, includeTempMedia) }
+
         if (row.remoteUrl.isJaSplitIdentity()) {
             return@withContext db.jaSplitFile(center.appContext.filesDir, row.remoteUrl)
         }
         if (row.detachedOriginal()) {
-            return@withContext center.stagingOps.materialize(savedWorkAudioPath(row))
+            return@withContext materialize(savedWorkAudioPath(row))
         }
         val track = downloads.libraryTrack(row)
         if (track?.remoteUrl.isJaSplitIdentity()) {
             return@withContext db.jaSplitFile(center.appContext.filesDir, track?.remoteUrl)
         }
-        center.stagingOps.materialize(track?.localUri)?.let { return@withContext it }
-        center.stagingOps.materialize(row.localUri)?.let { return@withContext it }
+        materialize(track?.localUri)?.let { return@withContext it }
+        materialize(row.localUri)?.let { return@withContext it }
         // 从下载管理播放的 B 站下载音轨没有 trackId，本地路径放在 remoteUrl。
-        center.stagingOps.materialize(row.remoteUrl?.takeIf { it.startsWith("/") })?.let { return@withContext it }
+        materialize(row.remoteUrl?.takeIf { it.startsWith("/") })?.let { return@withContext it }
         if (row.source == TrackSource.BILIBILI) {
             readyBiliAudio(center.appContext.filesDir, row.bvid ?: row.workno, row.cid ?: row.fileKey?.toLongOrNull())
                 ?.let { return@withContext it }
@@ -84,10 +91,12 @@ internal class WhisperSubtitleMatcher(private val center: WhisperCenter) {
             readyYouTubeAudio(center.appContext.filesDir, row.youtubeVideoId ?: row.workno)?.let { return@withContext it }
         }
         if (row.source == TrackSource.JAPANESE_ASMR) {
-            return@withContext center.stagingOps.materialize(savedWorkAudioPath(row))
+            return@withContext materialize(savedWorkAudioPath(row))
         }
-        center.stagingOps.materialize(completedAudioPath(row.downloadLookupUrl()))?.let { return@withContext it }
-        center.stagingOps.materialize(savedWorkAudioPath(row))
+        materialize(completedAudioPath(row.downloadLookupUrl()))?.let { return@withContext it }
+        materialize(savedWorkAudioPath(row))?.let { return@withContext it }
+        if (!includeTempMedia) return@withContext null
+        ContentIdentity.resolve(row)?.let { center.tempMedia?.existingReadyFile(it.contentKey) }
     }
 
     internal suspend fun adoptFinishedDownloads() {

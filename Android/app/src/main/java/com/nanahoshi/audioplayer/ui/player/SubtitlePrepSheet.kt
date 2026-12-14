@@ -79,21 +79,83 @@ internal fun canConfirmSubtitlePrep(
     downloadConfirmed: Boolean,
     cloudUploadConfirmed: Boolean,
     selectedDlsiteMode: String?,
+    useTempMedia: Boolean = false,
 ): Boolean {
     if (!readiness.asrEngineReady || !readiness.localModelReady) return false
     if (readiness.needsLocalNetworkPermission) return false
     if (wantTranslate && !readiness.translationReady) return false
     if (readiness.jaMissingSplitOrOriginal) return false
     if (!readiness.blockingReason.isNullOrBlank()) return false
+    if (readiness.isCloudEngine && !cloudUploadConfirmed) return false
+    if (useTempMedia && readiness.needsLibrarySave && readiness.supportsTempMedia) return true
     if (readiness.needsLibrarySave && !librarySaveConfirmed) return false
     if (readiness.needsDownload && !downloadConfirmed) return false
     if (!readiness.audioReady && !readiness.needsLibrarySave && !readiness.needsDownload) return false
-    if (readiness.isCloudEngine && !cloudUploadConfirmed) return false
     if (readiness.dlsiteNeedsModeChoice) {
         if (selectedDlsiteMode.isNullOrBlank()) return false
         if (!readiness.partialDownloadSupported && selectedDlsiteMode == DlsiteDownloadMode.PARTIAL.name) return false
     }
     return true
+}
+
+internal fun buildConfirmedSubtitlePlan(
+    readiness: SubtitlePrepReadiness,
+    requestedAtMs: Long,
+    wantTranslate: Boolean,
+    forceRegenerate: Boolean,
+    engineId: String,
+    endpoint: String?,
+    useTempMedia: Boolean,
+    librarySaveConfirmed: Boolean,
+    downloadConfirmed: Boolean,
+    cloudUploadConfirmed: Boolean,
+    dlsiteMode: String?,
+): ConfirmedSubtitlePlan {
+    val effectiveUseTempMedia = useTempMedia && readiness.needsLibrarySave && readiness.supportsTempMedia
+    if (effectiveUseTempMedia) {
+        return ConfirmedSubtitlePlan(
+            target = readiness.target,
+            requestedAtMs = requestedAtMs,
+            wantTranslate = wantTranslate,
+            forceRegenerate = forceRegenerate,
+            engineId = engineId,
+            endpoint = endpoint,
+            saveToLibraryConfirmed = false,
+            cloudUploadConfirmed = readiness.isCloudEngine && cloudUploadConfirmed,
+            dlsiteMode = null,
+            downloadConfirmed = false,
+            librarySaveConfirmed = false,
+            approvedOperations = setOf(SubtitlePrepOperation.TEMP_MEDIA_ONLY),
+            tempMediaConfirmed = true,
+        )
+    }
+    val confirmedLibrarySave = readiness.needsLibrarySave && librarySaveConfirmed
+    val confirmedDownload = readiness.needsDownload && downloadConfirmed
+    val approvedOperations = buildSet {
+        if (readiness.audioReady && !readiness.needsLibrarySave && !readiness.needsDownload) {
+            add(SubtitlePrepOperation.LOCAL_AUDIO)
+        }
+        if (confirmedLibrarySave) {
+            add(SubtitlePrepOperation.IMPORT_AND_DOWNLOAD)
+        } else if (confirmedDownload) {
+            add(SubtitlePrepOperation.DOWNLOAD_ONLY)
+        }
+    }
+    return ConfirmedSubtitlePlan(
+        target = readiness.target,
+        requestedAtMs = requestedAtMs,
+        wantTranslate = wantTranslate,
+        forceRegenerate = forceRegenerate,
+        engineId = engineId,
+        endpoint = endpoint,
+        saveToLibraryConfirmed = confirmedLibrarySave,
+        cloudUploadConfirmed = readiness.isCloudEngine && cloudUploadConfirmed,
+        dlsiteMode = if (readiness.dlsiteNeedsModeChoice) dlsiteMode else null,
+        downloadConfirmed = confirmedDownload,
+        librarySaveConfirmed = confirmedLibrarySave,
+        approvedOperations = approvedOperations,
+        tempMediaConfirmed = false,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -112,6 +174,8 @@ fun SubtitlePrepSheet(
     busy: Boolean = false,
 ) {
     val stateKey = "${readiness.target.contentKey}#${readiness.target.queueItemId}#$engineId"
+    val canOfferTempMedia = readiness.needsLibrarySave && readiness.supportsTempMedia
+    var useTempMedia by rememberSaveable(stateKey) { mutableStateOf(true) }
     var librarySaveConfirmed by rememberSaveable(stateKey) { mutableStateOf(true) }
     var downloadConfirmed by rememberSaveable(stateKey) { mutableStateOf(true) }
     var cloudUploadConfirmed by rememberSaveable(stateKey) { mutableStateOf(false) }
@@ -126,7 +190,8 @@ fun SubtitlePrepSheet(
     val enterAnim = if (reduceMotion) EnterTransition.None else fadeIn() + expandVertically()
     val exitAnim = if (reduceMotion) ExitTransition.None else fadeOut() + shrinkVertically()
 
-    val effectiveDlsiteMode = if (readiness.dlsiteNeedsModeChoice) {
+    val effectiveUseTempMedia = canOfferTempMedia && useTempMedia
+    val effectiveDlsiteMode = if (readiness.dlsiteNeedsModeChoice && !effectiveUseTempMedia) {
         if (readiness.partialDownloadSupported) selectedDlsiteMode else DlsiteDownloadMode.ARCHIVE.name
     } else {
         null
@@ -138,6 +203,7 @@ fun SubtitlePrepSheet(
         downloadConfirmed = downloadConfirmed,
         cloudUploadConfirmed = cloudUploadConfirmed,
         selectedDlsiteMode = effectiveDlsiteMode,
+        useTempMedia = effectiveUseTempMedia,
     )
 
     ModalBottomSheet(
@@ -172,7 +238,10 @@ fun SubtitlePrepSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.fillMaxWidth()) {
-                        AudioReadinessRow(readiness = readiness)
+                        AudioReadinessRow(
+                            readiness = readiness,
+                            useTempMedia = effectiveUseTempMedia,
+                        )
                         HorizontalDivider()
                         AsrReadinessRow(
                             readiness = readiness,
@@ -247,9 +316,21 @@ fun SubtitlePrepSheet(
                     }
                 }
 
+                // Decision 3B / C10: 未入库且支持临时缓存时，优先提供「仅临时缓存生成（不入库）」与「加入音频库并下载后生成」二选一
+                AnimatedVisibility(
+                    visible = canOfferTempMedia,
+                    enter = enterAnim,
+                    exit = exitAnim,
+                ) {
+                    TempMediaModeChoiceCard(
+                        useTempMedia = useTempMedia,
+                        onSelectTempMedia = { useTempMedia = it },
+                    )
+                }
+
                 // DLsite 下载方式选择
                 AnimatedVisibility(
-                    visible = readiness.dlsiteNeedsModeChoice,
+                    visible = readiness.dlsiteNeedsModeChoice && !effectiveUseTempMedia,
                     enter = enterAnim,
                     exit = exitAnim,
                 ) {
@@ -262,7 +343,7 @@ fun SubtitlePrepSheet(
 
                 // Decision 3B: 非静默入库显式确认（独立于仅下载确认，防止权限升级）
                 AnimatedVisibility(
-                    visible = readiness.needsLibrarySave,
+                    visible = readiness.needsLibrarySave && !effectiveUseTempMedia,
                     enter = enterAnim,
                     exit = exitAnim,
                 ) {
@@ -277,7 +358,7 @@ fun SubtitlePrepSheet(
 
                 // 仅下载/缓存音频显式确认
                 AnimatedVisibility(
-                    visible = readiness.needsDownload,
+                    visible = readiness.needsDownload && !effectiveUseTempMedia,
                     enter = enterAnim,
                     exit = exitAnim,
                 ) {
@@ -326,38 +407,28 @@ fun SubtitlePrepSheet(
 
             SubtitlePrepActionBar(
                 primaryLabel = stringResource(
-                    if (readiness.needsLibrarySave) R.string.subtitle_prep_primary_save_and_start
-                    else R.string.subtitle_prep_primary_start,
+                    when {
+                        effectiveUseTempMedia -> R.string.subtitle_prep_primary_temp_start
+                        readiness.needsLibrarySave -> R.string.subtitle_prep_primary_save_and_start
+                        else -> R.string.subtitle_prep_primary_start
+                    },
                 ),
                 primaryEnabled = canConfirm,
                 cancelEnabled = !busy,
                 onConfirm = {
-                    val confirmedLibrarySave = readiness.needsLibrarySave && librarySaveConfirmed
-                    val confirmedDownload = readiness.needsDownload && downloadConfirmed
-                    val approvedOperations = buildSet {
-                        if (readiness.audioReady && !readiness.needsLibrarySave && !readiness.needsDownload) {
-                            add(SubtitlePrepOperation.LOCAL_AUDIO)
-                        }
-                        if (confirmedLibrarySave) {
-                            add(SubtitlePrepOperation.IMPORT_AND_DOWNLOAD)
-                        } else if (confirmedDownload) {
-                            add(SubtitlePrepOperation.DOWNLOAD_ONLY)
-                        }
-                    }
                     onConfirm(
-                        ConfirmedSubtitlePlan(
-                            target = readiness.target,
+                        buildConfirmedSubtitlePlan(
+                            readiness = readiness,
                             requestedAtMs = System.currentTimeMillis(),
                             wantTranslate = wantTranslate,
                             forceRegenerate = forceRegenerate,
                             engineId = engineId,
                             endpoint = endpoint,
-                            saveToLibraryConfirmed = confirmedLibrarySave,
-                            cloudUploadConfirmed = readiness.isCloudEngine && cloudUploadConfirmed,
+                            useTempMedia = effectiveUseTempMedia,
+                            librarySaveConfirmed = librarySaveConfirmed,
+                            downloadConfirmed = downloadConfirmed,
+                            cloudUploadConfirmed = cloudUploadConfirmed,
                             dlsiteMode = effectiveDlsiteMode,
-                            downloadConfirmed = confirmedDownload,
-                            librarySaveConfirmed = confirmedLibrarySave,
-                            approvedOperations = approvedOperations,
                         ),
                     )
                 },
@@ -407,12 +478,20 @@ private fun TargetIdentitySummary(
 }
 
 @Composable
-private fun AudioReadinessRow(readiness: SubtitlePrepReadiness) {
+private fun AudioReadinessRow(
+    readiness: SubtitlePrepReadiness,
+    useTempMedia: Boolean = false,
+) {
     val (tone, badge, detail) = when {
         readiness.audioReady && !readiness.needsLibrarySave && !readiness.needsDownload -> Triple(
             StatusTone.Success,
             stringResource(R.string.subtitle_prep_status_ready),
             stringResource(R.string.subtitle_prep_audio_ready),
+        )
+        useTempMedia -> Triple(
+            StatusTone.Active,
+            stringResource(R.string.subtitle_prep_status_action_needed),
+            stringResource(R.string.subtitle_prep_audio_temp_mode),
         )
         readiness.needsLibrarySave && readiness.needsDownload -> Triple(
             StatusTone.Active,
@@ -468,6 +547,7 @@ private fun AsrReadinessRow(
                 AppOutlinedButton(
                     text = stringResource(R.string.subtitle_prep_action_configure_model),
                     onClick = onConfigureModel,
+                    compact = true,
                     leadingIcon = Icons.Default.Tune,
                 )
             }
@@ -486,6 +566,7 @@ private fun LocalNetworkReadinessRow(onRequestPermission: () -> Unit) {
             AppOutlinedButton(
                 text = stringResource(R.string.subtitle_prep_action_authorize_lan),
                 onClick = onRequestPermission,
+                compact = true,
                 leadingIcon = Icons.Default.Wifi,
             )
         },
@@ -514,6 +595,7 @@ private fun TranslationReadinessRow(
                 AppOutlinedButton(
                     text = stringResource(R.string.subtitle_prep_action_configure_translate),
                     onClick = onConfigureTranslate,
+                    compact = true,
                     leadingIcon = Icons.Default.Translate,
                 )
             }
@@ -576,6 +658,81 @@ private fun SubtitlePrepChecklistRow(
             if (action != null) {
                 Spacer(Modifier.height(2.dp))
                 action()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TempMediaModeChoiceCard(
+    useTempMedia: Boolean,
+    onSelectTempMedia: (Boolean) -> Unit,
+) {
+    val options = listOf(
+        Triple(
+            true,
+            stringResource(R.string.subtitle_prep_temp_mode_ephemeral_title),
+            stringResource(R.string.subtitle_prep_temp_mode_ephemeral_summary),
+        ),
+        Triple(
+            false,
+            stringResource(R.string.subtitle_prep_temp_mode_library_title),
+            stringResource(R.string.subtitle_prep_temp_mode_library_summary),
+        ),
+    )
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.subtitle_prep_temp_mode_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(4.dp))
+            options.forEach { (ephemeral, title, summary) ->
+                val selected = useTempMedia == ephemeral
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { onSelectTempMedia(ephemeral) },
+                        )
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = null,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }

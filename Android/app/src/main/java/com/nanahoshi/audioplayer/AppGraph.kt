@@ -127,6 +127,8 @@ class AppGraph(app: Application) {
     val librarySort = LibraryPreferences(app)
     val appearance = AppearancePreferences(app)
     val cache = CacheStore(app) { app.imageLoader }
+    val portableBackup = com.nanahoshi.audioplayer.data.PortableBackupRepository(app, db, contentResolver)
+    val tempMedia = com.nanahoshi.audioplayer.data.TempMediaStore(app, cache, httpRoot, youtube, bilibili, asmr, dlsite)
     val jaChapterSplits = JaChapterSplitCenter(app, db)
     val library = LibraryRepository(app, db, bilibili, asmr, dlsite, japaneseAsmr, jaChapterSplits)
     init {
@@ -179,6 +181,15 @@ class AppGraph(app: Application) {
         } catch (error: Exception) {
             android.util.Log.w("SubtitleRecovery", "fail interrupted failed", error)
         }
+        try {
+            tempMedia.syncActiveJobProtections(db.whisper().activeLocalPaths())
+            tempMedia.cleanup()
+            cache.trimOnStart()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Do not trim if active paths could not be protected.
+        }
     }
     private val workContextResolver = WorkContextResolver(db, dlsite, japaneseAsmr, asmr::cachedSourceId)
     val translator = TranslateCenter(
@@ -191,6 +202,7 @@ class AppGraph(app: Application) {
     val whisper = WhisperCenter(
         app, db, credentials, downloads, translator, subtitles, offlineWhisperModels, subtitleTaskRequests, subtitleRecovery,
         subtitleBindings = subtitleBindings, http = httpRoot, workContextResolver = workContextResolver, cache = cache,
+        tempMedia = tempMedia, onMessage = { messages.value = it },
     )
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private fun activeOffsetKey(): com.nanahoshi.audioplayer.playback.SubtitleOffsetKey? =
@@ -220,9 +232,17 @@ class AppGraph(app: Application) {
         observeOffset = { db.history().observeOffset(it.contentKey, it.subtitleSourceKey) },
         load = subtitles::load,
     )
-    val player = PlayerClient(app, library, privacyPreferences, listeningProgress) { messages.value = it }
-    val bookmarks = com.nanahoshi.audioplayer.data.BookmarkRepository(db.history(), contentResolver, player)
-    val hiddenEntries = com.nanahoshi.audioplayer.data.HiddenWorkEntriesRepository(db, contentResolver)
+    val bedtimeAnchorStore = com.nanahoshi.audioplayer.data.BedtimeAnchorStore(app)
+    val player = PlayerClient(
+        app, library, privacyPreferences, listeningProgress,
+        bedtimeAnchorStore = bedtimeAnchorStore, contentResolver = contentResolver,
+    ) { messages.value = it }
+    val playbackTuning = player.tuningPreferences
+    val bookmarks = com.nanahoshi.audioplayer.data.BookmarkRepository(db.history(), contentResolver, player, db)
+    val hiddenEntries = player.hiddenEntries
+    val subtitleSearch = com.nanahoshi.audioplayer.data.SubtitleSearchRepository(
+        db, subtitles, contentResolver, player, hiddenEntries,
+    )
     val collectionsRepository = com.nanahoshi.audioplayer.data.SystemCollectionRepository(
         db, privacyPreferences, contentResolver, player, bookmarks, library, hiddenEntries,
     )
@@ -242,7 +262,6 @@ class AudioPlayerApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
-        graph.cache.trimOnStart()
     }
 
     override fun newImageLoader(): ImageLoader {

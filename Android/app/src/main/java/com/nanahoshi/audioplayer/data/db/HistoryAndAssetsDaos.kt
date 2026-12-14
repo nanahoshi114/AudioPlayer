@@ -54,6 +54,30 @@ interface ListeningHistoryDao {
 
 @Dao
 interface HistoryAndAssetsDao : ListeningHistoryDao {
+    @Query("SELECT * FROM listening_progress ORDER BY lastPlayedAtMs DESC, contentKey")
+    suspend fun allProgress(): List<ListeningProgressEntity>
+
+    @Query("SELECT * FROM work_listening_prefs ORDER BY updatedAtMs DESC, workKey")
+    suspend fun allWorkPrefs(): List<WorkListeningPrefEntity>
+
+    @Query("SELECT * FROM subtitle_offset_prefs ORDER BY updatedAtMs DESC, contentKey, subtitleSourceKey")
+    suspend fun allOffsets(): List<SubtitleOffsetPrefEntity>
+
+    @Query("SELECT * FROM user_bookmarks ORDER BY createdAtMs ASC, id ASC")
+    suspend fun allBookmarks(): List<UserBookmarkEntity>
+
+    @Query("SELECT * FROM system_collections ORDER BY addedAtMs DESC, collectionType, targetKey, targetKind")
+    suspend fun allCollections(): List<SystemCollectionEntity>
+
+    @Query("SELECT * FROM hidden_work_entries ORDER BY hiddenAtMs DESC, workKey, targetKind, targetKey")
+    suspend fun allHiddenEntries(): List<HiddenWorkEntryEntity>
+
+    @Query("SELECT * FROM recent_playback ORDER BY playedAtMs DESC, workKey")
+    suspend fun allRecent(): List<RecentPlaybackEntity>
+
+    @Query("SELECT * FROM search_history ORDER BY searchedAtMs DESC, id DESC")
+    suspend fun allSearchHistory(): List<SearchHistoryEntity>
+
     @Query("SELECT offsetMs FROM subtitle_offset_prefs WHERE contentKey = :key AND subtitleSourceKey = :subtitle")
     fun observeOffset(key: String, subtitle: String): Flow<Long?>
 
