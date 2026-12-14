@@ -4,7 +4,7 @@
 
 播放上下文按可见曲目重建，保留重复项；单曲插播与试听不替换正式队列。音频库可按独立的进度设置提供最近未听完作品。生成字幕前只读检查音频、模型与授权，确认后才执行所需的入库、下载和听写。下载和永久入库分别授权；上传前若听写服务地址或模型变化，需重新确认。
 
-支持通过系统分享纯文本（`ACTION_SEND`）或音频库内粘贴链接 / RJ 号进入三态导入预览。音频库与作品页共享「可离线播放 / 有字幕」筛选并遵守 `LocalAudio.hasStoredCopy` 跳过播报；B 站分 P 播放遵循离线筛选，稍后听与下载只处理所选分 P。「下载与离线中心」聚合进行中任务、已下载文件与存储缓存（严守 `filesDir` 与 `cacheDir` 清理隔离），作品内支持非递归批量听写预检与模型三路径设置引导。三来源搜索与历史默认关闭，仅收录显式提交且通过隐私检查的关键词；详见 [UI 与音频库文档](docs/ui-and-library.md#phase-2c)。
+支持通过系统分享纯文本（`ACTION_SEND`）或音频库内粘贴链接 / RJ 号进入三态导入预览。音频库与作品页共享「可离线播放 / 有字幕」筛选并遵守 `LocalAudio.hasStoredCopy` 跳过播报；B 站分 P 播放遵循离线筛选，稍后听与下载只处理所选分 P。「下载与离线中心」聚合进行中任务、已下载文件与存储缓存（严守 `filesDir` 与 `cacheDir` 清理隔离），作品内支持非递归批量听写预检与模型三路径设置引导。在线搜索支持综合、作品、B 站与 YouTube 4 页签，搜索历史默认关闭，仅收录显式提交且通过隐私检查的关键词；详见 [UI 与音频库文档](docs/ui-and-library.md#phase-2c)。
 
 预编译 APK 见 [GitHub Releases](https://github.com/nanahoshi114/AudioPlayer/releases)（Android 发布标签以 `android-` 开头）。
 
@@ -33,7 +33,7 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 # 2. 构建 Debug APK（输出至 app/build/outputs/apk/debug/）
 ./gradlew :app:assembleDebug --no-configuration-cache
 
-# 3. 运行 JVM 单元测试（121 个测试类）
+# 3. 运行 JVM 单元测试（158 个测试类）
 ./gradlew :app:testDebugUnitTest --no-configuration-cache
 ```
 
@@ -58,6 +58,25 @@ cd Android
 - **Compose UI 能力**：
   - 播放页与字幕阅读器（B01–B10 / F12）：统一「更多」菜单与返回所属作品/视频/目录、高危管理分层、响应式内联/紧凑弹窗调轴、桌面字幕开关与锁定时常驻解锁入口、B 站分 P 字幕徽标与绑定、长按字幕快捷书签、`MainShell` 底栏与 `MiniPlayer` 解耦（二级浏览页保留独立迷你播放条）。
   - 音频库、列表与个人资产（B11–B19 / F18）：作品默认收听目录与祖先面包屑、搜索分组卡片内联命中直达、`PlaylistPickDialog` 新建并加入与空歌单直接加歌、底栏「列表」短标签与系统集合/双区管理、`MineScreen` 只读个人资产中心 + 独立 `AccountSettingsScreen`、DLsite 已购状态筛选与批量缓存进度、B 站收藏分 P 进度与临时试听、作品内非破坏性隐藏/恢复与混选范围计划，详见 [UI 与音频库文档](docs/ui-and-library.md#g2)。
+
+## Phase 3A（播控体验与字幕效率）
+
+播放服务与界面已完整落地 `C01 / C02 / C03 / C05 / C11`（沿用 Room v27）：支持 A–B 区间循环（快捷栏、进度条高亮标记与调音弹层）、离线字幕曲内/作品/全库检索高亮跳转、字幕单句/多句片段收藏与纯文本脱敏导出、睡眠定时睡前锚点快速回溯（横幅与定时弹窗）及播放页封面区专属下滑收起手势。字幕库检索排除隐藏曲目；末句没有结束时间时按曲长保存，曲长未知则保存为时间点。接口与隐私边界见[播放与音频库说明](docs/ui-and-library.md#phase-3a)。
+
+## Phase 3B（响度增强、暂停回退、多来源恢复与综合搜索）
+
+在沿用 Room v27、零数据库迁移的前提下，已完整落地 `C04 / C06 / C07 / C08`：
+
+- **响度增强（C04）与暂停回退（C06）**：在播放页 `AudioTuningSheet` 与「设置 → 播放调优」提供持久开关与参数选择（响度增强默认关闭、`0..+12 dB`，仅作用于音轨音效不修改系统音量；暂停回退默认关闭、`3 / 5 / 8 / 10 秒`，仅对 ≥ 3 分钟曲目暂停 ≥ 5 秒后生效，不触发于试听模式且不越过 A-B 起点），`PlayerQuickBar` 调音胶囊同步高亮生效状态。
+- **可信多来源失败恢复（C07）**：播放失败横幅按优先级提供本地副本直切、其他来源候选（显式弹窗确认来源、作品/曲目、时长差与跨版本提示，绝不静默切换）及所属作品跳转。
+- **综合多来源搜索（C08）**：在线搜索顶部扩展为 4 页签（`综合 / 作品 / B 站 / YouTube`），「综合」页支持 `"all"` 范围搜索历史、三分区独立加载/重试与前 5 条预览（B 站多 P 必选分 P 不盲播 P1、YouTube 沿用零凭证播放），各区「查看全部」以单次可消费交接跳转至对应目标页签；详见[播放与音频库说明](docs/ui-and-library.md#phase-3b)。
+
+## Phase 3C（白名单迁移包与临时听写缓存）
+
+在沿用 Room v27、零数据库迁移的前提下，已完整落地 `C09 / C10`：
+
+- **白名单数据导出与导入迁移（C09）**：「设置 → 数据与迁移」支持通过系统 SAF 导出 / 导入 `audioplayer-backup`（Schema v1，上限 16 MB）JSON 迁移包，仅包含自建播放列表、收听进度、书签、字幕偏移、作品偏好、喜欢/稍后听与隐藏条目，严禁导出账号凭证、Cookie、API Key、剪贴板、本地音频或临时媒体地址；最近播放与搜索历史默认不导出、导入预览中亦默认不勾选，合并按时间戳防旧覆盖新并汇报未入库跳过曲目数；详见[数据说明](docs/data-and-downloads.md#phase-3c)。
+- **未入库曲目临时音频听写（C10）**：在线未入库曲目（YouTube / B 站 / asmr.one / 支持分曲的 DLsite）在 `SubtitlePrepSheet` 默认提供「仅临时缓存生成（不入库）」与「加入音频库并下载后生成」二选一；临时音频仅存于 `cacheDir/temp_media/`（24 小时自动过期、单池上限 150 MB 且服从缓存上限、执行中字幕任务受保护），「清理缓存」页面同步展示临时听写缓存分项占用且绝不触碰 `filesDir`；详见[听写接口说明](docs/whisper-api.md#字幕后台任务)。
 
 ## 核心使用示例
 
@@ -84,7 +103,7 @@ cd Android
 
 源码位于 `Android/app/src/main/java/com/nanahoshi/audioplayer/`：
 
-- **根级入口**（`AppGraph.kt`、`AppNavHost.kt`、`AppRoutes.kt`、`MainShell.kt`）：`Application.onCreate` 手动依赖装配、四底栏（音频库/播放列表/在线搜索/我的，设置作为独立二级页由「我的」顶栏齿轮图标与底部「应用与设置」卡片进入）路由与全局弹层。
+- **根级入口**（`AppGraph.kt`、`AppNavHost.kt`、`AppRoutes.kt`、`MainShell.kt`）：`Application.onCreate` 手动依赖装配、四底栏（音频库/列表〔收藏与列表〕/在线搜索/我的，设置作为独立二级页由「我的」顶栏齿轮图标与底部「应用与设置」卡片进入）路由与全局弹层。
 - **`ui/`**：Jetpack Compose 页面与组件（音频库/作品页、播放列表、在线搜索、播放页、下载与任务、设置、剪贴板导入与主题）。
 - **`playback/`**：Media3 `PlaybackService`（`mediaPlayback` 前台服务）、混合队列事务、试听隔离与队列替换撤销、收听进度检查点、在线流解析及字幕加载与桌面字幕。
 - **`data/`**（含 `data/db/`）：仓储、加密凭证、后台任务服务（音频下载、字幕任务、模型下载 3 个 `dataSync` 前台服务）、Japanese ASMR 章节切分及 Room v27 本地库（显式迁移）。数据库不参与系统云备份和换机传输，本地歌单也不会自动迁移。
@@ -131,7 +150,7 @@ cd Android
 <summary>构建提示、模拟器测试与已知限制</summary>
 
 - **构建告警**：本机若使用 JDK 25，Kotlin 会提示回退到 JVM 24 目标，属正常提示而非错误。
-- **模拟器仪器测试**：本机可配合 headless `arm64-v8a` 模拟器运行 Room、迁移等 48 个仪器测试类（`class` 参数一次仅支持单个测试类；Compose UI 测试因旧版 Espresso 反射调用 `InputManager.getInstance()` 限制不可用）：
+- **模拟器仪器测试**：本机可配合 headless `arm64-v8a` 模拟器运行 Room、迁移等 53 个仪器测试类（`class` 参数一次仅支持单个测试类；Compose UI 测试因旧版 Espresso 反射调用 `InputManager.getInstance()` 限制不可用）：
 
 ```sh
 cd Android

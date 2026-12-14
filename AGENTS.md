@@ -39,12 +39,12 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 - 提交说明使用简短中文，前缀采用 `feats:`、`fix:` 或 `docs:`。
 - 正式 APK 由 Android Studio 签名输出至 `Android/app/release/app-release.apk`。
 - `Android/app/build/` 与 `Android/app/release/` 均不纳入版本控制。
-- 口令、Cookie、SESSDATA、refresh token 及完整临时媒体地址严禁写入日志、报错、提交说明或文档。
+- 口令、Cookie、SESSDATA、refresh token 及完整临时媒体地址严禁写入日志、报错、迁移包、提交说明或文档。
 - DLsite 试听请求（`fileKey` 为空）与 YouTube 媒体 CDN 请求严禁携带用户登录凭证。
 
 ### 3.2 数据库与身份
 
-- `AppDatabase` 当前版本 **25**，`exportSchema = false`；新装按实体建表，升级用显式 `MIGRATION_*`，不支持数据库降级。
+- `AppDatabase` 当前版本 **27**，`exportSchema = false`；新装按实体建表，升级用显式 `MIGRATION_*`，不支持数据库降级。
 - 新增可空列时，迁移 `ALTER TABLE ... ADD COLUMN` 禁设 SQL `DEFAULT`，实体字段禁设 `@ColumnInfo(defaultValue)`。
 - 修改曲目、作品、下载、队列或播放列表时保留曲目身份与字幕关联，禁止通过删除并重建曲目实现文件复用。
 - 作品填充与导入须串行执行、取锁后重判查重，并在同一事务提交目录与曲目，撞唯一索引不留残缺目录。
@@ -53,7 +53,7 @@ export GRADLE_USER_HOME="$HOME/.gradle"
 ### 3.3 存储、播放、剪贴板与网络
 
 - 区分「下载」（`filesDir`）与「缓存」（`cacheDir`）。
-- 「清理缓存」仅清理 `cacheDir`，绝不触碰 `filesDir` 中的下载、字幕或听写暂存。
+- 「清理缓存」仅清理 `cacheDir`（含未入库临时听写缓存 `cacheDir/temp_media/`，跳过活跃租约保护目录），绝不触碰 `filesDir` 中的下载、字幕或已入库听写暂存。
 - 外部 `content:` 或 `file:` 的 `localUri` 仅解除关联，禁止删除用户原文件及文件夹。
 - 禁止从音频库单独移除作品内部的曲目、文件或子文件夹（整部作品及含整部作品的普通父目录除外）。
 - 未入库内容使用 `PlayerClient.playQueueItem`；仅对 `track.id > 0` 的已入库曲目使用 `playTrack` 追加逻辑。

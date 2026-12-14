@@ -2,7 +2,7 @@
 
 ## 1. 导航、播放列表与通用交互
 
-- G1 接口：`showBottomNavBar` 与 `showMiniPlayer` 分开判断；后者另含已下载文件、下载、字幕任务、收藏、已购与 YouTube 列表。外壳暂用兼容入口 `showBottomDock`，尚未切换为独立播放条。`LibraryRepository.workReturnTarget` 仅从库中解析作品、视频或目录，不可定位时返回 null。
+- G1 接口：`showBottomNavBar` 与 `showMiniPlayer` 分开判断；后者另含已下载文件、下载、字幕任务、收藏、已购与 YouTube 列表。`MainShell` 直接分别调用 `showBottomNavBar` 与 `showMiniPlayer` 控制底栏和独立迷你播放条（`AppRoutes.showBottomDock` 仅作兼容别名）。`LibraryRepository.workReturnTarget` 仅从库中解析作品、视频或目录，不可定位时返回 null。
 
 - 试听期间不编辑正式队列。普通编辑等待数据库时若暂停或切歌，以最新播放位置和播放意图为准。撤销替换会恢复插播曲目的单曲循环临时抑制状态。
 - 继续收听区分普通文件夹、作品和 B 站分 P 视频；选中曲目无法读取时保留当前队列。B 站合集点击保留当前可见顺序，按视频编号和分 P 标识定位。
@@ -10,7 +10,7 @@
 - 文件夹、作品、多 P 与播放列表从选中的那一次出现开始播放，按显示来源过滤并重算索引；根目录单曲和跨目录搜索命中插入下一首。DLsite 试听不带已购文件键。
 - 开启进度记录时，音频库按最后播放时间提供最多三部未听完且能定位到库内曲目的作品；作品页按当前来源定位上次目录和曲目。此功能不读取最近播放历史。
 
-- 底栏精简为四个主 Tab：音频库（`library`）、播放列表（`playlists`）、在线搜索（`online`）、我的（`mine`），采用 Filled / Outlined 双态图标。设置页（`settings`）独立为二级页面，从「我的」主顶栏右上角设置图标或页面底部「应用与设置」卡片进入（底部卡片另提供「主题与颜色」与「已下载文件」直达入口）。音频库作品页（`library/work/{folderId}`）、在线作品详情（`online/work/{sourceId}`）、自建播放列表详情（`playlist/{id}`）、B 站分 P 页（`library/bilibili/{folderId}`）、在线 B 站合集／系列详情（`bilibili/collection?ref={ref}`）及已收藏 B 站合集／系列详情（`bilibili/collection/saved/{playlistId}`）保留底栏及播放条、隐藏主顶栏；其余独立功能页（含设置及其子页）隐藏主顶栏和底栏。
+- 底栏精简为四个主 Tab：音频库（`library`）、列表（`playlists`，顶栏标题「收藏与列表」）、在线搜索（`online`）、我的（`mine`），采用 Filled / Outlined 双态图标。设置页（`settings`）独立为二级页面，从「我的」主顶栏右上角设置图标或页面底部「应用与设置」卡片进入（底部卡片另提供「主题与颜色」与「已下载文件」直达入口）。音频库作品页（`library/work/{folderId}`）、在线作品详情（`online/work/{sourceId}`）、自建播放列表详情（`playlist/{id}`）、B 站分 P 页（`library/bilibili/{folderId}`）、在线 B 站合集／系列详情（`bilibili/collection?ref={ref}`）及已收藏 B 站合集／系列详情（`bilibili/collection/saved/{playlistId}`）保留底栏及播放条、隐藏主顶栏；其余独立功能页（含设置及其子页）隐藏主顶栏和底栏。
 - 上述作品／视频／合集详情页与播放页（`now`）均启用顶部 `edge-to-edge`（`isEdgeToEdgeTopRoute`）：其中详情页由 `ImmersiveWorkScaffold` + `ImmersiveTopBar` 随滚动渐显顶栏标题与底色，播放页则使用双径向光晕与透明顶栏／嵌入式 `SubtitleReader` 顶栏。
 - 未入库内容使用 `PlayerClient.playQueueItem`；仅对 `track.id > 0` 的已入库曲目使用 `playTrack` 追加逻辑。
 - 播放列表含自建列表及本地收藏的 B 站合集／系列（首次读取来源后开放点击，分别进入 `playlist/{id}` 与 `bilibili/collection/saved/{playlistId}`）：
@@ -43,7 +43,7 @@
 
 ## 4. 在线搜索通用与剪贴板导入
 
-- 在线搜索来源顺序为「作品 / B 站 / YouTube」，各自保留输入、结果与滚动位置；提交新查询（含相同条件）、改筛选或排序时重置分页与回顶（作品搜索同时展开折叠栏），追加分页、切来源和详情返回保留位置，旧响应不得覆盖新查询；在线入库统一放入音频库根目录。
+- 在线搜索来源顺序为「综合 / 作品 / B 站 / YouTube」（`OnlineSearchSource` 对应 `sourceScope` 为 `all / works / bilibili / youtube`），各自保留输入、结果与滚动位置；提交新查询（含相同条件）、改筛选或排序时重置分页与回顶（作品搜索同时展开折叠栏），追加分页、切来源和详情返回保留位置，旧响应不得覆盖新查询；在线入库统一放入音频库根目录。
 - `MainActivity` 每次进入前台仅在 `RESUMED` 且窗口有焦点后读取一次剪贴板；Activity 级 `ClipboardImportViewModel` 保留旋转期间预览和导入状态。
 - 剪贴板识别优先级：明确视频链接 > Japanese ASMR 文章链接及标题中编号 > 带 RJ 前缀编号 > 独立 BV 号 > 纯数字候选（连续 6 位或 `01` 开头连续 8 位）。纯数字候选先出底部不显示数字的「查找作品」提示，点击后才开始查询，关闭或超时记为已处理；明确编号与视频链接直接后台查询。
 - 仅解析文本和 HTTP(S) URI，禁止打开 `content:` URI、禁止执行 Intent、禁止记录原文、禁止清空用户剪贴板；`clipboard_import` 偏好仅存候选类型、身份与复制时间的 SHA-256 摘要（API 26 以下按类型和身份去重）。
@@ -103,7 +103,7 @@ Phase 2C（`B20–B26`）Core 与 Compose UI 已全部接入上线，全部接�
 
 ### B24：OnlineSearchViewModel
 
-- `searchHistory: StateFlow<List<SearchHistoryEntity>>`、`searchHistoryEnabled: StateFlow<Boolean>`；`selectSearchSource(source: OnlineSearchSource)` 已与当前来源同步。sourceScope 依次为 works / bilibili / youtube。隐私设置用 graph.privacyPreferences.setSearchHistoryEnabled(enabled)。
+- `searchHistory: StateFlow<List<SearchHistoryEntity>>`、`searchHistoryEnabled: StateFlow<Boolean>`；`selectSearchSource(source: OnlineSearchSource)` 已与当前来源同步。`sourceScope` 依次为 `all / works / bilibili / youtube`。隐私设置用 `graph.privacyPreferences.setSearchHistoryEnabled(enabled)`。
 - `recordExplicitSearch(source: OnlineSearchSource, query: String)` 已接三处提交回调，不要在 applyQuery、PendingOnlineSearch、筛选、分页或切换来源时补写。`clearSearchHistory()` 清全部来源；`resetAsmrBlockingFilters()` 恢复 MANIAX / null / false，保留其他条件并刷新一次。applyQuery 按类型和 genreId（缺省时用去首尾空白的名称）去重，保留首项并同步草稿。
 
 ### B25：作品页 LibraryViewModel
@@ -115,3 +115,28 @@ Phase 2C（`B20–B26`）Core 与 Compose UI 已全部接入上线，全部接�
 ### B26：ui.settings
 
 `whisperSetupPath(model: String): WhisperSetupPath`：SenseVoice / Parakeet → ON_DEVICE，Qwen3-ASR → SELF_HOSTED_LAN，其余 → CLOUD。仅用于设置分组，不能替代真实端点判定、局域网权限和云端上传确认。
+
+## Phase 3A
+
+Phase 3A（`C01 / C02 / C03 / C05 / C11`）核心与 Compose UI 已全部接入：
+
+- C01：`abLoopState` 以队列发生项为单位，依次标记 A、B、清除。片段至少 500 ms；50 ms 主线程轮询，跳回后冷却 200 ms。主动切换媒体清除，自动跨曲时尝试跳回原发生项；快速重复到达曲末或起点失效时清除循环。书签、检索和睡前回溯跳至区间外时清除循环，暂停只停轮询。循环消耗的 ENDED 不写完成进度。不是采样级循环。界面通过 `PlayerQuickBar` 快捷按钮、`SeekBar` 轨道起止标记与紧凑状态条（未设 A 零额外高度）及 `AudioTuningSheet` 分区控制。
+- C05：正式播放启动有效定时时保存起点，只有自然到期才提示。试听不覆盖起点。独立偏好排除备份与设备迁移；含定位信息的键仅保存摘要，恢复时从队列或库匹配，无法反推原路径。恢复或关闭提示后仍保留起点。界面在 `SleepNoticeBanner` 与 `SleepTimerDialog` 内均提供一键回溯入口。
+- C02：播放器与库的 `searchLibrarySubtitles` 是挂起函数，由通用 `SubtitleSearchSheet` 负责 300 ms 防抖、取消与范围切换（当前作品 / 全部本地字幕）。只读本地文件、授权 URI、生成字幕和离线副本，不调用在线回退；手动绑定不可读时不回退到其他字幕。检索按作品过滤隐藏曲目，跳转前重新检查；被后续选择取代的请求不提示不可用。每轨最多 5 条、总计 80 条。结果已应用偏移，勿再次叠加。高亮区间为 UTF-16 闭区间。`SubtitleReader` 内同步提供曲内内联搜索与「搜全库」入口，`LibraryWorkScreen` 顶栏菜单提供「搜索字幕」。
+- C03：片段摘录按时间与显示语言排列，最多 600 个 UTF-16 单元。无有效结束时间的片段以曲长为终点，曲长未知或不晚于起点时保存为时间点。`SubtitleReader` 长按字幕行支持单句收藏、A-B 循环与多句片段选择。`BookmarksSheet` 与 `PlaylistScreens` 书签区兼容区间徽章、备注编辑（`BookmarkEditDialog`）、区间书签 A-B 循环与纯文本导出（`BookmarkExportDialog`，仅复制或系统分享脱敏文本，疑含地址、路径、凭证的整行会被过滤）。书签跳转仍定位起点，不自动开启 A–B。
+- C11：下滑判定使用正向像素和像素/秒；距离达标或满足最小拖动距离且向下速度达标即可关闭。阻尼只用于视觉位移，阈值由界面提供。手势仅挂载于 `NowPlayingScreen` 封面视图分支，不挂载到 `SubtitleReader`，任一弹层/弹窗打开时禁用，并遵循 `LocalReduceMotion`。
+
+## Phase 3B
+
+Phase 3B（`C04 / C06 / C07 / C08`）核心与 Compose UI 已全部接入（沿用 Room v27，零数据库迁移）：
+
+- **C04 响度增强 & C06 暂停回退**：通过 `PlayerViewModel.playbackTuning` / `SettingsViewModel.playbackTuning` 读写 `PlaybackTuningPreferences`（`loudnessBoostEnabled` 默认关、`loudnessBoostLevelMb` 范围 `0..1200` mB 即 `0..+12 dB`；`pauseRewindEnabled` 默认关、`pauseRewindSeconds` 选项 `3 / 5 / 8 / 10` 秒）。`AudioTuningSheet` 与 `SettingsScreen`「播放调优」分区同步展示开关、档位与边界说明（响度增强不改系统音量；暂停回退仅在曲长 ≥ 3 分钟且暂停 ≥ 5 秒后恢复时触发，试听模式不触发且不越过 A-B 起点），`PlayerQuickBar` 调音胶囊在任一调优项开启时高亮。
+- **C07 可信多来源失败恢复**：`NowPlayingScreen` 订阅 `PlayerViewModel.recoveryPlan`，在 `PlaybackErrorBanner` 中按优先级呈现 `LocalCopy`（一键切本地副本）、`AltSourceTrack`（点击打开显式确认 `AlertDialog` 展示来源、作品/曲目标题、时长差与 `!sameVersion` 跨版本警示，确认后才调用 `applyRecoveryOption`，绝不静默切换）及 `OpenWorkDetails`（跳转所属作品页），并支持忽略恢复计划与重试当前项；确认弹窗打开时禁用封面下滑收起手势。
+- **C08 综合多来源搜索**：`OnlineSearchSource` 扩展为 4 项（`ALL("all") / WORKS / BILIBILI / YOUTUBE`），顶部 `SegmentedTabBar` 展示 4 页签。`ALL` 页由 `AggregatedOnlineSearchViewModel` 驱动，共用 `SearchField` 与 `"all"` 范围 `SearchHistoryBar`（受隐私开关与 `SearchHistoryAdmission` 约束），结果严格按 `WORKS / BILIBILI / YOUTUBE` 三分区隔离展示（每区独立 `Idle / Loading / Empty / Error + 重试 / Success` 最多 5 条预览，绝不混排）：作品点击直达作品详情；B 站点击先调 `inspectBilibili(bvid)`，单 P 直播、多 P 弹出分 P 选择弹窗（绝不盲播 P1）、不可用提示失败；YouTube 点击复用 `QueuePlayable` 零凭证单曲插播；各区「查看全部」调用 `handoff(section)` 并通过单次可消费 `SearchHandoffQuery(token, source, query)` 切换至目标页签执行查询，返回或手动切页不重复触发。
+
+## Phase 3C
+
+Phase 3C（`C09 / C10`）核心与 Compose UI 已全部接入（沿用 Room v27，零数据库迁移）：
+
+- **C09 数据与迁移（`SettingsScreen` / `SettingsViewModel`）**：「设置 → 数据与迁移」提供「导出迁移包」与「导入迁移包」入口，经 SAF `CreateDocument`（默认文件名 `audioplayer-backup-yyyyMMdd.json`）与 `OpenDocument` 读写 JSON。导出前弹出确认窗声明白名单范围与零凭证/零本地音频保证，并提供默认关闭的「同时导出最近播放与搜索历史」复选框；导入先经 `readAndInspectUri` 单次流式解码校验并展示导出时间、平台及各分类条数预览弹窗，仅当 `preview.hasPrivacyData` 为真时呈现默认关闭的隐私历史导入复选框，确认后调用 `importBundle` 合并并弹窗汇报合并条数及 `skippedPlaylistItems`。全程以 `exportingBackup` / `importingBackup` 防重复提交，并通过 `graph.showError` 安全呈现 `PortableBackupException`。
+- **C10 临时听写缓存模式与缓存分项（`SubtitlePrepSheet` / `CacheScreen`）**：当 `readiness.needsLibrarySave && readiness.supportsTempMedia` 时，`SubtitlePrepSheet` 展示二选一单选卡（默认选中「仅临时缓存生成（不入库）」，隐藏入库/下载与 DLsite 下载方式卡、保留云端上传确认，提交 `SubtitlePrepOperation.TEMP_MEDIA_ONLY` + `tempMediaConfirmed = true`；切换至「加入音频库并下载后生成」则恢复原有确认流程）。`CacheViewModel` 与 `CacheSettingsBody` 在刷新、调整上限与清理时同步统计 `graph.tempMedia.usageBytes()` 并在存储卡片中展示临时听写缓存分项占用与 24 小时清理边界。
