@@ -115,17 +115,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.data.BedtimeAnchor
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import com.nanahoshi.audioplayer.playback.AbLoopState
 import com.nanahoshi.audioplayer.playback.ChannelMode
 import com.nanahoshi.audioplayer.playback.ChannelStatus
+import com.nanahoshi.audioplayer.playback.PlaybackTuning
 import com.nanahoshi.audioplayer.playback.PlayerUiState
 import com.nanahoshi.audioplayer.playback.SleepTimerState
 import com.nanahoshi.audioplayer.data.db.UserBookmarkEntity
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.HorizontalDivider
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.BookmarkEditDialog
 import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import java.util.Locale
 import kotlin.math.abs
@@ -187,6 +194,8 @@ internal fun SleepTimerDialog(
     remainingMs: Long? = null,
     hasChapters: Boolean = false,
     onCancelTimer: (() -> Unit)? = null,
+    bedtimeAnchor: BedtimeAnchor? = null,
+    onRestoreBedtimeAnchor: (() -> Unit)? = null,
 ) {
     var customExpanded by remember { mutableStateOf(false) }
     var minutes by remember { mutableStateOf("") }
@@ -244,6 +253,59 @@ internal fun SleepTimerDialog(
                             leadingIcon = Icons.Default.Close,
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
                         )
+                    }
+                }
+                if (bedtimeAnchor != null && onRestoreBedtimeAnchor != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.player_bedtime_anchor_card_title),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = bedtimeAnchor.titleSnapshot.ifBlank {
+                                        stringResource(R.string.player_now_playing)
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                LabelBadge(
+                                    text = formatDuration(bedtimeAnchor.positionMs),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                AppOutlinedButton(
+                                    text = stringResource(R.string.player_bedtime_anchor_restore),
+                                    onClick = {
+                                        onRestoreBedtimeAnchor()
+                                        onDismiss()
+                                    },
+                                    compact = true,
+                                )
+                            }
+                        }
                     }
                 }
                 FlowRow(
@@ -345,6 +407,18 @@ internal fun SleepTimerDialog(
 
 private val sleepTimerPresets = listOf(15, 30, 45, 60)
 private val playbackSpeedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+internal val loudnessBoostPresetMbs = listOf(0, 300, 600, 900, 1200)
+internal val pauseRewindSecondOptions = listOf(3, 5, 8, 10)
+
+@Composable
+internal fun formatLoudnessGainDb(levelMb: Int): String {
+    val db = (levelMb.coerceIn(0, 1200) / 100f).roundToInt()
+    return if (db <= 0) {
+        stringResource(R.string.player_loudness_boost_gain_zero)
+    } else {
+        stringResource(R.string.player_loudness_boost_gain_plus, db)
+    }
+}
 
 internal fun formatSpeedShort(speed: Float): String {
     val rounded = (speed * 100f).roundToInt() / 100f
@@ -366,6 +440,15 @@ internal fun AudioTuningSheet(
     channelStatus: ChannelStatus,
     onChannelModeChange: (ChannelMode) -> Unit,
     onDismiss: () -> Unit,
+    abLoop: AbLoopState = AbLoopState(),
+    onSetAbLoopA: () -> Unit = {},
+    onSetAbLoopB: () -> Unit = {},
+    onClearAbLoop: () -> Unit = {},
+    playbackTuning: PlaybackTuning = PlaybackTuning(),
+    onLoudnessBoostEnabledChange: (Boolean) -> Unit = {},
+    onLoudnessBoostLevelMbChange: (Int) -> Unit = {},
+    onPauseRewindEnabledChange: (Boolean) -> Unit = {},
+    onPauseRewindSecondsChange: (Int) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -491,11 +574,161 @@ internal fun AudioTuningSheet(
                     }
                 }
             }
+            HorizontalDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = playbackTuning.loudnessBoostEnabled,
+                        role = Role.Switch,
+                        onValueChange = onLoudnessBoostEnabledChange,
+                    ),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.player_loudness_boost),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (playbackTuning.loudnessBoostEnabled) {
+                        Text(
+                            text = formatLoudnessGainDb(playbackTuning.loudnessBoostLevelMb),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Switch(
+                    checked = playbackTuning.loudnessBoostEnabled,
+                    onCheckedChange = null,
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                loudnessBoostPresetMbs.forEach { presetMb ->
+                    AppFilterChip(
+                        selected = playbackTuning.loudnessBoostLevelMb == presetMb,
+                        enabled = playbackTuning.loudnessBoostEnabled,
+                        onClick = { onLoudnessBoostLevelMbChange(presetMb) },
+                        label = formatLoudnessGainDb(presetMb),
+                    )
+                }
+            }
+            Slider(
+                value = playbackTuning.loudnessBoostLevelMb.coerceIn(0, 1200).toFloat(),
+                onValueChange = { raw ->
+                    val snapped = ((raw / 100f).roundToInt() * 100).coerceIn(0, 1200)
+                    onLoudnessBoostLevelMbChange(snapped)
+                },
+                enabled = playbackTuning.loudnessBoostEnabled,
+                valueRange = 0f..1200f,
+                steps = 11,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(R.string.player_loudness_boost_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = playbackTuning.pauseRewindEnabled,
+                        role = Role.Switch,
+                        onValueChange = onPauseRewindEnabledChange,
+                    ),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.player_pause_rewind),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Switch(
+                    checked = playbackTuning.pauseRewindEnabled,
+                    onCheckedChange = null,
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                pauseRewindSecondOptions.forEach { sec ->
+                    AppFilterChip(
+                        selected = playbackTuning.pauseRewindSeconds == sec,
+                        enabled = playbackTuning.pauseRewindEnabled,
+                        onClick = { onPauseRewindSecondsChange(sec) },
+                        label = stringResource(R.string.player_pause_rewind_seconds_option, sec),
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.player_pause_rewind_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider()
+            Text(
+                text = stringResource(R.string.player_ab_loop),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            val abStatusText = when {
+                abLoop.isActive && abLoop.pointAMs != null && abLoop.pointBMs != null -> stringResource(
+                    R.string.player_ab_loop_range,
+                    formatDuration(abLoop.pointAMs),
+                    formatDuration(abLoop.pointBMs),
+                )
+                abLoop.hasA && abLoop.pointAMs != null -> stringResource(
+                    R.string.player_ab_loop_point_a,
+                    formatDuration(abLoop.pointAMs),
+                )
+                else -> stringResource(R.string.player_ab_loop_inactive)
+            }
+            Text(
+                text = abStatusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (abLoop.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_ab_loop_set_a),
+                    onClick = onSetAbLoopA,
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_ab_loop_set_b),
+                    onClick = onSetAbLoopB,
+                    enabled = abLoop.hasA,
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_ab_loop_clear),
+                    onClick = onClearAbLoop,
+                    enabled = abLoop.hasA || abLoop.isActive,
+                    destructive = true,
+                )
+            }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun BookmarksSheet(
     contentKey: String?,
@@ -505,9 +738,13 @@ internal fun BookmarksSheet(
     onAddBookmark: (note: String) -> Unit,
     onDeleteBookmark: (Long) -> Unit,
     onDismiss: () -> Unit,
+    onEditBookmark: (Long, String) -> Unit = { _, _ -> },
+    onAbLoopBookmark: ((Long, Long) -> Unit)? = null,
+    onExportBookmarks: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var note by remember(contentKey) { mutableStateOf("") }
+    var editingBookmark by remember { mutableStateOf<UserBookmarkEntity?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -516,6 +753,18 @@ internal fun BookmarksSheet(
             title = stringResource(R.string.player_bookmarks),
             onDismiss = onDismiss,
             showDivider = false,
+            trailing = if (bookmarks.isNotEmpty() && onExportBookmarks != null) {
+                {
+                    AppOutlinedButton(
+                        text = stringResource(R.string.bookmark_export_action),
+                        onClick = onExportBookmarks,
+                        compact = true,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                }
+            } else {
+                null
+            },
         )
         Column(
             modifier = Modifier
@@ -576,15 +825,28 @@ internal fun BookmarksSheet(
                         .heightIn(max = 420.dp),
                 ) {
                     items(bookmarks, key = { it.id }) { bookmark ->
+                        val endMs = bookmark.endPositionMs?.takeIf { it > bookmark.positionMs }
+                        val badgeText = if (endMs != null) {
+                            stringResource(
+                                R.string.bookmark_range_badge,
+                                formatDuration(bookmark.positionMs),
+                                formatDuration(endMs),
+                            )
+                        } else {
+                            formatDuration(bookmark.positionMs)
+                        }
+                        val excerptText = bookmark.subtitleExcerpt?.takeIf { it.isNotBlank() && bookmark.note.isNotBlank() }
+                        val showAbButton = endMs != null && onAbLoopBookmark != null
                         ListItem(
                             headlineContent = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                FlowRow(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     LabelBadge(
-                                        text = formatDuration(bookmark.positionMs),
-                                        color = MaterialTheme.colorScheme.primary,
+                                        text = badgeText,
+                                        color = if (endMs != null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                                     )
                                     val titleText = bookmark.note.takeIf { it.isNotBlank() }
                                         ?: bookmark.subtitleExcerpt?.takeIf { it.isNotBlank() }
@@ -597,25 +859,47 @@ internal fun BookmarksSheet(
                                     }
                                 }
                             },
-                            supportingContent = bookmark.subtitleExcerpt
-                                ?.takeIf { it.isNotBlank() && bookmark.note.isNotBlank() }
-                                ?.let { excerpt ->
-                                    {
-                                        Text(
-                                            text = excerpt,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            supportingContent = if (excerptText != null || showAbButton) {
+                                {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (excerptText != null) {
+                                            Text(
+                                                text = excerptText,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (endMs != null && onAbLoopBookmark != null) {
+                                            AppOutlinedButton(
+                                                text = stringResource(R.string.bookmark_ab_loop),
+                                                onClick = {
+                                                    onAbLoopBookmark(bookmark.positionMs, endMs)
+                                                    onDismiss()
+                                                },
+                                                compact = true,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { editingBookmark = bookmark }) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = stringResource(R.string.a11y_bookmark_edit),
                                         )
                                     }
-                                },
-                            trailingContent = {
-                                IconButton(onClick = { onDeleteBookmark(bookmark.id) }) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = stringResource(R.string.a11y_player_delete_bookmark),
-                                    )
+                                    IconButton(onClick = { onDeleteBookmark(bookmark.id) }) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.a11y_player_delete_bookmark),
+                                        )
+                                    }
                                 }
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -629,6 +913,16 @@ internal fun BookmarksSheet(
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+    editingBookmark?.let { target ->
+        BookmarkEditDialog(
+            initialNote = target.note,
+            onSave = { updated ->
+                onEditBookmark(target.id, updated)
+                editingBookmark = null
+            },
+            onDismiss = { editingBookmark = null },
+        )
     }
 }
 

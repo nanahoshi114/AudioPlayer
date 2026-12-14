@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
@@ -45,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +59,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -153,10 +157,17 @@ internal fun PlayerApp(
     val context = LocalContext.current
     val graph = remember(context) { (context.applicationContext as AudioPlayerApplication).graph }
     val queueUndoEvent by graph.player.queueUndoEvent.collectAsStateWithLifecycle()
+    val queueSheetVisible by graph.player.queueSheetVisible.collectAsStateWithLifecycle()
     val queueSwitchedMessage = stringResource(R.string.player_queue_switched)
     val queueUndoAction = stringResource(R.string.player_queue_undo)
-    LaunchedEffect(queueUndoEvent?.token) {
-        val event = queueUndoEvent ?: return@LaunchedEffect
+    LaunchedEffect(queueUndoEvent?.token, queueSheetVisible) {
+        val event = queueUndoEvent
+        if (event == null || queueSheetVisible) {
+            if (snackbar.currentSnackbarData?.visuals?.message == queueSwitchedMessage) {
+                snackbar.currentSnackbarData?.dismiss()
+            }
+            return@LaunchedEffect
+        }
         snackbar.currentSnackbarData?.dismiss()
         val result = snackbar.showSnackbar(
             message = queueSwitchedMessage,
@@ -209,54 +220,65 @@ internal fun PlayerApp(
         LocalTopBarOverride provides topBarOverride,
         LocalActiveTopBarOwner provides activeTopBarOwner,
     ) {
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            MainTopBar(
-                visible = showTopBar,
-                showSettingsAction = route == Routes.Mine,
-                motion = motion,
-                title = title,
-                topBarOverride = topBarOverride,
-                activeTopBarOwner = activeTopBarOwner,
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            snackbarHost = { if (route != Routes.NowPlaying) SnackbarHost(snackbar) },
+            topBar = {
+                MainTopBar(
+                    visible = showTopBar,
+                    showSettingsAction = route == Routes.Mine,
+                    motion = motion,
+                    title = title,
+                    topBarOverride = topBarOverride,
+                    activeTopBarOwner = activeTopBarOwner,
+                    navController = navController,
+                )
+            },
+            bottomBar = {
+                MainBottomDock(
+                    showMiniPlayer = showMini,
+                    showNavBar = showNavBar,
+                    motion = motion,
+                    navController = navController,
+                    activeGraph = activeGraph,
+                )
+            },
+        ) { padding ->
+            val hostPadding = if (isEdgeToEdgeTopRoute(route)) {
+                val direction = LocalLayoutDirection.current
+                PaddingValues(
+                    start = padding.calculateStartPadding(direction),
+                    top = 0.dp,
+                    end = padding.calculateEndPadding(direction),
+                    bottom = padding.calculateBottomPadding(),
+                )
+            } else {
+                padding
+            }
+            AppNavHost(
                 navController = navController,
-            )
-        },
-        bottomBar = {
-            MainBottomDock(
-                showMiniPlayer = showMini,
-                showNavBar = showNavBar,
+                hostPadding = hostPadding,
                 motion = motion,
-                navController = navController,
-                activeGraph = activeGraph,
+                onlineSource = onlineSource,
+                onOnlineSourceChange = { onlineSource = it },
+                pendingOnlineSearch = pendingOnlineSearch,
+                onConsumeOnlineSearch = { id -> if (pendingOnlineSearch?.id == id) pendingOnlineSearch = null },
+                openOnlineSearch = { create -> openOnlineSearch(create) },
+                clipboardController = clipboardController,
+                onManualImport = clipboardImport::submitManualInput,
+                offlineHubRequestToken = offlineHubRequestToken,
             )
-        },
-    ) { padding ->
-        val hostPadding = if (isEdgeToEdgeTopRoute(route)) {
-            val direction = LocalLayoutDirection.current
-            PaddingValues(
-                start = padding.calculateStartPadding(direction),
-                top = 0.dp,
-                end = padding.calculateEndPadding(direction),
-                bottom = padding.calculateBottomPadding(),
-            )
-        } else {
-            padding
         }
-        AppNavHost(
-            navController = navController,
-            hostPadding = hostPadding,
-            motion = motion,
-            onlineSource = onlineSource,
-            onOnlineSourceChange = { onlineSource = it },
-            pendingOnlineSearch = pendingOnlineSearch,
-            onConsumeOnlineSearch = { id -> if (pendingOnlineSearch?.id == id) pendingOnlineSearch = null },
-            openOnlineSearch = { create -> openOnlineSearch(create) },
-            clipboardController = clipboardController,
-            onManualImport = clipboardImport::submitManualInput,
-            offlineHubRequestToken = offlineHubRequestToken,
-        )
+        if (route == Routes.NowPlaying) {
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = TopAppBarDefaults.TopAppBarExpandedHeight),
+            )
+        }
     }
     }
     }

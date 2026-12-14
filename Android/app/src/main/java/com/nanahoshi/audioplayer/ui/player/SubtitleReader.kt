@@ -76,11 +76,13 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.Subtitles
@@ -105,6 +107,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -125,6 +128,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -150,11 +154,15 @@ import com.nanahoshi.audioplayer.playback.indexAt
 import com.nanahoshi.audioplayer.playback.line
 import com.nanahoshi.audioplayer.playback.playbackProgress
 import com.nanahoshi.audioplayer.playback.playbackSeekPosition
+import com.nanahoshi.audioplayer.playback.resolveCueEndMs
+import com.nanahoshi.audioplayer.playback.searchSubtitleCues
 import com.nanahoshi.audioplayer.playback.textAt
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.BookmarkEditDialog
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DeleteSubtitleLanguageDialog
@@ -166,6 +174,7 @@ import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.SourceBadge
 import com.nanahoshi.audioplayer.ui.components.formatDuration
+import com.nanahoshi.audioplayer.ui.components.highlightSubtitleText
 import com.nanahoshi.audioplayer.ui.components.pressScale
 import com.nanahoshi.audioplayer.ui.components.rememberLocalNetworkAccess
 import com.nanahoshi.audioplayer.ui.theme.LocalDarkTheme
@@ -206,6 +215,10 @@ internal fun SubtitleReader(
     onAdjustOffset: (Long) -> Unit = {},
     onResetOffset: () -> Unit = {},
     onBookmarkCue: (SubtitleCue) -> Unit = {},
+    onBookmarkClip: (List<SubtitleCue>, String) -> Unit = { _, _ -> },
+    onAbLoopRange: (Long, Long) -> Unit = { _, _ -> },
+    onOpenLibrarySearch: ((String) -> Unit)? = null,
+    trackDurationMs: Long = 0L,
     whisperJob: WhisperJobEntity? = null,
     whisperProgress: TaskProgressSnapshot? = null,
     onStopWhisper: () -> Unit = {},
@@ -244,6 +257,59 @@ internal fun SubtitleReader(
     var styleDialog by remember(mediaId) { mutableStateOf(false) }
     var manageDialog by remember(mediaId) { mutableStateOf(false) }
     var offsetBarExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable(mediaId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(mediaId) { mutableStateOf("") }
+    var matchCursor by remember(mediaId) { mutableIntStateOf(0) }
+    var lineActionIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
+    var clipAnchorIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
+    var clipEndIndex by remember(mediaId) { mutableStateOf<Int?>(null) }
+    var pendingClipBookmark by remember(mediaId) { mutableStateOf<List<SubtitleCue>?>(null) }
+    val clipSelectionActive = clipAnchorIndex != null && cues.isNotEmpty()
+    val clipRange: IntRange? = if (clipSelectionActive) {
+        val a = clipAnchorIndex!!.coerceIn(0, cues.lastIndex)
+        val b = (clipEndIndex ?: a).coerceIn(0, cues.lastIndex)
+        minOf(a, b)..maxOf(a, b)
+    } else {
+        null
+    }
+    fun toggleSearchBar() {
+        val next = !searchExpanded
+        searchExpanded = next
+        if (next) {
+            offsetBarExpanded = false
+            clipAnchorIndex = null
+            clipEndIndex = null
+            lineActionIndex = null
+        }
+    }
+    fun toggleOffsetBar() {
+        val next = !offsetBarExpanded
+        offsetBarExpanded = next
+        if (next) {
+            searchExpanded = false
+            clipAnchorIndex = null
+            clipEndIndex = null
+            lineActionIndex = null
+        }
+    }
+    BackHandler(enabled = clipSelectionActive) {
+        clipAnchorIndex = null
+        clipEndIndex = null
+    }
+    BackHandler(enabled = !clipSelectionActive && searchExpanded) {
+        searchExpanded = false
+    }
+    val hasTranslation = cues.hasTranslation()
+    val effectiveMode = if (hasTranslation) displayMode else SubtitleDisplayMode.ORIGINAL
+    val searchMatches = remember(cues, searchQuery, searchExpanded, effectiveMode) {
+        if (searchExpanded && searchQuery.isNotBlank()) {
+            searchSubtitleCues(cues, searchQuery, effectiveMode)
+        } else {
+            emptyList()
+        }
+    }
+    val safeMatchCursor = if (searchMatches.isEmpty()) 0 else matchCursor.coerceIn(0, searchMatches.lastIndex)
+    val focusedMatchCueIndex = searchMatches.getOrNull(safeMatchCursor)?.cueIndex
     val reduce = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val scrolling = remember(follow) {
@@ -254,13 +320,18 @@ internal fun SubtitleReader(
             }
         }
     }
+    LaunchedEffect(searchMatches, safeMatchCursor, searchExpanded) {
+        if (!searchExpanded || searchMatches.isEmpty()) return@LaunchedEffect
+        val targetIndex = searchMatches[safeMatchCursor].cueIndex
+        follow.onUserScroll()
+        listState.centerOn(targetIndex, animated = !reduce)
+    }
     LaunchedEffect(anchor, cues, follow.following, mediaId) {
         if (!follow.following || anchor < 0) return@LaunchedEffect
         listState.centerOn(anchor, animated = placed && !reduce)
         placed = true
     }
     val regenerateAllowed = canRegenerate && !disabledByUser
-    val hasTranslation = cues.hasTranslation()
     val originalLabel = originalLanguageLabel?.takeIf { it.isNotBlank() }?.let {
         stringResource(R.string.player_original_with_lang, it)
     } ?: stringResource(R.string.player_japanese)
@@ -269,7 +340,6 @@ internal fun SubtitleReader(
     val languageInMenu = embedded && compactEmbedded && hasTranslation
     val hasManageActions = regenerateAllowed || hasManualBinding || canDeleteChinese || canDeleteOriginal || canDelete
     val hasMenu = languageInMenu || canSelectSubtitle || canAdjustOffset || cues.isNotEmpty() || hasManageActions
-    val effectiveMode = if (hasTranslation) displayMode else SubtitleDisplayMode.ORIGINAL
     val currentModeLabel = when (effectiveMode) {
         SubtitleDisplayMode.ORIGINAL -> originalLabel
         SubtitleDisplayMode.TRANSLATED -> chineseLabel
@@ -302,6 +372,82 @@ internal fun SubtitleReader(
             onDeleteOriginal = onDeleteOriginal,
             onDeleteGenerated = onDelete,
             onDismiss = { manageDialog = false },
+        )
+    }
+    lineActionIndex?.takeIf { it in cues.indices }?.let { idx ->
+        val cue = cues[idx]
+        val cueStartMs = cue.startMs.coerceAtLeast(0L)
+        val resolvedEndMs = resolveCueEndMs(cue.endMs, cueStartMs, trackDurationMs)
+        AlertDialog(
+            onDismissRequest = { lineActionIndex = null },
+            title = { Text(stringResource(R.string.subtitle_line_action_title)) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = cue.line(effectiveMode),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    AppTonalButton(
+                        text = stringResource(R.string.subtitle_line_bookmark),
+                        onClick = {
+                            lineActionIndex = null
+                            if (resolvedEndMs != null) {
+                                onBookmarkClip(listOf(cue), "")
+                            } else {
+                                onBookmarkCue(cue)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.subtitle_line_ab_loop),
+                        enabled = resolvedEndMs != null,
+                        onClick = {
+                            lineActionIndex = null
+                            if (resolvedEndMs != null) {
+                                onAbLoopRange(cueStartMs, resolvedEndMs)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.subtitle_line_select_clip),
+                        onClick = {
+                            lineActionIndex = null
+                            searchExpanded = false
+                            offsetBarExpanded = false
+                            clipAnchorIndex = idx
+                            clipEndIndex = idx
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                AppTextButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = { lineActionIndex = null },
+                )
+            },
+        )
+    }
+    pendingClipBookmark?.let { clipCues ->
+        BookmarkEditDialog(
+            initialNote = "",
+            title = stringResource(R.string.subtitle_clip_bookmark),
+            onSave = { note ->
+                onBookmarkClip(clipCues, note)
+                pendingClipBookmark = null
+                clipAnchorIndex = null
+                clipEndIndex = null
+            },
+            onDismiss = { pendingClipBookmark = null },
         )
     }
     if (compactEmbedded && offsetBarExpanded && canAdjustOffset) {
@@ -361,8 +507,21 @@ internal fun SubtitleReader(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (cues.isNotEmpty() && !compactEmbedded) {
+                    IconButton(onClick = ::toggleSearchBar) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = stringResource(R.string.a11y_subtitle_search_open),
+                            tint = if (searchExpanded) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
                 if (canAdjustOffset && !compactEmbedded) {
-                    IconButton(onClick = { offsetBarExpanded = !offsetBarExpanded }) {
+                    IconButton(onClick = ::toggleOffsetBar) {
                         Icon(
                             Icons.Default.Tune,
                             contentDescription = stringResource(R.string.a11y_subtitle_offset_toggle),
@@ -391,10 +550,12 @@ internal fun SubtitleReader(
                     onDismissMenu = { menu = false },
                     canSelectSubtitle = canSelectSubtitle,
                     canAdjustOffset = canAdjustOffset,
+                    showSearchOption = cues.isNotEmpty(),
                     showStyleOption = cues.isNotEmpty(),
                     hasManageActions = hasManageActions,
                     onSelectSubtitle = onSelectSubtitle,
-                    onToggleOffsetBar = { offsetBarExpanded = !offsetBarExpanded },
+                    onToggleSearch = ::toggleSearchBar,
+                    onToggleOffsetBar = ::toggleOffsetBar,
                     onOpenStyleDialog = { styleDialog = true },
                     onOpenManageDialog = { manageDialog = true },
                     languageOption = if (languageInMenu) {
@@ -415,8 +576,21 @@ internal fun SubtitleReader(
                 title = stringResource(R.string.player_subtitles),
                 onBack = onBack,
                 actions = {
+                    if (cues.isNotEmpty()) {
+                        IconButton(onClick = ::toggleSearchBar) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = stringResource(R.string.a11y_subtitle_search_open),
+                                tint = if (searchExpanded) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
                     if (canAdjustOffset) {
-                        IconButton(onClick = { offsetBarExpanded = !offsetBarExpanded }) {
+                        IconButton(onClick = ::toggleOffsetBar) {
                             Icon(
                                 Icons.Default.Tune,
                                 contentDescription = stringResource(R.string.a11y_subtitle_offset_toggle),
@@ -445,10 +619,12 @@ internal fun SubtitleReader(
                         onDismissMenu = { menu = false },
                         canSelectSubtitle = canSelectSubtitle,
                         canAdjustOffset = canAdjustOffset,
+                        showSearchOption = cues.isNotEmpty(),
                         showStyleOption = cues.isNotEmpty(),
                         hasManageActions = hasManageActions,
                         onSelectSubtitle = onSelectSubtitle,
-                        onToggleOffsetBar = { offsetBarExpanded = !offsetBarExpanded },
+                        onToggleSearch = ::toggleSearchBar,
+                        onToggleOffsetBar = ::toggleOffsetBar,
                         onOpenStyleDialog = { styleDialog = true },
                         onOpenManageDialog = { manageDialog = true },
                     )
@@ -489,6 +665,115 @@ internal fun SubtitleReader(
                     .fillMaxWidth()
                     .padding(horizontal = if (compactEmbedded) 8.dp else 16.dp, vertical = if (compactEmbedded) 2.dp else 4.dp),
             )
+        }
+        AnimatedVisibility(
+            visible = searchExpanded && cues.isNotEmpty(),
+            enter = if (reduce) EnterTransition.None else expandVertically() + fadeIn(),
+            exit = if (reduce) ExitTransition.None else shrinkVertically() + fadeOut(),
+        ) {
+            SubtitleInlineSearchBar(
+                query = searchQuery,
+                onQueryChange = {
+                    searchQuery = it
+                    matchCursor = 0
+                },
+                matchCount = searchMatches.size,
+                currentIndex = safeMatchCursor,
+                onPrev = {
+                    if (searchMatches.isNotEmpty()) {
+                        matchCursor = (safeMatchCursor - 1 + searchMatches.size) % searchMatches.size
+                    }
+                },
+                onNext = {
+                    if (searchMatches.isNotEmpty()) {
+                        matchCursor = (safeMatchCursor + 1) % searchMatches.size
+                    }
+                },
+                onOpenLibrarySearch = onOpenLibrarySearch?.let { open -> { open(searchQuery.trim()) } },
+                onClose = { searchExpanded = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (compactEmbedded) 8.dp else 16.dp, vertical = 4.dp),
+            )
+        }
+        AnimatedVisibility(
+            visible = clipRange != null,
+            enter = if (reduce) EnterTransition.None else expandVertically() + fadeIn(),
+            exit = if (reduce) ExitTransition.None else shrinkVertically() + fadeOut(),
+        ) {
+            clipRange?.let { range ->
+                val selectedCues = cues.subList(range.first, range.last + 1)
+                val startMs = selectedCues.first().startMs.coerceAtLeast(0L)
+                val rawEndMs = selectedCues.maxOf { it.endMs }
+                val resolvedEndMs = resolveCueEndMs(rawEndMs, startMs, trackDurationMs)
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (compactEmbedded) 8.dp else 16.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (resolvedEndMs != null) {
+                                stringResource(
+                                    R.string.subtitle_clip_selected_count,
+                                    selectedCues.size,
+                                    formatDuration(startMs),
+                                    formatDuration(resolvedEndMs),
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.subtitle_clip_selected_count_start_only,
+                                    selectedCues.size,
+                                    formatDuration(startMs),
+                                )
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AppOutlinedButton(
+                                text = stringResource(R.string.subtitle_clip_bookmark),
+                                onClick = {
+                                    pendingClipBookmark = selectedCues.toList()
+                                },
+                                compact = true,
+                            )
+                            AppOutlinedButton(
+                                text = stringResource(R.string.subtitle_clip_ab_loop),
+                                enabled = resolvedEndMs != null,
+                                onClick = {
+                                    if (resolvedEndMs != null) {
+                                        onAbLoopRange(startMs, resolvedEndMs)
+                                    }
+                                    clipAnchorIndex = null
+                                    clipEndIndex = null
+                                },
+                                compact = true,
+                            )
+                            AppOutlinedButton(
+                                text = stringResource(R.string.common_cancel),
+                                onClick = {
+                                    clipAnchorIndex = null
+                                    clipEndIndex = null
+                                },
+                                compact = true,
+                            )
+                        }
+                    }
+                }
+            }
         }
         if (cues.isEmpty()) {
             if (whisperJob != null) {
@@ -612,7 +897,13 @@ internal fun SubtitleReader(
                 fontSize = scaledStyle.fontSize * 0.88f,
                 lineHeight = scaledStyle.lineHeight * 0.92f,
             )
-            val bookmarkLongClickLabel = stringResource(R.string.a11y_bookmark_subtitle_line)
+            val lineActionsLabel = stringResource(R.string.a11y_subtitle_line_actions)
+            val highlightStyle = SpanStyle(
+                background = MaterialTheme.colorScheme.primaryContainer,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.SemiBold,
+            )
+            val activeSearchQuery = if (searchExpanded) searchQuery.trim() else ""
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
                     state = listState,
@@ -627,11 +918,18 @@ internal fun SubtitleReader(
                 ) {
                     itemsIndexed(cues, key = { index, cue -> "$index-${cue.startMs}" }) { index, cue ->
                         val current = index == active
+                        val isClipSelected = clipRange != null && index in clipRange
+                        val isFocusedMatch = focusedMatchCueIndex == index
                         val color by animateColorAsState(
                             targetValue = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                             animationSpec = if (reduce) snap() else tween(Motion.medium, easing = Motion.enter),
                             label = "cueColor",
                         )
+                        val rowBackground = when {
+                            isClipSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                            isFocusedMatch -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                            else -> Color.Transparent
+                        }
                         val trimmedOriginal = cue.text.trim()
                         val trimmedTranslation = cue.translation?.trim().orEmpty()
                         val showBilingualPair = effectiveMode == SubtitleDisplayMode.BILINGUAL &&
@@ -642,13 +940,22 @@ internal fun SubtitleReader(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
+                                .background(rowBackground)
                                 .combinedClickable(
-                                    onClick = { onSeek(cue.startMs) },
+                                    onClick = {
+                                        if (clipSelectionActive) {
+                                            clipEndIndex = index
+                                        } else {
+                                            onSeek(cue.startMs)
+                                        }
+                                    },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onBookmarkCue(cue)
+                                        searchExpanded = false
+                                        offsetBarExpanded = false
+                                        lineActionIndex = index
                                     },
-                                    onLongClickLabel = bookmarkLongClickLabel,
+                                    onLongClickLabel = lineActionsLabel,
                                 )
                                 .padding(horizontal = 24.dp, vertical = 12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -656,7 +963,11 @@ internal fun SubtitleReader(
                         ) {
                             if (showBilingualPair) {
                                 Text(
-                                    text = trimmedOriginal,
+                                    text = if (activeSearchQuery.isNotEmpty()) {
+                                        highlightSubtitleText(trimmedOriginal, activeSearchQuery, highlightStyle)
+                                    } else {
+                                        androidx.compose.ui.text.AnnotatedString(trimmedOriginal)
+                                    },
                                     color = color,
                                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                                     style = scaledStyle,
@@ -664,7 +975,11 @@ internal fun SubtitleReader(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Text(
-                                    text = trimmedTranslation,
+                                    text = if (activeSearchQuery.isNotEmpty()) {
+                                        highlightSubtitleText(trimmedTranslation, activeSearchQuery, highlightStyle)
+                                    } else {
+                                        androidx.compose.ui.text.AnnotatedString(trimmedTranslation)
+                                    },
                                     color = color.copy(alpha = if (current) 0.9f else 0.78f),
                                     fontWeight = FontWeight.Normal,
                                     style = secondaryStyle,
@@ -672,8 +987,13 @@ internal fun SubtitleReader(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             } else {
+                                val lineText = cue.line(effectiveMode)
                                 Text(
-                                    text = cue.line(effectiveMode),
+                                    text = if (activeSearchQuery.isNotEmpty()) {
+                                        highlightSubtitleText(lineText, activeSearchQuery, highlightStyle)
+                                    } else {
+                                        androidx.compose.ui.text.AnnotatedString(lineText)
+                                    },
                                     color = color,
                                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
                                     style = scaledStyle,
@@ -851,6 +1171,97 @@ private fun SubtitleOffsetInlineBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleInlineSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    matchCount: Int,
+    currentIndex: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onOpenLibrarySearch: (() -> Unit)?,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.subtitle_search_inline_placeholder),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = stringResource(R.string.a11y_subtitle_search_close),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val counterText = if (matchCount > 0) {
+                    stringResource(R.string.subtitle_search_counter, currentIndex + 1, matchCount)
+                } else {
+                    stringResource(R.string.subtitle_search_no_match)
+                }
+                Text(
+                    text = counterText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (matchCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                IconButton(onClick = onPrev, enabled = matchCount > 1) {
+                    Icon(
+                        Icons.Default.KeyboardArrowUp,
+                        contentDescription = stringResource(R.string.a11y_subtitle_search_prev),
+                    )
+                }
+                IconButton(onClick = onNext, enabled = matchCount > 1) {
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.a11y_subtitle_search_next),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (onOpenLibrarySearch != null) {
+                    AppOutlinedButton(
+                        text = stringResource(R.string.subtitle_search_in_library),
+                        onClick = onOpenLibrarySearch,
+                        compact = true,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SubtitleActionCluster(
     polishing: Boolean,
@@ -869,9 +1280,11 @@ private fun SubtitleActionCluster(
     onDismissMenu: () -> Unit,
     canSelectSubtitle: Boolean,
     canAdjustOffset: Boolean,
+    showSearchOption: Boolean = false,
     showStyleOption: Boolean,
     hasManageActions: Boolean,
     onSelectSubtitle: () -> Unit,
+    onToggleSearch: () -> Unit = {},
     onToggleOffsetBar: () -> Unit,
     onOpenStyleDialog: () -> Unit,
     onOpenManageDialog: () -> Unit,
@@ -882,17 +1295,17 @@ private fun SubtitleActionCluster(
         polishing -> AppOutlinedButton(
             text = stringResource(R.string.common_stop),
             onClick = onStopPolish,
-            contentPadding = compactPadding,
+            compact = true,
         )
         translating -> AppOutlinedButton(
             text = stringResource(R.string.common_stop),
             onClick = onStop,
-            contentPadding = compactPadding,
+            compact = true,
         )
         whisperActive -> AppOutlinedButton(
             text = stringResource(R.string.common_stop),
             onClick = onStopWhisper,
-            contentPadding = compactPadding,
+            compact = true,
         )
         hasTranslation -> AppTonalButton(
             text = stringResource(R.string.player_polish),
@@ -912,6 +1325,15 @@ private fun SubtitleActionCluster(
             }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = onDismissMenu) {
                 languageOption?.invoke()
+                if (showSearchOption) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.subtitle_search_title)) },
+                        onClick = {
+                            onDismissMenu()
+                            onToggleSearch()
+                        },
+                    )
+                }
                 if (canSelectSubtitle) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.player_switch_subtitle)) },

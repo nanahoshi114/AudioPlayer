@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
@@ -58,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,13 +86,19 @@ import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.BookmarkEditDialog
+import com.nanahoshi.audioplayer.ui.components.BookmarkExportDialog
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.LoadingState
+import com.nanahoshi.audioplayer.ui.components.ReorderableRowSurface
 import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.formatDuration
+import com.nanahoshi.audioplayer.ui.components.rememberOptimisticReorderList
+import com.nanahoshi.audioplayer.ui.components.reorderableAnimateModifier
+import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -126,6 +135,8 @@ fun PlaylistListScreen(
     var activeTab by rememberSaveable { mutableStateOf(SystemQuickTab.FAVORITES) }
     var expandSystemTab by rememberSaveable(activeTab) { mutableStateOf(false) }
     var confirmingClearRecent by remember { mutableStateOf(false) }
+    var editingBookmark by remember { mutableStateOf<UserBookmarkEntity?>(null) }
+    var bookmarkExportText by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<PlaylistEntity?>(null) }
     var deleting by remember { mutableStateOf<PlaylistEntity?>(null) }
@@ -203,6 +214,7 @@ fun PlaylistListScreen(
                 }
             }
             item(key = "system-quick-content") {
+                val exportBookmarksHeader = stringResource(R.string.playlist_export_bookmarks_header)
                 SystemQuickSectionCard(
                     tab = activeTab,
                     systemTabs = systemTabs,
@@ -230,7 +242,14 @@ fun PlaylistListScreen(
                             navigateReturnTarget(viewModel.openWork(row.workKey), row.workKey)
                         }
                     },
+                    onEditBookmark = { row -> editingBookmark = row },
                     onDeleteBookmark = { row -> viewModel.deleteBookmark(row.id) },
+                    onExportBookmarks = {
+                        coroutineScope.launch {
+                            val exported = viewModel.exportAllBookmarksText(exportBookmarksHeader)
+                            bookmarkExportText = exported
+                        }
+                    },
                 )
             }
             item(key = "my-playlists-header") {
@@ -319,6 +338,22 @@ fun PlaylistListScreen(
             onDismiss = { confirmingClearRecent = false },
         )
     }
+    editingBookmark?.let { target ->
+        BookmarkEditDialog(
+            initialNote = target.note,
+            onSave = { updated ->
+                viewModel.editBookmark(target.id, updated)
+                editingBookmark = null
+            },
+            onDismiss = { editingBookmark = null },
+        )
+    }
+    bookmarkExportText?.let { text ->
+        BookmarkExportDialog(
+            text = text,
+            onDismiss = { bookmarkExportText = null },
+        )
+    }
     if (creating) {
         NameDialog(
             title = stringResource(R.string.playlist_new_title),
@@ -372,7 +407,9 @@ private fun SystemQuickSectionCard(
     onClearRecent: () -> Unit,
     onPlayBookmark: (UserBookmarkEntity) -> Unit,
     onOpenBookmark: (UserBookmarkEntity) -> Unit,
+    onEditBookmark: (UserBookmarkEntity) -> Unit,
     onDeleteBookmark: (UserBookmarkEntity) -> Unit,
+    onExportBookmarks: () -> Unit,
 ) {
     val maxCollapsed = 5
     Surface(
@@ -463,13 +500,14 @@ private fun SystemQuickSectionCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
                             horizontalArrangement = Arrangement.End,
                         ) {
                             AppOutlinedButton(
                                 text = stringResource(R.string.playlist_clear_recent),
                                 onClick = onClearRecent,
                                 destructive = true,
+                                compact = true,
                             )
                         }
                         val shown = if (expanded) items else items.take(maxCollapsed)
@@ -515,6 +553,18 @@ private fun SystemQuickSectionCard(
                             modifier = Modifier.padding(16.dp),
                         )
                     } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            AppOutlinedButton(
+                                text = stringResource(R.string.bookmark_export_action),
+                                onClick = onExportBookmarks,
+                                compact = true,
+                            )
+                        }
                         val shown = if (expanded) items else items.take(maxCollapsed)
                         shown.forEachIndexed { index, row ->
                             if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
@@ -522,15 +572,43 @@ private fun SystemQuickSectionCard(
                                 row.subtitleExcerpt?.takeIf { it.isNotBlank() }
                                     ?: stringResource(R.string.playlist_bookmark_untitled)
                             }
-                            val timeText = formatDuration(row.positionMs)
+                            val endMs = row.endPositionMs?.takeIf { it > row.positionMs }
+                            val timeText = if (endMs != null) {
+                                stringResource(
+                                    R.string.bookmark_range_badge,
+                                    formatDuration(row.positionMs),
+                                    formatDuration(endMs),
+                                )
+                            } else {
+                                formatDuration(row.positionMs)
+                            }
                             val excerptSub = row.subtitleExcerpt?.takeIf { it.isNotBlank() && it != headline }
-                            val supporting = if (excerptSub != null) "$timeText · $excerptSub" else timeText
                             ListItem(
                                 headlineContent = {
                                     Text(headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 },
                                 supportingContent = {
-                                    Text(supporting, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        LabelBadge(
+                                            text = timeText,
+                                            color = if (endMs != null) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                        )
+                                        if (excerptSub != null) {
+                                            Text(
+                                                text = excerptSub,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
+                                    }
                                 },
                                 leadingContent = {
                                     Icon(
@@ -541,6 +619,12 @@ private fun SystemQuickSectionCard(
                                 },
                                 trailingContent = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { onEditBookmark(row) }) {
+                                            Icon(
+                                                Icons.Default.Edit,
+                                                contentDescription = stringResource(R.string.a11y_bookmark_edit),
+                                            )
+                                        }
                                         IconButton(onClick = { onOpenBookmark(row) }) {
                                             Icon(
                                                 Icons.Default.FolderOpen,
@@ -623,9 +707,20 @@ fun PlaylistDetailScreen(
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var pendingRemove by remember(playlistId) { mutableStateOf<PlaylistTrack?>(null) }
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
+    val optimisticRows = rememberOptimisticReorderList(
+        sourceItems = rows,
+        keyOf = { it.itemId },
+        enabled = true,
+    ) { orderedIds ->
+        viewModel.reorder(playlistId, orderedIds)
+    }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
-        viewModel.move(playlistId, from.index, to.index)
+        if (optimisticRows.onMove(from.index, to.index)) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -660,7 +755,7 @@ fun PlaylistDetailScreen(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (rows.isEmpty()) {
+            if (optimisticRows.items.isEmpty()) {
                 EmptyState(
                     title = stringResource(R.string.playlist_detail_empty_title),
                     message = stringResource(R.string.playlist_detail_empty_message),
@@ -672,12 +767,24 @@ fun PlaylistDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
-                    itemsIndexed(rows, key = { _, row -> row.itemId }) { index, row ->
-                        ReorderableItem(reorderState, key = row.itemId) {
+                    itemsIndexed(optimisticRows.items, key = { _, row -> row.itemId }) { index, row ->
+                        ReorderableItem(
+                            reorderState,
+                            key = row.itemId,
+                            animateItemModifier = reorderableAnimateModifier(reduceMotion),
+                        ) { isDragging ->
                             PlaylistTrackRow(
                                 row = row,
-                                handleModifier = Modifier.draggableHandle(),
-                                onClick = { viewModel.playFrom(playlistId, index) },
+                                isDragging = isDragging,
+                                reduceMotion = reduceMotion,
+                                handleModifier = Modifier.draggableHandle(
+                                    onDragStarted = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        optimisticRows.onDragStarted()
+                                    },
+                                    onDragStopped = { optimisticRows.onDragStopped() },
+                                ),
+                                onClick = { viewModel.playFromItem(playlistId, row.itemId) },
                                 onDelete = { pendingRemove = row },
                             )
                         }
@@ -793,26 +900,34 @@ private fun PlaylistSummaryRow(
 @Composable
 private fun PlaylistTrackRow(
     row: PlaylistTrack,
+    isDragging: Boolean,
+    reduceMotion: Boolean,
     handleModifier: Modifier,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    ListItem(
-        headlineContent = { Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text(row.artist?.ifBlank { null } ?: formatDuration(row.durationMs), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        modifier = Modifier.clickable(onClick = onClick),
-        leadingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.DragHandle, contentDescription = stringResource(R.string.a11y_drag_sort), modifier = Modifier.size(48.dp).then(handleModifier).padding(12.dp))
-                CoverImage(row.coverUri, size = 44.dp, shape = MaterialTheme.shapes.small)
-            }
-        },
-        trailingContent = {
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.a11y_playlist_remove))
-            }
-        },
-    )
+    ReorderableRowSurface(
+        isDragging = isDragging,
+        reduceMotion = reduceMotion,
+    ) {
+        ListItem(
+            headlineContent = { Text(row.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = { Text(row.artist?.ifBlank { null } ?: formatDuration(row.durationMs), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            modifier = Modifier.clickable(onClick = onClick),
+            leadingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.DragHandle, contentDescription = stringResource(R.string.a11y_drag_sort), modifier = Modifier.size(48.dp).then(handleModifier).padding(12.dp))
+                    CoverImage(row.coverUri, size = 44.dp, shape = MaterialTheme.shapes.small)
+                }
+            },
+            trailingContent = {
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.a11y_playlist_remove))
+                }
+            },
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+    }
 }
 
 @Composable

@@ -2,6 +2,9 @@ package com.nanahoshi.audioplayer.ui.player
 
 import com.nanahoshi.audioplayer.playback.TrialSessionState
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
+import com.nanahoshi.audioplayer.playback.SubtitleCue
+import com.nanahoshi.audioplayer.playback.line
+import com.nanahoshi.audioplayer.playback.resolveCueEndMs
 import com.nanahoshi.audioplayer.playback.ChannelMode
 import com.nanahoshi.audioplayer.playback.textAt
 import com.nanahoshi.audioplayer.data.WorkReturnTarget
@@ -20,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.data.SubtitleLibraryHit
 import com.nanahoshi.audioplayer.data.DlsiteDownloadMode
 import com.nanahoshi.audioplayer.data.LocalAudio
 import com.nanahoshi.audioplayer.data.SplitPreview
@@ -86,9 +90,28 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     private val graph = app.graph()
+
+    suspend fun searchLibrarySubtitles(query: String, workFolderId: Long? = null): List<SubtitleLibraryHit> =
+        graph.subtitleSearch.search(query, workFolderId)
+
+    fun jumpToSubtitleHit(hit: SubtitleLibraryHit) {
+        graph.launchGuarded(viewModelScope, R.string.player_subtitle_search_unavailable) {
+            if (!graph.subtitleSearch.jumpToHit(hit)) graph.show(R.string.player_subtitle_search_unavailable)
+        }
+    }
+
     val state = graph.player.state
     val queue = graph.library.observeQueue()
     val client = graph.player
+    val abLoopState = client.abLoopState
+    val bedtimeAnchor = client.bedtimeAnchor
+    fun markAbLoopPoint() = client.markAbLoopPoint()
+    fun setAbLoopA() = client.setAbLoopA()
+    fun setAbLoopB() = client.setAbLoopB()
+    fun setAbLoopRange(startMs: Long, endMs: Long) = client.setAbLoopRange(startMs, endMs)
+    fun clearAbLoop() = client.clearAbLoop()
+    fun dismissBedtimeAnchorBanner() = client.dismissBedtimeAnchorBanner()
+    fun restoreBedtimeAnchor() = client.restoreBedtimeAnchor()
     val trialSession: StateFlow<TrialSessionState?> = client.trialSession
     private val readiness = MutableStateFlow<SubtitlePrepReadiness?>(null)
     val subtitlePrepReadiness: StateFlow<SubtitlePrepReadiness?> = readiness
@@ -107,6 +130,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var inspection: Job? = null
     private var executing = false
 
+    val recoveryPlan = client.recoveryPlan
+    fun applyRecoveryOption(option: com.nanahoshi.audioplayer.playback.PlaybackRecoveryOption) =
+        client.applyRecoveryOption(option)
+    fun dismissRecoveryPlan() = client.dismissRecoveryPlan()
+    fun retryCurrentItem() = client.retryCurrentItem()
     fun retryPlayback() = client.retryPlayback()
     fun playOfflineFallback() = client.playOfflineFallbackIfAvailable()
     fun exitTrial() { client.exitTrialAndRestore() }
@@ -194,6 +222,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun unlockDesktop() = display.unlockDesktop()
     fun dismissDesktopUnlockHint() { display.unlockHintDismissed.value = true }
 
+    val playbackTuning = client.playbackTuning
+    fun setLoudnessBoostEnabled(value: Boolean) = client.setLoudnessBoostEnabled(value)
+    fun setLoudnessBoostLevelMb(value: Int) = client.setLoudnessBoostLevelMb(value)
+    fun setPauseRewindEnabled(value: Boolean) = client.setPauseRewindEnabled(value)
+    fun setPauseRewindSeconds(value: Int) = client.setPauseRewindSeconds(value)
+
     val channelMode = client.channelMode
     val channelStatus = client.channelStatus
     fun setChannelMode(mode: ChannelMode) = client.setChannelMode(mode)
@@ -253,7 +287,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val row = currentRow()
             if (trialSession.value == null && liveId > 0L && row != null && row.queueItemId == liveId &&
                 ContentIdentity.resolve(row)?.contentKey == bookmark.contentKey) {
-                client.seekTo(bookmark.positionMs)
+                client.seekTo(bookmark.positionMs, clearLoopIfOutside = true)
             } else {
                 graph.bookmarks.jump(bookmark)
             }
@@ -278,7 +312,42 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addBookmarkAt(expectedContentKey: String, positionMs: Long, subtitleExcerpt: String?, note: String = "") {
+    fun editBookmark(id: Long, note: String) {
+        graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
+            graph.bookmarks.edit(id, note)
+            graph.show(R.string.player_bookmark_updated)
+        }
+    }
+
+    suspend fun exportCurrentBookmarksText(headerTitle: String? = null): String {
+        if (trialSession.value != null) return ""
+        val key = currentRow()?.let { ContentIdentity.resolve(it) }?.contentKey ?: return ""
+        return graph.bookmarks.exportPlainText(graph.db.history().bookmarksFor(key), headerTitle)
+    }
+
+    fun addSubtitleClipBookmark(
+        expectedContentKey: String, cues: List<SubtitleCue>, displayMode: SubtitleDisplayMode, note: String = "",
+    ) {
+        if (cues.isEmpty()) return
+        val ordered = cues.sortedBy { it.startMs }
+        val start = ordered.first().startMs.coerceAtLeast(0)
+        val rawEnd = ordered.maxOf { it.endMs }
+        val resolvedEnd = resolveCueEndMs(rawEnd, start, state.value.durationMs)
+        val excerpt = buildString {
+            for (cue in ordered) {
+                if (length >= 600) break
+                if (isNotEmpty()) append('\n')
+                append(cue.line(displayMode).take(600 - length))
+            }
+            if (lastOrNull()?.isHighSurrogate() == true) deleteCharAt(lastIndex)
+        }.trim()
+        addBookmarkAt(expectedContentKey, start, excerpt, note, endPositionMs = resolvedEnd)
+    }
+
+    fun addBookmarkAt(
+        expectedContentKey: String, positionMs: Long, subtitleExcerpt: String?, note: String = "",
+        endPositionMs: Long? = null,
+    ) {
         val origin = state.value.queueItemId
         if (origin <= 0 || trialSession.value != null || expectedContentKey.isBlank()) return
         graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed) {
@@ -287,9 +356,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 val row = graph.db.queue().snapshot().singleOrNull { it.queueItemId == origin } ?: return@withTransaction
                 if (state.value.queueItemId != origin || trialSession.value != null ||
                     ContentIdentity.resolve(row)?.contentKey != expectedContentKey) return@withTransaction
-                added = graph.bookmarks.add(row, positionMs.coerceAtLeast(0), note, subtitleExcerpt) != null
+                added = graph.bookmarks.add(row, positionMs.coerceAtLeast(0), note, subtitleExcerpt, endPositionMs) != null
             }
-            if (added) graph.show(R.string.player_bookmark_added)
+            if (added) graph.show(if (endPositionMs != null && endPositionMs != Long.MAX_VALUE &&
+                endPositionMs > positionMs.coerceAtLeast(0))
+                R.string.player_bookmark_clip_added else R.string.player_bookmark_added)
         }
     }
 
@@ -555,9 +626,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     SubtitleDecision.IMPORT_AND_DOWNLOAD -> importSubtitleTarget(row)
                     else -> Unit
                 }
-                val saved = inspector.subtitleTrack(row)
+                val temporary = decision == SubtitleDecision.TEMP_MEDIA
+                val saved = if (temporary) null else inspector.subtitleTrack(row)
                 val target = row.copy(trackId = saved?.id)
-                if (decision != SubtitleDecision.LOCAL && saved == null) {
+                if (!temporary && decision != SubtitleDecision.LOCAL && saved == null) {
                     readiness.value = inspector.inspectReadiness(row)
                     graph.show(R.string.player_add_to_library_first)
                     return@launch
@@ -579,7 +651,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     if (model == WHISPER_MODEL_GEMINI) requireNotNull(confirmedEndpoint).substringAfterLast('/') else model,
                     plan.cloudUploadConfirmed,
                 )
-                val result = if (decision == SubtitleDecision.LOCAL) {
+                val result = if (temporary) {
+                    graph.whisper.startWithTempMedia(target, plan.wantTranslate, model, plan.forceRegenerate,
+                        plan.requestedAtMs, authorization)
+                } else if (decision == SubtitleDecision.LOCAL) {
                     graph.whisper.startIfLocal(target, plan.wantTranslate, model, plan.forceRegenerate, plan.requestedAtMs, authorization)
                 } else {
                     val mode = if (info.dlsiteNeedsModeChoice) DlsiteDownloadMode.valueOf(checkNotNull(plan.dlsiteMode))
@@ -587,7 +662,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     graph.whisper.startAfterDownload(target, plan.wantTranslate, model, mode,
                         plan.forceRegenerate, plan.requestedAtMs, authorization)
                 }
-                report(result, target, plan.wantTranslate, plan.requestedAtMs)
+                report(result, target, plan.wantTranslate, plan.requestedAtMs, temporary)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -700,12 +775,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun currentRow() =
         graph.library.queueSnapshot().find { it.queueItemId == client.state.value.queueItemId }
 
-    private suspend fun report(result: WhisperStart, row: QueuedTrack, translate: Boolean, requestedAt: Long) {
+    private suspend fun report(result: WhisperStart, row: QueuedTrack, translate: Boolean, requestedAt: Long, temporary: Boolean = false) {
         when (result) {
             WhisperStart.Started -> {
                 if (translate) showChinese(row.queueItemId, true)
                 graph.show(
-                    if (translate) R.string.player_started_subtitle_translate else R.string.player_started_subtitle,
+                    when {
+                        temporary && translate -> R.string.player_started_temp_subtitle_translate
+                        temporary -> R.string.player_started_temp_subtitle
+                        translate -> R.string.player_started_subtitle_translate
+                        else -> R.string.player_started_subtitle
+                    },
                 )
             }
             WhisperStart.AlreadyRunning -> graph.show(R.string.player_subtitle_already_running)

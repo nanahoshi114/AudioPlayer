@@ -2,6 +2,7 @@ package com.nanahoshi.audioplayer.ui.playlist
 
 import com.nanahoshi.audioplayer.data.db.*
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import com.nanahoshi.audioplayer.playback.QueuePlayable
 import com.nanahoshi.audioplayer.playback.PlaybackContextBuilder
 import com.nanahoshi.audioplayer.playback.PlaybackIntent
@@ -10,7 +11,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nanahoshi.audioplayer.R
 import com.nanahoshi.audioplayer.graph
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
@@ -35,6 +38,14 @@ class PlaylistViewModel(app: Application) : AndroidViewModel(app) {
     fun play(row: RecentPlaybackEntity) = edit { assets.play(row, ::unavailable) }
     fun play(row: UserBookmarkEntity) = edit { if (!graph.bookmarks.jump(row)) unavailable() }
     fun remove(row: SystemCollectionEntity) = edit { assets.remove(row) }
+    fun editBookmark(id: Long, note: String) = edit {
+        graph.bookmarks.edit(id, note)
+        graph.show(R.string.player_bookmark_updated)
+    }
+
+    suspend fun exportAllBookmarksText(headerTitle: String? = null): String =
+        graph.bookmarks.exportPlainText(graph.bookmarks.bookmarks.first(), headerTitle)
+
     fun deleteBookmark(id: Long) = edit { graph.bookmarks.delete(id) }
     fun clearRecentHistory() = edit { assets.clearRecentHistory() }
     suspend fun openWork(workKey: String) = assets.openWork(workKey)
@@ -76,6 +87,10 @@ class PlaylistViewModel(app: Application) : AndroidViewModel(app) {
         graph.library.movePlaylistItem(playlistId, from, to)
     }
 
+    fun reorder(playlistId: Long, orderedItemIds: List<Long>) = edit {
+        graph.library.reorderPlaylistItems(playlistId, orderedItemIds)
+    }
+
     /** 在线列表的编辑限制由仓储层抛出，这里转成提示而不是崩溃。 */
     private fun edit(block: suspend () -> Unit) {
         graph.launchGuarded(viewModelScope, R.string.playlist_operation_failed, block = block)
@@ -89,6 +104,20 @@ class PlaylistViewModel(app: Application) : AndroidViewModel(app) {
             val tracks = graph.library.playlistTracks(playlistId)
             if (tracks.isEmpty()) return@launch
             PlaybackContextBuilder.tracks(tracks, index)?.let {
+                graph.player.dispatch(it, selectionRevision = revision)
+            }
+        }
+    }
+
+    fun playFromItem(playlistId: Long, itemId: Long) {
+        val revision = graph.player.reserveSelectionRevision()
+        viewModelScope.launch {
+            val rows = withContext(Dispatchers.IO) {
+                graph.db.playlists().tracks(playlistId)
+            }
+            val index = rows.indexOfFirst { it.itemId == itemId }
+            if (index < 0) return@launch
+            PlaybackContextBuilder.tracks(rows.map { it.toTrack() }, index)?.let {
                 graph.player.dispatch(it, selectionRevision = revision)
             }
         }

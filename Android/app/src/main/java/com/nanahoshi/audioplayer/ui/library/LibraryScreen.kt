@@ -9,10 +9,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -48,6 +51,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -68,12 +72,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanahoshi.audioplayer.playback.playbackProgress
@@ -81,15 +88,13 @@ import com.nanahoshi.audioplayer.ui.components.AppFilterChip
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
 import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
 import com.nanahoshi.audioplayer.ui.components.AppTextButton
-import com.nanahoshi.audioplayer.ui.components.AppTonalButton
+import com.nanahoshi.audioplayer.ui.components.AppTonalIconButton
 import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DropdownFilterButton
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.LoadingState
 import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
-import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SearchField
-import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
 import com.nanahoshi.audioplayer.ui.components.TopBarOverride
 import com.nanahoshi.audioplayer.ui.components.formatDuration
@@ -261,6 +266,7 @@ fun LibraryScreen(
                 Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 items(filters, key = { it.first.name }) { (filter, label) ->
                     AppFilterChip(
@@ -269,11 +275,29 @@ fun LibraryScreen(
                         label = label,
                     )
                 }
+                item(key = "filter-prefix") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (filters.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .padding(end = 4.dp)
+                                    .width(1.dp)
+                                    .height(18.dp)
+                                    .background(MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
+                        LibraryFilterPrefix(active = offline || subtitlesOnly)
+                    }
+                }
                 item(key = "filter-offline-only") {
                     AppFilterChip(
                         selected = offline,
                         onClick = viewModel::toggleOfflineOnly,
                         label = stringResource(R.string.library_filter_offline),
+                        leadingIcon = filterSelectedCheckIcon(offline),
                     )
                 }
                 item(key = "filter-with-subtitles") {
@@ -281,6 +305,7 @@ fun LibraryScreen(
                         selected = subtitlesOnly,
                         onClick = viewModel::toggleWithSubtitlesOnly,
                         label = stringResource(R.string.library_filter_with_subtitles),
+                        leadingIcon = filterSelectedCheckIcon(subtitlesOnly),
                     )
                 }
             }
@@ -359,8 +384,12 @@ fun LibraryScreen(
             ) {
                 if (folderId == null && !listKey.isSearching && continueItems.isNotEmpty()) {
                     item(key = "continue-listening-section") {
-                        Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                            SectionHeader(stringResource(R.string.library_continue_listening))
+                        Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                            Text(
+                                text = stringResource(R.string.library_continue_listening),
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+                            )
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -797,7 +826,7 @@ private fun ContinueListeningWorkCard(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier
-            .width(268.dp)
+            .width(264.dp)
             .pressScale(interaction)
             .semantics {
                 onClick(label = itemDesc) {
@@ -806,37 +835,26 @@ private fun ContinueListeningWorkCard(
                 }
             },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverImage(coverUri, size = 56.dp, shape = MaterialTheme.shapes.medium)
+                CoverImage(coverUri, size = 44.dp, shape = MaterialTheme.shapes.small)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (trackTitle.isNotBlank()) {
-                        Text(
-                            text = trackTitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                     val progressText = when {
                         durationMs > 0L -> stringResource(
                             R.string.library_continue_listening_progress,
@@ -846,26 +864,39 @@ private fun ContinueListeningWorkCard(
                         positionMs > 0L -> formatDuration(positionMs)
                         else -> null
                     }
-                    if (progressText != null) {
+                    val secondaryLine = listOfNotNull(
+                        progressText,
+                        trackTitle.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (secondaryLine.isNotEmpty()) {
                         Text(
-                            text = progressText,
-                            style = MaterialTheme.typography.labelMedium,
+                            text = secondaryLine,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+                AppTonalIconButton(
+                    onClick = onResume,
+                    icon = Icons.Default.PlayArrow,
+                    contentDescription = stringResource(R.string.library_continue_listening_resume),
+                )
             }
             if (durationMs > 0L) {
-                RoundedProgress(progress = playbackProgress(positionMs, durationMs))
+                LinearProgressIndicator(
+                    progress = { playbackProgress(positionMs, durationMs) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .padding(bottom = 6.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape),
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round,
+                )
             }
-            AppTonalButton(
-                text = stringResource(R.string.library_continue_listening_resume),
-                onClick = onResume,
-                leadingIcon = Icons.Default.PlayArrow,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

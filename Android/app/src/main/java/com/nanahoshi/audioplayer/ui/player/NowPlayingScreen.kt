@@ -19,6 +19,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +28,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -98,6 +100,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,12 +110,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -149,10 +157,13 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material3.HorizontalDivider
+import com.nanahoshi.audioplayer.data.BedtimeAnchor
 import com.nanahoshi.audioplayer.data.WorkReturnTarget
 import com.nanahoshi.audioplayer.playback.SleepTimerState
 import com.nanahoshi.audioplayer.playback.SubtitleDisplayMode
 import com.nanahoshi.audioplayer.playback.PlaybackPhase
+import com.nanahoshi.audioplayer.playback.PlaybackRecoveryOption
+import com.nanahoshi.audioplayer.playback.PlaybackRecoveryPlan
 import com.nanahoshi.audioplayer.playback.PlayerUiState
 import com.nanahoshi.audioplayer.playback.TrialSessionState
 import com.nanahoshi.audioplayer.data.ConfirmedSubtitlePlan
@@ -177,8 +188,11 @@ import com.nanahoshi.audioplayer.playback.playbackSeekPosition
 import com.nanahoshi.audioplayer.playback.textAt
 import com.nanahoshi.audioplayer.ui.components.AppAssistChip
 import com.nanahoshi.audioplayer.ui.components.AppOutlinedButton
+import com.nanahoshi.audioplayer.ui.components.AppPrimaryButton
+import com.nanahoshi.audioplayer.ui.components.AppTextButton
 import com.nanahoshi.audioplayer.ui.components.AppTonalButton
 import com.nanahoshi.audioplayer.ui.components.AppTopBar
+import com.nanahoshi.audioplayer.ui.components.BookmarkExportDialog
 import com.nanahoshi.audioplayer.ui.components.ChapterSplitConfirmDialog
 import com.nanahoshi.audioplayer.ui.components.ChapterSplitProgressDialog
 import com.nanahoshi.audioplayer.ui.components.ConfirmActionDialog
@@ -192,9 +206,13 @@ import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.SourceBadge
 import com.nanahoshi.audioplayer.ui.components.StatusBadge
 import com.nanahoshi.audioplayer.ui.components.StatusTone
+import com.nanahoshi.audioplayer.ui.components.SubtitleSearchSheet
 import com.nanahoshi.audioplayer.ui.components.formatDuration
+import com.nanahoshi.audioplayer.ui.components.ReorderableRowSurface
 import com.nanahoshi.audioplayer.ui.components.pressScale
 import com.nanahoshi.audioplayer.ui.components.rememberLocalNetworkAccess
+import com.nanahoshi.audioplayer.ui.components.rememberOptimisticReorderList
+import com.nanahoshi.audioplayer.ui.components.reorderableAnimateModifier
 import com.nanahoshi.audioplayer.ui.rememberNotificationPermissionRequester
 import com.nanahoshi.audioplayer.ui.theme.LocalDarkTheme
 import com.nanahoshi.audioplayer.ui.theme.LocalReduceMotion
@@ -245,6 +263,10 @@ fun NowPlayingScreen(
     val playbackSpeed by viewModel.playbackSpeed.collectAsStateWithLifecycle()
     val channelMode by viewModel.channelMode.collectAsStateWithLifecycle()
     val channelStatus by viewModel.channelStatus.collectAsStateWithLifecycle()
+    val playbackTuning by viewModel.playbackTuning.collectAsStateWithLifecycle()
+    val recoveryPlan by viewModel.recoveryPlan.collectAsStateWithLifecycle()
+    val abLoopState by viewModel.abLoopState.collectAsStateWithLifecycle()
+    val bedtimeAnchor by viewModel.bedtimeAnchor.collectAsStateWithLifecycle()
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
     val jaFailure by viewModel.client.jaPlaybackFailure.collectAsStateWithLifecycle()
     jaFailure?.takeIf { it.queueId == state.queueItemId }?.let { failure ->
@@ -272,6 +294,7 @@ fun NowPlayingScreen(
     }
     val collectionLink by viewModel.collectionLink.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle(emptyList())
+    val queueUndoEvent by viewModel.client.queueUndoEvent.collectAsStateWithLifecycle()
     val remaining by viewModel.client.sleepRemainingMs.collectAsStateWithLifecycle()
     val sleepNoticeAtMs by viewModel.client.sleepNoticeAtMs.collectAsStateWithLifecycle()
     var sleepDialog by remember { mutableStateOf(false) }
@@ -279,14 +302,16 @@ fun NowPlayingScreen(
     var confirmClear by remember { mutableStateOf(false) }
     val queueSheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val queueScope = rememberCoroutineScope()
+    DisposableEffect(queueExpanded) {
+        viewModel.client.setQueueSheetVisible(queueExpanded)
+        onDispose {
+            if (queueExpanded) viewModel.client.setQueueSheetVisible(false)
+        }
+    }
     fun closeQueue() {
         queueScope.launch { queueSheet.hide() }.invokeOnCompletion {
             if (!queueSheet.isVisible) queueExpanded = false
         }
-    }
-    val listState = rememberLazyListState()
-    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
-        if (trialSession == null) viewModel.client.move(from.index, to.index)
     }
     val subtitleState by viewModel.subtitles.collectAsStateWithLifecycle()
     val subtitleSelection by viewModel.subtitleSelection.collectAsStateWithLifecycle()
@@ -392,10 +417,16 @@ fun NowPlayingScreen(
     var moreMenu by remember { mutableStateOf(false) }
     var audioTuningSheet by remember { mutableStateOf(false) }
     var bookmarksSheet by remember { mutableStateOf(false) }
+    var bookmarkExportText by remember { mutableStateOf<String?>(null) }
+    var subtitleSearchOpen by remember { mutableStateOf(false) }
+    var subtitleSearchInitialQuery by remember { mutableStateOf("") }
     var confirmDesktopLock by remember { mutableStateOf(false) }
     var awaitingOverlayReturn by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingSubtitleDelete?>(null) }
     var pendingClearBindingTrackId by remember(state.queueItemId) { mutableStateOf<Long?>(null) }
+    var pendingAltRecovery by remember(state.queueItemId, recoveryPlan?.generation) {
+        mutableStateOf<PlaybackRecoveryOption.AltSourceTrack?>(null)
+    }
     fun requestSubtitleDelete(mode: SubtitleDeleteMode) {
         current?.let {
             pendingDelete = PendingSubtitleDelete(it, mode, loaded?.generatedFingerprint, loaded?.overlayOutputName)
@@ -454,11 +485,6 @@ fun NowPlayingScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(queueExpanded, state.queueItemId) {
-        if (!queueExpanded) return@LaunchedEffect
-        val index = queue.indexOfFirst { it.queueItemId == state.queueItemId }
-        if (index >= 0) listState.scrollToItem(index)
     }
     WhisperPromptDialog(viewModel)
     if (fullTitle) {
@@ -580,11 +606,152 @@ fun NowPlayingScreen(
                         label = "playerStage",
                     ) { subtitlesVisible ->
                         if (!subtitlesVisible) {
-                            Column(Modifier.fillMaxSize()) {
+                            val swipeDismissEnabled = !(
+                                queueExpanded ||
+                                    chaptersOpen ||
+                                    audioTuningSheet ||
+                                    bookmarksSheet ||
+                                    sleepDialog ||
+                                    fullTitle ||
+                                    moreMenu ||
+                                    confirmDesktopLock ||
+                                    confirmClear ||
+                                    pendingDelete != null ||
+                                    pendingClearBindingTrackId != null ||
+                                    pendingAltRecovery != null ||
+                                    pickerRequest != null ||
+                                    subtitleSearchOpen ||
+                                    bookmarkExportText != null ||
+                                    subtitlePrepReadiness != null ||
+                                    pendingSubtitlePlan != null ||
+                                    wrongTargetPrompt != null ||
+                                    splitPreview != null ||
+                                    splitTaskState != null ||
+                                    viewModel.whisperPrompt != null ||
+                                    viewModel.translatePrompt ||
+                                    jaFailure?.queueId == state.queueItemId
+                                )
+                            val coverScrollState = rememberScrollState()
+                            val density = LocalDensity.current
+                            val swipeHaptic = LocalHapticFeedback.current
+                            val thresholdPx = with(density) { 112.dp.toPx() }
+                            val velocityThresholdPx = with(density) { 900.dp.toPx() }
+                            val minDragForFlingPx = with(density) { 28.dp.toPx() }
+                            var rawDragOffsetPx by remember { mutableFloatStateOf(0f) }
+                            var swipeDragging by remember { mutableStateOf(false) }
+                            val latestSwipeEnabled by rememberUpdatedState(swipeDismissEnabled)
+                            val latestOnBack by rememberUpdatedState(onBack)
+                            val settledOffsetPx by animateFloatAsState(
+                                targetValue = if (reduce) 0f else dampenedSwipeOffset(rawDragOffsetPx),
+                                animationSpec = if (reduce || swipeDragging) snap() else spring(dampingRatio = 0.78f, stiffness = 420f),
+                                label = "nowPlayingSwipeOffset",
+                            )
+                            val displayOffsetPx = if (reduce) 0f else if (swipeDragging) dampenedSwipeOffset(rawDragOffsetPx) else settledOffsetPx
+                            val swipeConnection = remember(coverScrollState, thresholdPx, velocityThresholdPx, minDragForFlingPx) {
+                                object : NestedScrollConnection {
+                                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                        if (!latestSwipeEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
+                                        if (rawDragOffsetPx > 0f && available.y < 0f) {
+                                            swipeDragging = true
+                                            val consumedY = available.y.coerceAtLeast(-rawDragOffsetPx)
+                                            rawDragOffsetPx = (rawDragOffsetPx + consumedY).coerceAtLeast(0f)
+                                            return Offset(0f, consumedY)
+                                        }
+                                        return Offset.Zero
+                                    }
+
+                                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                                        if (!latestSwipeEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
+                                        if (coverScrollState.value == 0 && available.y > 0f) {
+                                            swipeDragging = true
+                                            rawDragOffsetPx += available.y
+                                            return Offset(0f, available.y)
+                                        }
+                                        return Offset.Zero
+                                    }
+
+                                    override suspend fun onPreFling(available: Velocity): Velocity {
+                                        if (rawDragOffsetPx <= 0f) return Velocity.Zero
+                                        val dismissed = latestSwipeEnabled && shouldDismissNowPlayingSwipe(
+                                            dragOffsetPx = rawDragOffsetPx,
+                                            velocityYPx = available.y,
+                                            thresholdPx = thresholdPx,
+                                            velocityThresholdPx = velocityThresholdPx,
+                                            minDragForFlingPx = minDragForFlingPx,
+                                        )
+                                        swipeDragging = false
+                                        rawDragOffsetPx = 0f
+                                        if (dismissed) {
+                                            swipeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnBack()
+                                        }
+                                        return available
+                                    }
+                                }
+                            }
+                            LaunchedEffect(swipeDismissEnabled) {
+                                if (!swipeDismissEnabled && (rawDragOffsetPx != 0f || swipeDragging)) {
+                                    swipeDragging = false
+                                    rawDragOffsetPx = 0f
+                                }
+                            }
+                            Column(
+                                Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(swipeConnection)
+                                    .graphicsLayer {
+                                        if (!reduce && displayOffsetPx > 0f) {
+                                            translationY = displayOffsetPx
+                                            alpha = 1f - (displayOffsetPx / (thresholdPx * 3f)).coerceIn(0f, 0.25f)
+                                        }
+                                    },
+                            ) {
                                 AppTopBar(
                                     title = stringResource(R.string.player_now_playing),
                                     onBack = onBack,
                                     containerColor = Color.Transparent,
+                                    modifier = Modifier.pointerInput(coverScrollState) {
+                                        var velocityTracker: VelocityTracker? = null
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                if (latestSwipeEnabled && coverScrollState.value == 0) {
+                                                    swipeDragging = true
+                                                    velocityTracker = VelocityTracker()
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                swipeDragging = false
+                                                rawDragOffsetPx = 0f
+                                                velocityTracker = null
+                                            },
+                                            onDragEnd = {
+                                                val velocityY = velocityTracker?.calculateVelocity()?.y ?: 0f
+                                                velocityTracker = null
+                                                val dismissed = latestSwipeEnabled && shouldDismissNowPlayingSwipe(
+                                                    dragOffsetPx = rawDragOffsetPx,
+                                                    velocityYPx = velocityY,
+                                                    thresholdPx = thresholdPx,
+                                                    velocityThresholdPx = velocityThresholdPx,
+                                                    minDragForFlingPx = minDragForFlingPx,
+                                                )
+                                                swipeDragging = false
+                                                rawDragOffsetPx = 0f
+                                                if (dismissed) {
+                                                    swipeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    latestOnBack()
+                                                }
+                                            },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                if (!latestSwipeEnabled || coverScrollState.value != 0) return@detectVerticalDragGestures
+                                                velocityTracker?.addPosition(change.uptimeMillis, change.position)
+                                                val next = (rawDragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                                if (next != rawDragOffsetPx) {
+                                                    rawDragOffsetPx = next
+                                                    change.consume()
+                                                }
+                                            },
+                                        )
+                                    },
                                     actions = {
                                         current?.takeIf { it.source == TrackSource.JAPANESE_ASMR }?.let { row ->
                                             val postId = row.workno?.takeIf { id -> id.isNotEmpty() && id.all { it in '0'..'9' } }
@@ -786,6 +953,21 @@ fun NowPlayingScreen(
                                         }
                                     },
                                 )
+                                if (!compactHeight) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 2.dp, bottom = 4.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 36.dp, height = 4.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)),
+                                        )
+                                    }
+                                }
                                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                                     val viewportHeight = maxHeight
                                     val compact = maxHeight < 480.dp || LocalDensity.current.fontScale >= 1.3f
@@ -795,7 +977,7 @@ fun NowPlayingScreen(
                                         minHeight = viewportHeight,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .verticalScroll(rememberScrollState())
+                                            .verticalScroll(coverScrollState)
                                             .padding(horizontal = 20.dp),
                                     ) {
                                         Box(Modifier.padding(top = 8.dp)) {
@@ -1029,7 +1211,7 @@ fun NowPlayingScreen(
                                     onDeleteChinese = { requestSubtitleDelete(SubtitleDeleteMode.CHINESE_ONLY) },
                                     onDeleteOriginal = { requestSubtitleDelete(SubtitleDeleteMode.ORIGINAL_ONLY) },
                                     onDelete = { requestSubtitleDelete(SubtitleDeleteMode.ALL_GENERATED) },
-                                    onSeek = viewModel.client::seekTo,
+                                    onSeek = { viewModel.client.seekTo(it, clearLoopIfOutside = true) },
                                     onBookmarkCue = { cue ->
                                         val key = currentContentKey
                                         if (trialSession != null) {
@@ -1042,6 +1224,27 @@ fun NowPlayingScreen(
                                             )
                                         }
                                     },
+                                    onBookmarkClip = { clipCues, note ->
+                                        val key = currentContentKey
+                                        if (trialSession != null) {
+                                            viewModel.showMessage(R.string.player_bookmark_trial_disabled)
+                                        } else if (!key.isNullOrBlank()) {
+                                            viewModel.addSubtitleClipBookmark(
+                                                expectedContentKey = key,
+                                                cues = clipCues,
+                                                displayMode = effectiveDisplayMode,
+                                                note = note,
+                                            )
+                                        }
+                                    },
+                                    onAbLoopRange = { startMs, endMs ->
+                                        viewModel.setAbLoopRange(startMs, endMs)
+                                    },
+                                    onOpenLibrarySearch = { queryText ->
+                                        subtitleSearchInitialQuery = queryText
+                                        subtitleSearchOpen = true
+                                    },
+                                    trackDurationMs = state.durationMs,
                                     onBack = { showSubtitles = false },
                                     embedded = true,
                                     compactEmbedded = maxHeight < 160.dp,
@@ -1128,19 +1331,32 @@ fun NowPlayingScreen(
                             errorPhase?.let { err ->
                                 PlaybackErrorBanner(
                                     error = err,
-                                    onRetry = viewModel::retryPlayback,
-                                    onPlayLocalCopy = viewModel::playOfflineFallback,
+                                    recoveryPlan = recoveryPlan,
+                                    onRetry = viewModel::retryCurrentItem,
+                                    onApplyLocalCopy = viewModel::applyRecoveryOption,
+                                    onRequestAltSource = { option -> pendingAltRecovery = option },
+                                    onOpenWorkDetails = { option ->
+                                        if (option.isBiliVideo) onOpenBiliVideo(option.workId)
+                                        else onOpenLibraryWork(option.workId)
+                                    },
+                                    onDismissRecovery = viewModel::dismissRecoveryPlan,
                                     modifier = Modifier.padding(bottom = 8.dp),
                                 )
                             }
                         }
+                        val bannerBedtimeAnchor = bedtimeAnchor?.takeIf { it.shouldShowBanner && trialSession == null }
                         AnimatedVisibility(
-                            visible = sleepNoticeAtMs != null,
+                            visible = sleepNoticeAtMs != null || bannerBedtimeAnchor != null,
                             enter = bannerEnter,
                             exit = bannerExit,
                         ) {
                             SleepNoticeBanner(
-                                onDismiss = viewModel.client::dismissSleepNotice,
+                                bedtimeAnchor = bannerBedtimeAnchor,
+                                onRestoreAnchor = viewModel::restoreBedtimeAnchor,
+                                onDismiss = {
+                                    viewModel.client.dismissSleepNotice()
+                                    viewModel.dismissBedtimeAnchorBanner()
+                                },
                                 modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
@@ -1173,10 +1389,19 @@ fun NowPlayingScreen(
                                 onToggleFavorite = { viewModel.toggleFavorite() },
                                 bookmarkCount = bookmarks.size,
                                 onOpenBookmarks = { bookmarksSheet = true },
+                                abLoop = abLoopState,
+                                onMarkAbLoopPoint = viewModel::markAbLoopPoint,
+                                playbackTuning = playbackTuning,
                                 modifier = Modifier.padding(bottom = 2.dp),
                             )
                         }
-                        SeekBar(state, onSeek = viewModel.client::seekTo)
+                        SeekBar(
+                            state = state,
+                            onSeek = viewModel.client::seekTo,
+                            abLoop = abLoopState,
+                            onMarkAbPoint = viewModel::markAbLoopPoint,
+                            onClearAbLoop = viewModel::clearAbLoop,
+                        )
                         BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = if (compactHeight) 0.dp else 4.dp)) {
                             val wrapControls = maxWidth < 268.dp
                             val ultraTight = maxWidth < 284.dp
@@ -1325,6 +1550,8 @@ fun NowPlayingScreen(
             remainingMs = remaining,
             hasChapters = chapters.isNotEmpty(),
             onCancelTimer = viewModel::cancelSleepTimer,
+            bedtimeAnchor = bedtimeAnchor?.takeIf { trialSession == null },
+            onRestoreBedtimeAnchor = viewModel::restoreBedtimeAnchor,
         )
     }
     if (audioTuningSheet) {
@@ -1337,6 +1564,15 @@ fun NowPlayingScreen(
             channelStatus = channelStatus,
             onChannelModeChange = viewModel::setChannelMode,
             onDismiss = { audioTuningSheet = false },
+            abLoop = abLoopState,
+            onSetAbLoopA = viewModel::setAbLoopA,
+            onSetAbLoopB = viewModel::setAbLoopB,
+            onClearAbLoop = viewModel::clearAbLoop,
+            playbackTuning = playbackTuning,
+            onLoudnessBoostEnabledChange = viewModel::setLoudnessBoostEnabled,
+            onLoudnessBoostLevelMbChange = viewModel::setLoudnessBoostLevelMb,
+            onPauseRewindEnabledChange = viewModel::setPauseRewindEnabled,
+            onPauseRewindSecondsChange = viewModel::setPauseRewindSeconds,
         )
     }
     if (bookmarksSheet) {
@@ -1347,7 +1583,36 @@ fun NowPlayingScreen(
             onJump = viewModel::jumpToBookmark,
             onAddBookmark = { note -> viewModel.addBookmark(note = note, expectedContentKey = currentContentKey) },
             onDeleteBookmark = viewModel::deleteBookmark,
+            onEditBookmark = viewModel::editBookmark,
+            onAbLoopBookmark = viewModel::setAbLoopRange,
+            onExportBookmarks = {
+                queueScope.launch {
+                    val exported = viewModel.exportCurrentBookmarksText(state.title.takeIf { it.isNotBlank() })
+                    if (exported.isNotBlank()) {
+                        bookmarkExportText = exported
+                    } else {
+                        viewModel.showMessage(R.string.bookmark_export_empty)
+                    }
+                }
+            },
             onDismiss = { bookmarksSheet = false },
+        )
+    }
+    bookmarkExportText?.let { text ->
+        BookmarkExportDialog(
+            text = text,
+            onDismiss = { bookmarkExportText = null },
+        )
+    }
+    if (subtitleSearchOpen) {
+        SubtitleSearchSheet(
+            initialQuery = subtitleSearchInitialQuery,
+            workFolderId = (workReturnTarget as? WorkReturnTarget.Work)?.folderId,
+            workTitle = null,
+            defaultToCurrentWork = false,
+            onSearch = viewModel::searchLibrarySubtitles,
+            onJumpHit = viewModel::jumpToSubtitleHit,
+            onDismiss = { subtitleSearchOpen = false },
         )
     }
     pendingClearBindingTrackId?.let { trackId ->
@@ -1361,6 +1626,16 @@ fun NowPlayingScreen(
                 viewModel.clearSubtitleBinding(trackId)
             },
             onDismiss = { pendingClearBindingTrackId = null },
+        )
+    }
+    pendingAltRecovery?.let { altOption ->
+        AltSourceRecoveryConfirmDialog(
+            option = altOption,
+            onConfirm = {
+                pendingAltRecovery = null
+                viewModel.applyRecoveryOption(altOption)
+            },
+            onDismiss = { pendingAltRecovery = null },
         )
     }
     if (confirmDesktopLock) {
@@ -1378,6 +1653,26 @@ fun NowPlayingScreen(
     }
     if (queueExpanded) {
         val queueEditingLocked = trialSession != null
+        val reduceMotion = LocalReduceMotion.current
+        val haptic = LocalHapticFeedback.current
+        val listState = rememberLazyListState()
+        val optimisticQueue = rememberOptimisticReorderList(
+            sourceItems = queue,
+            keyOf = { it.queueItemId },
+            enabled = !queueEditingLocked,
+        ) { orderedIds ->
+            viewModel.client.reorder(orderedIds)
+        }
+        val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+            if (optimisticQueue.onMove(from.index, to.index)) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+        LaunchedEffect(state.queueItemId) {
+            if (optimisticQueue.isDragging) return@LaunchedEffect
+            val index = optimisticQueue.items.indexOfFirst { it.queueItemId == state.queueItemId }
+            if (index >= 0) listState.scrollToItem(index)
+        }
         ModalBottomSheet(
             onDismissRequest = { queueExpanded = false },
             sheetState = queueSheet,
@@ -1394,7 +1689,7 @@ fun NowPlayingScreen(
                         onClick = { confirmClear = true },
                         enabled = queue.isNotEmpty() && !queueEditingLocked,
                         destructive = true,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        compact = true,
                     )
                 },
             )
@@ -1426,8 +1721,47 @@ fun NowPlayingScreen(
                         )
                     }
                 }
+            } else if (!queueEditingLocked) {
+                queueUndoEvent?.let { undoEvent ->
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.player_queue_switched),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AppOutlinedButton(
+                                text = stringResource(R.string.player_queue_undo),
+                                onClick = { viewModel.client.undoLastQueueReplace(undoEvent.token) },
+                                compact = true,
+                            )
+                            IconButton(onClick = { viewModel.client.dismissQueueUndo(undoEvent.token) }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.a11y_dismiss_hint),
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            if (queue.isEmpty()) {
+            if (optimisticQueue.items.isEmpty()) {
                 EmptyState(
                     title = stringResource(R.string.player_queue_empty_title),
                     message = stringResource(R.string.player_queue_empty_message),
@@ -1438,60 +1772,84 @@ fun NowPlayingScreen(
                     state = listState,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).navigationBarsPadding(),
                 ) {
-                    itemsIndexed(queue, key = { _, item -> item.queueItemId }) { index, item ->
-                        ReorderableItem(reorderState, key = item.queueItemId) {
+                    itemsIndexed(optimisticQueue.items, key = { _, item -> item.queueItemId }) { index, item ->
+                        ReorderableItem(
+                            reorderState,
+                            key = item.queueItemId,
+                            animateItemModifier = reorderableAnimateModifier(reduceMotion),
+                        ) { isDragging ->
                             val playing = item.queueItemId == state.queueItemId
-                            ListItem(
-                                headlineContent = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                supportingContent = item.artist?.takeIf { it.isNotBlank() }?.let { artist ->
-                                    { Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            ReorderableRowSurface(
+                                isDragging = isDragging,
+                                reduceMotion = reduceMotion,
+                                color = when {
+                                    playing -> MaterialTheme.colorScheme.secondaryContainer
+                                    isDragging -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    else -> Color.Transparent
                                 },
-                                leadingContent = {
-                                    Icon(
-                                        Icons.Default.DragHandle,
-                                        contentDescription = stringResource(R.string.a11y_drag_sort),
-                                        tint = if (queueEditingLocked) {
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                        } else {
-                                            LocalContentColor.current
-                                        },
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .then(if (queueEditingLocked) Modifier else Modifier.draggableHandle())
-                                            .padding(12.dp),
-                                    )
-                                },
-                                trailingContent = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        if (playing) {
-                                            AppOutlinedButton(
-                                                text = stringResource(R.string.player_restart_from_beginning),
-                                                onClick = {
-                                                    viewModel.client.playQueueItem(item.queueItemId, restartIfCurrent = true)
-                                                    closeQueue()
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { viewModel.client.remove(index, item.queueItemId) },
-                                            enabled = !queueEditingLocked,
+                            ) {
+                                ListItem(
+                                    headlineContent = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    supportingContent = item.artist?.takeIf { it.isNotBlank() }?.let { artist ->
+                                        { Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    },
+                                    leadingContent = {
+                                        Icon(
+                                            Icons.Default.DragHandle,
+                                            contentDescription = stringResource(R.string.a11y_drag_sort),
+                                            tint = if (queueEditingLocked) {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                            } else {
+                                                LocalContentColor.current
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .then(
+                                                    if (queueEditingLocked) {
+                                                        Modifier
+                                                    } else {
+                                                        Modifier.draggableHandle(
+                                                            onDragStarted = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                optimisticQueue.onDragStarted()
+                                                            },
+                                                            onDragStopped = { optimisticQueue.onDragStopped() },
+                                                        )
+                                                    },
+                                                )
+                                                .padding(12.dp),
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.a11y_queue_remove))
+                                            if (playing) {
+                                                AppOutlinedButton(
+                                                    text = stringResource(R.string.player_restart_from_beginning),
+                                                    onClick = {
+                                                        viewModel.client.playQueueItem(item.queueItemId, restartIfCurrent = true)
+                                                        closeQueue()
+                                                    },
+                                                    compact = true,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.client.remove(index, item.queueItemId) },
+                                                enabled = !queueEditingLocked,
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.a11y_queue_remove))
+                                            }
                                         }
-                                    }
-                                },
-                                modifier = Modifier.clickable {
-                                    viewModel.client.playQueueItem(item.queueItemId, restartIfCurrent = false)
-                                    closeQueue()
-                                },
-                                colors = ListItemDefaults.colors(
-                                    containerColor = if (playing) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                                ),
-                            )
+                                    },
+                                    modifier = Modifier.clickable {
+                                        viewModel.client.playQueueItem(item.queueItemId, restartIfCurrent = false)
+                                        closeQueue()
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                )
+                            }
                         }
                     }
                 }
@@ -1674,7 +2032,7 @@ private fun TrialSessionBanner(
                 AppOutlinedButton(
                     text = stringResource(R.string.player_trial_return),
                     onClick = onReturn,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    compact = true,
                     modifier = Modifier.semantics { contentDescription = returnDesc },
                 )
             }
@@ -1691,14 +2049,105 @@ private fun TrialSessionBanner(
     }
 }
 
+@Composable
+private fun formatRecoverySourceLabel(sourceLabel: String): String = when (sourceLabel.uppercase(java.util.Locale.ROOT)) {
+    TrackSource.ASMR.name -> "asmr.one"
+    TrackSource.DLSITE.name -> "DLsite"
+    TrackSource.JAPANESE_ASMR.name -> "Japanese ASMR"
+    TrackSource.BILIBILI.name -> stringResource(R.string.library_badge_bilibili)
+    TrackSource.YOUTUBE.name -> stringResource(R.string.clipboard_source_youtube)
+    TrackSource.LOCAL.name -> stringResource(R.string.online_source_local)
+    else -> sourceLabel
+}
+
+@Composable
+private fun AltSourceRecoveryConfirmDialog(
+    option: PlaybackRecoveryOption.AltSourceTrack,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sourceDisplay = formatRecoverySourceLabel(option.sourceLabel)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.player_recovery_alt_confirm_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.player_recovery_alt_source_row, sourceDisplay),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (option.workTitle.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.player_recovery_alt_work_row, option.workTitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (option.trackTitle.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.player_recovery_alt_track_row, option.trackTitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                option.durationDeltaMs?.takeIf { it > 0L }?.let { deltaMs ->
+                    val deltaText = if (deltaMs in 1L..999L) {
+                        stringResource(R.string.player_recovery_alt_duration_delta_subsecond)
+                    } else {
+                        formatDuration(deltaMs)
+                    }
+                    Text(
+                        text = stringResource(R.string.player_recovery_alt_duration_delta, deltaText),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!option.sameVersion) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.player_recovery_alt_version_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            AppPrimaryButton(
+                text = stringResource(R.string.player_recovery_alt_confirm_action),
+                onClick = onConfirm,
+            )
+        },
+        dismissButton = {
+            AppTextButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = onDismiss,
+            )
+        },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlaybackErrorBanner(
     error: PlaybackPhase.Error,
+    recoveryPlan: PlaybackRecoveryPlan?,
     onRetry: () -> Unit,
-    onPlayLocalCopy: () -> Unit,
+    onApplyLocalCopy: (PlaybackRecoveryOption.LocalCopy) -> Unit,
+    onRequestAltSource: (PlaybackRecoveryOption.AltSourceTrack) -> Unit,
+    onOpenWorkDetails: (PlaybackRecoveryOption.OpenWorkDetails) -> Unit,
+    onDismissRecovery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val options = recoveryPlan?.options.orEmpty()
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.errorContainer,
@@ -1730,67 +2179,154 @@ private fun PlaybackErrorBanner(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (recoveryPlan != null) {
+                    IconButton(onClick = onDismissRecovery) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.a11y_player_recovery_dismiss),
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AppTonalButton(
-                    text = stringResource(R.string.common_retry),
-                    onClick = onRetry,
-                    leadingIcon = Icons.Default.Refresh,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                )
-                if (error.hasOfflineFallback) {
-                    val localCopyDesc = stringResource(R.string.a11y_player_play_local_copy)
-                    AppOutlinedButton(
-                        text = stringResource(R.string.player_play_local_copy),
-                        onClick = onPlayLocalCopy,
+                if (error.retryable) {
+                    AppTonalButton(
+                        text = stringResource(R.string.common_retry),
+                        onClick = onRetry,
+                        leadingIcon = Icons.Default.Refresh,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.semantics { contentDescription = localCopyDesc },
                     )
+                }
+                options.forEach { option ->
+                    when (option) {
+                        is PlaybackRecoveryOption.LocalCopy -> {
+                            val localCopyDesc = stringResource(R.string.a11y_player_play_local_copy)
+                            AppOutlinedButton(
+                                text = stringResource(R.string.player_recovery_local_copy),
+                                onClick = { onApplyLocalCopy(option) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.semantics { contentDescription = localCopyDesc },
+                            )
+                        }
+                        is PlaybackRecoveryOption.AltSourceTrack -> {
+                            AppOutlinedButton(
+                                text = stringResource(
+                                    R.string.player_recovery_alt_source_action,
+                                    formatRecoverySourceLabel(option.sourceLabel),
+                                ),
+                                onClick = { onRequestAltSource(option) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            )
+                        }
+                        is PlaybackRecoveryOption.OpenWorkDetails -> {
+                            AppOutlinedButton(
+                                text = stringResource(R.string.player_recovery_open_work),
+                                onClick = { onOpenWorkDetails(option) },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SleepNoticeBanner(
+    bedtimeAnchor: BedtimeAnchor?,
+    onRestoreAnchor: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = CircleShape,
+        shape = if (bedtimeAnchor != null) MaterialTheme.shapes.large else CircleShape,
         color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                Icons.Outlined.Timer,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = stringResource(R.string.player_sleep_timer_notice_banner),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            AppOutlinedButton(
-                text = stringResource(R.string.player_got_it),
-                onClick = onDismiss,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-            )
+        if (bedtimeAnchor != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.Timer,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.player_sleep_timer_notice_banner),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                val restoreDesc = stringResource(R.string.a11y_player_bedtime_anchor_restore)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AppOutlinedButton(
+                        text = stringResource(
+                            R.string.player_bedtime_anchor_restore_short,
+                            formatDuration(bedtimeAnchor.positionMs),
+                        ),
+                        onClick = onRestoreAnchor,
+                        compact = true,
+                        modifier = Modifier.semantics { contentDescription = restoreDesc },
+                    )
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_got_it),
+                        onClick = onDismiss,
+                        compact = true,
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Timer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.player_sleep_timer_notice_banner),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                AppOutlinedButton(
+                    text = stringResource(R.string.player_got_it),
+                    onClick = onDismiss,
+                    compact = true,
+                )
+            }
         }
     }
 }

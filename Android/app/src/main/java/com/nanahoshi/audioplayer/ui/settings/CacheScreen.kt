@@ -64,10 +64,16 @@ internal fun CacheSettingsBody(
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { viewModel.refresh() }
     val used = viewModel.usedBytes
+    val tempUsed = viewModel.tempMediaUsedBytes
     val usageText = if (used == null) {
         stringResource(R.string.settings_cache_stats_loading)
     } else {
         stringResource(R.string.cache_usage, formatCacheBytes(used))
+    }
+    val tempMediaText = if (tempUsed == null) {
+        stringResource(R.string.settings_cache_stats_loading)
+    } else {
+        stringResource(R.string.cache_temp_media_usage, formatCacheBytes(tempUsed))
     }
     Column(
         modifier
@@ -78,6 +84,12 @@ internal fun CacheSettingsBody(
         SettingsGroup(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             ListItem(
                 headlineContent = { Text(usageText) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+            HorizontalDivider()
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.cache_temp_media_title)) },
+                supportingContent = { Text(tempMediaText) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
             HorizontalDivider()
@@ -125,16 +137,26 @@ class CacheViewModel(app: Application) : AndroidViewModel(app) {
     val limitBytes = cache.limitBytes
     var usedBytes by mutableStateOf<Long?>(null)
         private set
+    var tempMediaUsedBytes by mutableStateOf<Long?>(null)
+        private set
     var clearing by mutableStateOf(false)
         private set
     var cleared by mutableStateOf(false)
         private set
     private var refreshJob: Job? = null
 
+    private suspend fun reloadUsage() {
+        val (total, temp) = withContext(Dispatchers.IO) {
+            cache.usage() to graph.tempMedia.usageBytes()
+        }
+        usedBytes = total
+        tempMediaUsedBytes = temp
+    }
+
     fun refresh() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
-            usedBytes = withContext(Dispatchers.IO) { cache.usage() }
+            reloadUsage()
         }
     }
 
@@ -142,7 +164,7 @@ class CacheViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             cleared = false
             cache.setLimit(bytes)
-            usedBytes = withContext(Dispatchers.IO) { cache.usage() }
+            reloadUsage()
         }
     }
 
@@ -153,7 +175,7 @@ class CacheViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // OfflineHubTab.CACHE owns cacheDir only; downloads and staging are not cache.
                 cache.clearAll()
-                usedBytes = withContext(Dispatchers.IO) { cache.usage() }
+                reloadUsage()
                 cleared = true
             } catch (cancelled: CancellationException) {
                 throw cancelled

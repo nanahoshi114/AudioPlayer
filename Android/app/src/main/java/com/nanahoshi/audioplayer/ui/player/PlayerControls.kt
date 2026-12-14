@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -74,6 +75,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Speed
@@ -108,7 +110,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -135,7 +139,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nanahoshi.audioplayer.playback.AbLoopState
 import com.nanahoshi.audioplayer.playback.PlaybackPhase
+import com.nanahoshi.audioplayer.playback.PlaybackTuning
 import com.nanahoshi.audioplayer.playback.PlayerUiState
 import com.nanahoshi.audioplayer.data.TaskKey
 import com.nanahoshi.audioplayer.data.TaskKind
@@ -162,6 +168,7 @@ import com.nanahoshi.audioplayer.ui.components.CoverImage
 import com.nanahoshi.audioplayer.ui.components.DeleteSubtitleLanguageDialog
 import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.InfoNoticeDialog
+import com.nanahoshi.audioplayer.ui.components.LabelBadge
 import com.nanahoshi.audioplayer.ui.components.ModalSheetHeader
 import com.nanahoshi.audioplayer.ui.components.RoundedProgress
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
@@ -410,21 +417,75 @@ internal fun PlayerDockAction(
 }
 
 @Composable
-internal fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
+internal fun SeekBar(
+    state: PlayerUiState,
+    onSeek: (Long) -> Unit,
+    abLoop: AbLoopState = AbLoopState(),
+    onMarkAbPoint: (() -> Unit)? = null,
+    onClearAbLoop: (() -> Unit)? = null,
+) {
     val duration = state.durationMs
     val canScrub = duration > 0L
     var dragValue by remember(state.queueItemId, canScrub) { mutableStateOf<Float?>(null) }
     val previewPosition = dragValue?.let { playbackSeekPosition(it, duration) }
+    val showAbLoop = (abLoop.hasA || abLoop.isActive) && canScrub
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
     Column {
-        Slider(
-            value = dragValue ?: playbackProgress(state.positionMs, duration),
-            enabled = canScrub,
-            onValueChange = { dragValue = it },
-            onValueChangeFinished = {
-                dragValue?.let { playbackSeekPosition(it, duration) }?.let(onSeek)
-                dragValue = null
-            },
-        )
+        Box(Modifier.fillMaxWidth()) {
+            Slider(
+                value = dragValue ?: playbackProgress(state.positionMs, duration),
+                enabled = canScrub,
+                onValueChange = { dragValue = it },
+                onValueChangeFinished = {
+                    dragValue?.let { playbackSeekPosition(it, duration) }?.let(onSeek)
+                    dragValue = null
+                },
+            )
+            if (showAbLoop) {
+                Canvas(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(horizontal = 10.dp),
+                ) {
+                    val width = size.width
+                    val centerY = size.height / 2f
+                    val aFraction = abLoop.pointAMs?.let { playbackProgress(it, duration) }
+                    val bFraction = abLoop.pointBMs?.let { playbackProgress(it, duration) }
+                    if (aFraction != null && bFraction != null && bFraction > aFraction) {
+                        val barHeight = 6.dp.toPx()
+                        val left = width * aFraction
+                        val right = width * bFraction
+                        drawRoundRect(
+                            color = tertiaryColor.copy(alpha = 0.55f),
+                            topLeft = Offset(left, centerY - barHeight / 2f),
+                            size = Size((right - left).coerceAtLeast(2.dp.toPx()), barHeight),
+                            cornerRadius = CornerRadius(barHeight / 2f, barHeight / 2f),
+                        )
+                    }
+                    val markerWidth = 3.dp.toPx()
+                    val markerHeight = 14.dp.toPx()
+                    if (aFraction != null) {
+                        val x = (width * aFraction - markerWidth / 2f).coerceIn(0f, (width - markerWidth).coerceAtLeast(0f))
+                        drawRoundRect(
+                            color = primaryColor,
+                            topLeft = Offset(x, centerY - markerHeight / 2f),
+                            size = Size(markerWidth, markerHeight),
+                            cornerRadius = CornerRadius(markerWidth / 2f, markerWidth / 2f),
+                        )
+                    }
+                    if (bFraction != null) {
+                        val x = (width * bFraction - markerWidth / 2f).coerceIn(0f, (width - markerWidth).coerceAtLeast(0f))
+                        drawRoundRect(
+                            color = tertiaryColor,
+                            topLeft = Offset(x, centerY - markerHeight / 2f),
+                            size = Size(markerWidth, markerHeight),
+                            cornerRadius = CornerRadius(markerWidth / 2f, markerWidth / 2f),
+                        )
+                    }
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 formatDuration(previewPosition ?: state.positionMs),
@@ -436,6 +497,48 @@ internal fun SeekBar(state: PlayerUiState, onSeek: (Long) -> Unit) {
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (showAbLoop) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val badgeText = if (abLoop.isActive && abLoop.pointAMs != null && abLoop.pointBMs != null) {
+                    stringResource(
+                        R.string.player_ab_loop_range_short,
+                        formatDuration(abLoop.pointAMs),
+                        formatDuration(abLoop.pointBMs),
+                    )
+                } else {
+                    stringResource(
+                        R.string.player_ab_loop_a_short,
+                        formatDuration(abLoop.pointAMs ?: 0L),
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    LabelBadge(
+                        text = badgeText,
+                        color = if (abLoop.isActive) tertiaryColor else primaryColor,
+                    )
+                }
+                if (!abLoop.isActive && onMarkAbPoint != null) {
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_ab_loop_set_b),
+                        onClick = onMarkAbPoint,
+                        compact = true,
+                    )
+                }
+                if (onClearAbLoop != null) {
+                    AppOutlinedButton(
+                        text = stringResource(R.string.player_ab_loop_clear),
+                        onClick = onClearAbLoop,
+                        compact = true,
+                    )
+                }
+            }
         }
     }
 }
@@ -461,10 +564,17 @@ internal fun PlayerQuickBar(
     bookmarkCount: Int,
     onOpenBookmarks: () -> Unit,
     modifier: Modifier = Modifier,
+    abLoop: AbLoopState = AbLoopState(),
+    onMarkAbLoopPoint: (() -> Unit)? = null,
+    playbackTuning: PlaybackTuning = PlaybackTuning(),
 ) {
     val repeatLabel = stringResource(repeatModeLabelRes(repeatMode))
     val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
-    val tuningActive = abs(playbackSpeed - 1f) >= 0.02f || channelMode != ChannelMode.NORMAL
+    val tuningActive = abs(playbackSpeed - 1f) >= 0.02f ||
+        channelMode != ChannelMode.NORMAL ||
+        playbackTuning.loudnessBoostEnabled ||
+        playbackTuning.pauseRewindEnabled
+    val abActive = abLoop.hasA || abLoop.isActive
     val speedLabel = stringResource(R.string.player_speed_short, formatSpeedShort(playbackSpeed))
     val tuningA11y = stringResource(R.string.a11y_player_audio_tuning)
     Row(
@@ -481,6 +591,24 @@ internal fun PlayerQuickBar(
                 contentDescription = stringResource(R.string.a11y_player_repeat_mode, repeatLabel),
                 tint = if (repeatActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        if (onMarkAbLoopPoint != null) {
+            IconButton(
+                onClick = onMarkAbLoopPoint,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Loop,
+                    contentDescription = stringResource(
+                        when {
+                            abLoop.isActive -> R.string.a11y_player_ab_loop_clear
+                            abLoop.hasA -> R.string.a11y_player_ab_loop_set_b
+                            else -> R.string.a11y_player_ab_loop_set_a
+                        },
+                    ),
+                    tint = if (abActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         val interaction = remember { MutableInteractionSource() }
         Surface(
@@ -511,7 +639,7 @@ internal fun PlayerQuickBar(
                 },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {

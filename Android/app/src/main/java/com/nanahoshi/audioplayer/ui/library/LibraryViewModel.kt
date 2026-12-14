@@ -8,6 +8,7 @@ import com.nanahoshi.audioplayer.asmr.AsmrErrorKind
 import com.nanahoshi.audioplayer.text.resolveNoUrl
 import androidx.annotation.StringRes
 import com.nanahoshi.audioplayer.R
+import com.nanahoshi.audioplayer.data.SubtitleLibraryHit
 import com.nanahoshi.audioplayer.text.TextRef
 import com.nanahoshi.audioplayer.text.UserFacingException
 
@@ -121,6 +122,16 @@ private data class ListeningMatch(
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val graph = app.graph()
+
+    suspend fun searchLibrarySubtitles(query: String, workFolderId: Long? = null): List<SubtitleLibraryHit> =
+        graph.subtitleSearch.search(query, workFolderId)
+
+    fun jumpToSubtitleHit(hit: SubtitleLibraryHit) {
+        graph.launchGuarded(viewModelScope, R.string.player_subtitle_search_unavailable) {
+            if (!graph.subtitleSearch.jumpToHit(hit)) graph.show(R.string.player_subtitle_search_unavailable)
+        }
+    }
+
     private val appContext = app.applicationContext
     private val batchWhisper = LibraryBatchWhisper(graph, appContext)
     val removalPolicy = graph.library.observeAllFolders().map {

@@ -5,6 +5,7 @@ import androidx.compose.ui.res.stringResource
 import com.nanahoshi.audioplayer.ui.asmr.workLabel
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,23 +15,27 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,9 +49,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -73,12 +81,11 @@ import com.nanahoshi.audioplayer.ui.components.EmptyState
 import com.nanahoshi.audioplayer.ui.components.ImmersiveTopBar
 import com.nanahoshi.audioplayer.ui.components.ImmersiveWorkScaffold
 import com.nanahoshi.audioplayer.ui.components.LoadingState
-import com.nanahoshi.audioplayer.ui.components.RoundedProgress
-import com.nanahoshi.audioplayer.ui.components.SectionHeader
 import com.nanahoshi.audioplayer.ui.components.SegmentedTabBar
 import com.nanahoshi.audioplayer.ui.components.SelectionTopBar
 import com.nanahoshi.audioplayer.ui.components.StatusBadge
 import com.nanahoshi.audioplayer.ui.components.StatusTone
+import com.nanahoshi.audioplayer.ui.components.SubtitleSearchSheet
 import com.nanahoshi.audioplayer.ui.components.WorkHeader
 import com.nanahoshi.audioplayer.ui.components.formatDuration
 import com.nanahoshi.audioplayer.ui.components.pressScale
@@ -148,6 +155,7 @@ fun LibraryWorkScreen(
     var bindingTrack by remember { mutableStateOf<TrackEntity?>(null) }
     var bindingSubtitleFile by remember { mutableStateOf<LibraryFileEntity?>(null) }
     var batchBindingOpen by remember { mutableStateOf(false) }
+    var subtitleSearchOpen by remember { mutableStateOf(false) }
     val batchSubtitlePrep by viewModel.batchSubtitlePrep.collectAsStateWithLifecycle()
     var lastBatchSelectionMode by rememberSaveable { mutableStateOf(false) }
     var refreshBatchPrepOnResume by rememberSaveable { mutableStateOf(false) }
@@ -262,6 +270,13 @@ fun LibraryWorkScreen(
                                     )
                                 }
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.library_search_subtitles)) },
+                                    onClick = {
+                                        menu = false
+                                        subtitleSearchOpen = true
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.library_batch_bind_subtitles)) },
                                     onClick = {
                                         menu = false
@@ -360,8 +375,6 @@ fun LibraryWorkScreen(
                         }
                     }
                 }
-            },
-            controls = {
                 workContinueHint?.let { hint ->
                     WorkContinueHintCard(
                         trackTitle = hint.trackTitle,
@@ -370,30 +383,21 @@ fun LibraryWorkScreen(
                         onResume = viewModel::resumeCurrentWork,
                     )
                 }
+            },
+            controls = {
                 val toggleSubDesc = stringResource(R.string.a11y_show_subtitle_files)
-                SectionHeader(stringResource(R.string.library_files_section))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                val anyFilterActive = offlineOnly || withSubtitlesOnly || showSubtitleFiles
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AppFilterChip(
-                        selected = showSubtitleFiles,
-                        onClick = viewModel::toggleSubtitleFiles,
-                        label = stringResource(R.string.library_show_subtitle_files),
-                        leadingIcon = { Icon(Icons.Default.Subtitles, contentDescription = null) },
-                        modifier = Modifier.semantics { contentDescription = toggleSubDesc },
-                    )
-                    AppFilterChip(
-                        selected = offlineOnly,
-                        onClick = viewModel::toggleOfflineOnly,
-                        label = stringResource(R.string.library_filter_offline),
-                    )
-                    AppFilterChip(
-                        selected = withSubtitlesOnly,
-                        onClick = viewModel::toggleWithSubtitlesOnly,
-                        label = stringResource(R.string.library_filter_with_subtitles),
+                    Text(
+                        text = stringResource(R.string.library_files_section),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
                     )
                     if (workDefaultFolderId != null && workDefaultFolderId == request?.folderId) {
                         StatusBadge(
@@ -408,6 +412,35 @@ fun LibraryWorkScreen(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LibraryFilterPrefix(active = anyFilterActive)
+                    AppFilterChip(
+                        selected = offlineOnly,
+                        onClick = viewModel::toggleOfflineOnly,
+                        label = stringResource(R.string.library_filter_offline),
+                        leadingIcon = filterSelectedCheckIcon(offlineOnly),
+                    )
+                    AppFilterChip(
+                        selected = withSubtitlesOnly,
+                        onClick = viewModel::toggleWithSubtitlesOnly,
+                        label = stringResource(R.string.library_filter_with_subtitles),
+                        leadingIcon = filterSelectedCheckIcon(withSubtitlesOnly),
+                    )
+                    AppFilterChip(
+                        selected = showSubtitleFiles,
+                        onClick = viewModel::toggleSubtitleFiles,
+                        label = stringResource(R.string.library_show_subtitle_files),
+                        leadingIcon = filterSelectedCheckIcon(showSubtitleFiles),
+                        modifier = Modifier.semantics { contentDescription = toggleSubDesc },
+                    )
+                }
                 if (workSources.size > 1) {
                     SegmentedTabBar(
                         options = workSources,
@@ -418,13 +451,15 @@ fun LibraryWorkScreen(
                     )
                 }
                 val subfolderTrail = location?.path.orEmpty().drop(1).map { LibraryCrumb(it.id, it.name) }
-                LibraryBreadcrumb(
-                    trail = subfolderTrail,
-                    rootLabel = stringResource(R.string.library_root_label),
-                    onRoot = { viewModel.goToWorkAncestor(headerFolder.id) },
-                    onCrumb = { index -> viewModel.goToWorkAncestor(subfolderTrail[index].id) },
-                    revealCurrent = true,
-                )
+                if (subfolderTrail.isNotEmpty()) {
+                    LibraryBreadcrumb(
+                        trail = subfolderTrail,
+                        rootLabel = stringResource(R.string.library_root_label),
+                        onRoot = { viewModel.goToWorkAncestor(headerFolder.id) },
+                        onCrumb = { index -> viewModel.goToWorkAncestor(subfolderTrail[index].id) },
+                        revealCurrent = true,
+                    )
+                }
             },
         ) {
             if (folders.isEmpty() && entries.isEmpty()) {
@@ -600,6 +635,15 @@ fun LibraryWorkScreen(
             onDismiss = { batchBindingOpen = false },
         )
     }
+    if (subtitleSearchOpen && headerFolder != null) {
+        SubtitleSearchSheet(
+            workFolderId = headerFolder.id,
+            workTitle = facts?.title,
+            onSearch = viewModel::searchLibrarySubtitles,
+            onJumpHit = viewModel::jumpToSubtitleHit,
+            onDismiss = { subtitleSearchOpen = false },
+        )
+    }
     batchSubtitlePrep?.let { summary ->
         BatchSubtitlePrepSheet(
             summary = summary,
@@ -638,6 +682,35 @@ fun LibraryWorkScreen(
 }
 
 @Composable
+internal fun LibraryFilterPrefix(active: Boolean, modifier: Modifier = Modifier) {
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.FilterList,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = stringResource(R.string.library_filter_prefix),
+            style = MaterialTheme.typography.labelMedium,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+internal fun filterSelectedCheckIcon(selected: Boolean): (@Composable () -> Unit)? =
+    if (!selected) null else {
+        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+    }
+
+@Composable
 private fun WorkContinueHintCard(
     trackTitle: String,
     positionMs: Long,
@@ -653,42 +726,53 @@ private fun WorkContinueHintCard(
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp)
             .heightIn(min = 48.dp)
             .pressScale(interaction),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     Icons.Default.PlayCircle,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(22.dp),
                 )
                 Text(
-                    text = stringResource(
-                        R.string.library_work_continue_hint,
-                        trackTitle,
-                        formatDuration(positionMs),
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = stringResource(R.string.library_work_continue_title, trackTitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                Text(
+                    text = formatDuration(positionMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
             if (durationMs > 0L) {
-                RoundedProgress(progress = playbackProgress(positionMs, durationMs))
+                LinearProgressIndicator(
+                    progress = { playbackProgress(positionMs, durationMs) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 6.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape),
+                    trackColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.16f),
+                    strokeCap = StrokeCap.Round,
+                )
             }
         }
     }
