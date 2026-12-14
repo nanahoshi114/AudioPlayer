@@ -887,6 +887,7 @@ private fun OfflineModelPanel(
             AppOutlinedButton(
                 text = stringResource(R.string.settings_cancel_download),
                 onClick = onCancel,
+                compact = true,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -907,6 +908,7 @@ private fun OfflineModelPanel(
                     text = stringResource(R.string.settings_delete_model),
                     onClick = { confirmDelete = true },
                     destructive = true,
+                    compact = true,
                 )
             }
             if (confirmDelete) {

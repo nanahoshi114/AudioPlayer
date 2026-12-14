@@ -319,7 +319,7 @@ fun BiliVideoScreen(
                     AppOutlinedButton(
                         text = stringResource(if (allSelected) R.string.bilibili_deselect_all else R.string.bilibili_select_all),
                         onClick = viewModel::all,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        compact = true,
                     )
                 }
             },

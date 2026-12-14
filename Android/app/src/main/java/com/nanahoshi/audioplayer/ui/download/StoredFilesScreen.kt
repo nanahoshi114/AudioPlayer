@@ -550,6 +550,7 @@ private fun SubtitlePreviewDialog(
                                     onClick = { confirmTarget = SubtitleLanguageDelete.CHINESE },
                                     enabled = !busy,
                                     destructive = true,
+                                    compact = true,
                                 )
                             }
                             if (showDeleteOriginal) {
@@ -558,6 +559,7 @@ private fun SubtitlePreviewDialog(
                                     onClick = { confirmTarget = SubtitleLanguageDelete.ORIGINAL },
                                     enabled = !busy,
                                     destructive = true,
+                                    compact = true,
                                 )
                             }
                         }

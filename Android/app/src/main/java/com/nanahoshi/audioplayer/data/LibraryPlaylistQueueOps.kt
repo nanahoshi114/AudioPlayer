@@ -25,6 +25,21 @@ internal fun insertionIndex(order: List<Long>, anchor: Long?, persisted: Long?):
     return index?.plus(1) ?: order.size
 }
 
+/** 合并 UI 乐观排序与权威 ID 列表：忽略已删除项并保留并发新增项的尾部相对顺序。 */
+internal fun reconcileReorderedIds(currentIds: List<Long>, desiredIds: List<Long>): List<Long> {
+    if (currentIds.isEmpty()) return emptyList()
+    val available = currentIds.toHashSet()
+    val seen = HashSet<Long>(currentIds.size)
+    val result = ArrayList<Long>(currentIds.size)
+    for (id in desiredIds) {
+        if (id in available && seen.add(id)) result.add(id)
+    }
+    for (id in currentIds) {
+        if (seen.add(id)) result.add(id)
+    }
+    return result
+}
+
 /** 自建播放列表与播放队列的读写。 */
 internal fun playlistAdditions(ids: List<Long>, valid: Set<Long>, existing: Set<Long>) =
     ids.distinct().filter { it > 0 && it in valid && it !in existing }
@@ -103,6 +118,19 @@ internal class LibraryPlaylistQueueOps(private val repo: LibraryRepository) {
         db.withTransaction {
             reorder(db.playlists().items(playlistId), from, to) { id, position ->
                 db.playlists().updatePosition(id, position)
+            }
+            db.playlists().touch(playlistId, System.currentTimeMillis())
+        }
+    }
+
+    suspend fun reorderPlaylistItems(playlistId: Long, orderedItemIds: List<Long>) = withContext(Dispatchers.IO) {
+        if (db.collections().get(playlistId) != null) throw UserFacingException(TextRef.Res(R.string.library_online_playlist_readonly))
+        db.withTransaction {
+            val currentIds = db.playlists().items(playlistId).map { it.id }
+            val targetIds = reconcileReorderedIds(currentIds, orderedItemIds)
+            if (targetIds == currentIds) return@withTransaction
+            targetIds.forEachIndexed { index, id ->
+                if (currentIds[index] != id) db.playlists().updatePosition(id, index)
             }
             db.playlists().touch(playlistId, System.currentTimeMillis())
         }

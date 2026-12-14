@@ -518,6 +518,7 @@ fun OnlineWorkScreen(
                             AppOutlinedButton(
                                 text = stringResource(R.string.common_retry),
                                 onClick = { viewModel.retryJaDiscovery() },
+                                compact = true,
                             )
                         }
                     }
@@ -552,6 +553,7 @@ fun OnlineWorkScreen(
                         AppOutlinedButton(
                             text = stringResource(R.string.online_refresh_ja),
                             onClick = { viewModel.openJaPost(selected, refresh = true) },
+                            compact = true,
                             leadingIcon = Icons.Default.Refresh,
                         )
                     }

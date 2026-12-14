@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,11 +33,20 @@ internal fun CollectionCatalogue(model: BiliBrowserViewModel, open: (BiliCollect
         onLoadMore = page::loadMore,
     )
     Column(modifier) {
-        if (page.loading) Row(Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.bilibili_reading_collections), Modifier.weight(1f).padding(16.dp))
+        if (page.loading) Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.bilibili_reading_collections),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+            )
             AppOutlinedButton(
                 text = stringResource(R.string.common_stop),
                 onClick = page::cancel,
+                compact = true,
             )
         }
         if (page.items.isEmpty() && !page.loading && page.error == null) EmptyState(

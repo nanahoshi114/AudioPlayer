@@ -71,6 +71,7 @@ internal fun BiliImportDialog(
                                         it.copy(selected = if (it.selected == all) emptySet() else all)
                                     }
                                 },
+                                compact = true,
                             )
                         }
                         option.details.parts.forEach { part ->

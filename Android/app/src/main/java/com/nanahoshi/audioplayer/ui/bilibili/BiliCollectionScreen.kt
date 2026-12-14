@@ -190,6 +190,7 @@ fun BiliCollectionScreen(
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppFilterChip(
                         selected = saved,
@@ -202,6 +203,7 @@ fun BiliCollectionScreen(
                         stringResource(R.string.bilibili_refresh_catalogue),
                         onClick = model::refresh,
                         enabled = !model.busy && !model.loading,
+                        compact = true,
                         leadingIcon = Icons.Default.Refresh,
                     )
                 }
@@ -218,6 +220,7 @@ fun BiliCollectionScreen(
                             AppOutlinedButton(
                                 stringResource(R.string.common_stop),
                                 onClick = { if (model.preparing) model.cancelPreparation() else model.stopRefresh() },
+                                compact = true,
                             )
                         }
                     }
@@ -239,6 +242,7 @@ fun BiliCollectionScreen(
                                 stringResource(R.string.bilibili_retry_read),
                                 onClick = model::refresh,
                                 enabled = !model.busy && !model.loading,
+                                compact = true,
                             )
                         }
                     }
@@ -265,6 +269,7 @@ fun BiliCollectionScreen(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     CollectionSortSelector(
                         sort = model.sort,
@@ -277,6 +282,7 @@ fun BiliCollectionScreen(
                         stringResource(R.string.bilibili_select_all_loaded),
                         onClick = model::selectAll,
                         enabled = !model.busy,
+                        compact = true,
                     )
                 }
             },

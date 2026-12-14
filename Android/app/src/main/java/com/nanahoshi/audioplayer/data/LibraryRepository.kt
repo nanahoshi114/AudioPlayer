@@ -472,6 +472,9 @@ class LibraryRepository(
     suspend fun movePlaylistItem(playlistId: Long, from: Int, to: Int) =
         playlistOps.movePlaylistItem(playlistId, from, to)
 
+    suspend fun reorderPlaylistItems(playlistId: Long, orderedItemIds: List<Long>) =
+        playlistOps.reorderPlaylistItems(playlistId, orderedItemIds)
+
     suspend fun playlistTracks(playlistId: Long): List<TrackEntity> = playlistOps.playlistTracks(playlistId)
 
     suspend fun insertMixedQueueAfter(anchorQueueItemId: Long?, items: List<QueuePlayable>): QueueInsertionResult =

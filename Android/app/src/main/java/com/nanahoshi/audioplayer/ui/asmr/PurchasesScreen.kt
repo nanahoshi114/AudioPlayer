@@ -486,6 +486,7 @@ fun PurchasesScreen(
                                         AppOutlinedButton(
                                             text = stringResource(R.string.common_retry),
                                             onClick = { viewModel.reload() },
+                                            compact = true,
                                         )
                                     }
                                 }

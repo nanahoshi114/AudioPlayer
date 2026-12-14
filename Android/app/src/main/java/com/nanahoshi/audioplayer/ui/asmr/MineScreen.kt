@@ -237,10 +237,12 @@ fun MineScreen(
                         AppOutlinedButton(
                             text = stringResource(R.string.mine_asset_youtube_liked),
                             onClick = { onOpenYouTubeList("LL") },
+                            compact = true,
                         )
                         AppOutlinedButton(
                             text = stringResource(R.string.mine_asset_youtube_watch_later),
                             onClick = { onOpenYouTubeList("WL") },
+                            compact = true,
                         )
                     }
                 }

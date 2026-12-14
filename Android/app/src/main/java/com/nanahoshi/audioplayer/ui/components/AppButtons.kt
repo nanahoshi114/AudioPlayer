@@ -3,8 +3,10 @@ package com.nanahoshi.audioplayer.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
@@ -22,11 +24,15 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,7 +107,7 @@ fun AppTonalButton(
     }
 }
 
-/** Tier 3 描边辅助操作全胶囊按钮。 */
+/** Tier 3 描边辅助操作全胶囊按钮；[compact] 为 true 时收紧视觉边框高度，仍保留 48dp 触控区。 */
 @Composable
 fun AppOutlinedButton(
     text: String,
@@ -109,20 +115,45 @@ fun AppOutlinedButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     destructive: Boolean = false,
+    compact: Boolean = false,
     leadingIcon: ImageVector? = null,
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    contentPadding: PaddingValues = if (compact) PaddingValues(horizontal = 12.dp, vertical = 6.dp) else ButtonDefaults.ContentPadding,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val colors = if (destructive) {
-        ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-    } else {
-        ButtonDefaults.outlinedButtonColors()
-    }
     val borderColor = if (destructive) {
         MaterialTheme.colorScheme.error
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }.let { if (enabled) it else it.copy(alpha = 0.38f) }
+    if (compact) {
+        val contentColor = (if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            .let { if (enabled) it else it.copy(alpha = 0.38f) }
+        Surface(
+            onClick = onClick,
+            modifier = modifier.pressScale(interactionSource),
+            enabled = enabled,
+            shape = CircleShape,
+            color = Color.Transparent,
+            contentColor = contentColor,
+            border = BorderStroke(1.dp, borderColor),
+            interactionSource = interactionSource,
+        ) {
+            ProvideTextStyle(MaterialTheme.typography.labelLarge) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(contentPadding),
+                ) {
+                    PillButtonContent(text = text, leadingIcon = leadingIcon)
+                }
+            }
+        }
+        return
+    }
+    val colors = if (destructive) {
+        ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+    } else {
+        ButtonDefaults.outlinedButtonColors()
+    }
     OutlinedButton(
         onClick = onClick,
         modifier = modifier

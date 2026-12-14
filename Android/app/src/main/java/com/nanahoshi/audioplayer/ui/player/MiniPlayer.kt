@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -252,7 +251,7 @@ private fun MiniPlayerCard(
                     AppOutlinedButton(
                         text = stringResource(R.string.player_trial_return),
                         onClick = viewModel::exitTrial,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        compact = true,
                         modifier = Modifier.semantics { contentDescription = returnDesc },
                     )
                 }

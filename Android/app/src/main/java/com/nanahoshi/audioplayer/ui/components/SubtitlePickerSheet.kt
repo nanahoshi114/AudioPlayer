@@ -744,17 +744,20 @@ private fun SubtitleOffsetCard(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 AppOutlinedButton(
                     text = stringResource(R.string.subtitle_picker_offset_minus),
                     onClick = { onDelta(-500L) },
                     enabled = enabled,
+                    compact = true,
                     modifier = Modifier.semantics { contentDescription = minusDesc },
                 )
                 AppOutlinedButton(
                     text = stringResource(R.string.subtitle_picker_offset_plus),
                     onClick = { onDelta(500L) },
                     enabled = enabled,
+                    compact = true,
                     modifier = Modifier.semantics { contentDescription = plusDesc },
                 )
                 AppTextButton(

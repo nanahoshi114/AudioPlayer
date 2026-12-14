@@ -211,6 +211,7 @@ fun DownloadScreen(
                     AppOutlinedButton(
                         stringResource(R.string.download_clear_completed),
                         onClick = { confirmingClear = true },
+                        compact = true,
                         modifier = Modifier.padding(end = 8.dp),
                     )
                 }

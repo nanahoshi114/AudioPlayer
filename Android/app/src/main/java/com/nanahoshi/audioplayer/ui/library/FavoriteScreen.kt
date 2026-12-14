@@ -563,6 +563,7 @@ fun FavoriteScreen(onBack: () -> Unit, viewModel: FavoriteViewModel = viewModel(
                                             AppOutlinedButton(
                                                 text = stringResource(R.string.common_retry),
                                                 onClick = { loadParts(video.bvid) },
+                                                compact = true,
                                             )
                                         }
                                         cachedParts.isNullOrEmpty() -> Text(
