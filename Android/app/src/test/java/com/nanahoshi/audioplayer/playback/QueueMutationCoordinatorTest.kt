@@ -2,6 +2,7 @@ package com.nanahoshi.audioplayer.playback
 
 import androidx.media3.common.Player
 import com.nanahoshi.audioplayer.data.db.QueueItemEntity
+import com.nanahoshi.audioplayer.data.reconcileReorderedIds
 import com.nanahoshi.audioplayer.queuedTrack
 import org.junit.Assert.*
 import org.junit.Test
@@ -150,5 +151,38 @@ class QueueMutationCoordinatorTest {
         assertFalse(owner.leaveSingle(11))
         assertTrue(owner.leaveSingle(22))
         assertFalse(owner.leaveSingle(22))
+    }
+
+    @Test fun reconcileReorderedIdsFiltersDeletedAndAppendsConcurrentAdditions() {
+        assertEquals(emptyList<Long>(), reconcileReorderedIds(emptyList(), listOf(1L, 2L)))
+        assertEquals(listOf(3L, 1L, 2L), reconcileReorderedIds(listOf(1L, 2L, 3L), listOf(3L, 1L, 2L)))
+        assertEquals(
+            listOf(3L, 1L, 4L, 5L),
+            reconcileReorderedIds(listOf(1L, 3L, 4L, 5L), listOf(3L, 2L, 3L, 1L, 99L)),
+        )
+    }
+
+    @Test fun computeMoveStepsUsesSingleMoveAndConvergesForAnyPermutation() {
+        assertEquals(emptyList<Pair<Int, Int>>(), computeMoveSteps(listOf(1L, 2L, 3L), listOf(1L, 2L, 3L)))
+        assertEquals(listOf(0 to 2), computeMoveSteps(listOf(1L, 2L, 3L, 4L), listOf(2L, 3L, 1L, 4L)))
+        assertEquals(listOf(3 to 1), computeMoveSteps(listOf(1L, 2L, 3L, 4L), listOf(1L, 4L, 2L, 3L)))
+
+        val start = listOf(10L, 20L, 30L, 40L, 50L)
+        val target = listOf(50L, 20L, 40L, 10L, 30L)
+        val working = start.toMutableList()
+        computeMoveSteps(start, target).forEach { (from, to) ->
+            working.add(to, working.removeAt(from))
+        }
+        assertEquals(target, working)
+    }
+
+    @Test fun queueEditReorderIsPassiveRejectedDuringTrialAndPreservesReservedSelection() {
+        val reorder = QueueEdit.Reorder(listOf(22L, 11L))
+        assertTrue(reorder.passive)
+        assertFalse(reorder.allowedDuringTrial())
+        val revisions = IntentRevisions()
+        val reserved = revisions.reserve()
+        assertTrue(revisions.accepts(revisions.submit(reorder)))
+        assertTrue(revisions.accepts(reserved))
     }
 }

@@ -170,6 +170,45 @@ internal suspend fun SubtitleSource.workCues(track: TrackEntity): TrackSubtitles
     )
 }
 
+internal suspend fun SubtitleSource.localWorkCuesForSearch(track: TrackEntity): TrackSubtitles {
+    val catalog = loadWorkSubtitleCatalog(db, track.folderId)
+    if (catalog == null) {
+        val files = db.files().listIn(track.folderId).filter { it.localUri != null }
+        val name = pickSubtitleName(track.title, files.map { it.name }) ?: return TrackSubtitles(emptyList())
+        val uri = files.singleOrNull { it.name == name }?.localUri ?: return TrackSubtitles(emptyList())
+        val cues = parseSubtitleDocument(readLocalTextFull(context, uri).orEmpty())
+        return if (cues.isNotEmpty()) {
+            TrackSubtitles(cues, sourceKind = SubtitleSourceKind.LIBRARY_FILE, sourceLabel = name, allowLegacyOverlay = true)
+        } else {
+            TrackSubtitles(emptyList())
+        }
+    }
+    val match = catalog.match(track, allowsCrossSourceFallback())
+    val candidates = WorkSubtitleMatcher.automaticCandidates(match, track, catalog.folders)
+    for (candidate in candidates) {
+        val uri = candidate.file.localUri ?: continue
+        val cues = try {
+            parseSubtitleDocument(readLocalTextFull(context, uri).orEmpty())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (cues.isNotEmpty()) {
+            val historyName = if (track.source == TrackSource.ASMR) pickSubtitleName(track.title,
+                catalog.files.filter {
+                    it.folderId == track.folderId && resolveLibraryFileSource(it, catalog.jaFileIds) == TrackSource.ASMR
+                }.map { it.name },
+            ) else null
+            return TrackSubtitles(
+                cues, sourceKind = SubtitleSourceKind.LIBRARY_FILE, sourceLabel = candidate.file.name,
+                allowLegacyOverlay = candidate.scope == WorkSubtitleScope.SAME_FOLDER && candidate.file.name == historyName,
+            )
+        }
+    }
+    return TrackSubtitles(emptyList())
+}
+
 private suspend fun SubtitleSource.librarySubtitleText(
     file: LibraryFileEntity, folders: Map<Long, FolderEntity>, jaFileIds: Set<Long>,
 ): String? {

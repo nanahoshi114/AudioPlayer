@@ -45,6 +45,8 @@ internal class SleepTimerCoordinator(
     private val elapsedMs: () -> Long,
     private val chapterEnd: suspend (Long, Long, Long) -> Long?,
     private val onChapterUnavailable: () -> Unit = {},
+    private val onStarted: () -> Unit = {},
+    private val onExpired: () -> Unit = {},
 ) {
     private var timerGeneration = 0L
     private var worker: Job? = null
@@ -59,6 +61,7 @@ internal class SleepTimerCoordinator(
         val start = elapsedMs()
         signals.state.value = SleepTimerState.Minutes(totalMs)
         signals.notice.value = null
+        onStarted()
         worker = scope.launch {
             try {
                 runCountdown(generation, start, totalMs)
@@ -90,6 +93,7 @@ internal class SleepTimerCoordinator(
         signals.notice.value = null
         signals.state.value = SleepTimerState.EndOfTrack(id)
         output.pauseAtEnd = true
+        onStarted()
     }
 
     fun chapter() {
@@ -113,6 +117,7 @@ internal class SleepTimerCoordinator(
             signals.notice.value = null
             signals.state.value = SleepTimerState.EndOfChapter(id, end)
             output.pauseAtEnd = true
+            onStarted()
             while (generation == timerGeneration && output.mediaId == id.toString()) {
                 if (output.positionMs >= end) {
                     finish(generation, true)
@@ -161,6 +166,7 @@ internal class SleepTimerCoordinator(
         try {
             if (boundary) output.pauseAtEnd = false
             if (expired) {
+                onExpired()
                 ownership.expireSleep()
                 signals.notice.value = System.currentTimeMillis()
                 output.pause()

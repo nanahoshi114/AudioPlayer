@@ -46,7 +46,9 @@
     <string name="cache_limit_title">缓存上限</string>
     <string name="cache_limit_summary">超过上限时自动清理最早的临时文件 · %1$s</string>
     <string name="cache_cleared">临时文件已清理</string>
-    <string name="cache_note">只清理封面图片等临时缓存。下载的音频、B 站下载音轨和字幕请到「已下载文件」处理。</string>
+    <string name="cache_note">只清理封面图片和未受保护的临时听写音频缓存。已下载的音频、B 站下载音轨和字幕不受影响，请到「已下载文件」处理。</string>
+    <string name="cache_temp_media_title">临时听写音频缓存</string>
+    <string name="cache_temp_media_usage">已占 %1$s · 24 小时自动清理，正在执行的字幕任务受保护</string>
     <string name="cache_dialog_message">缓存超过上限时，会自动清理最早的临时文件。</string>
     <string name="cache_clear_failed">清理缓存失败，请重试</string>
 
@@ -173,4 +175,43 @@
     <string name="settings_model_advanced_desc">听写行为、深度思考、自动润色、日语校对与合并选项</string>
     <string name="a11y_expand_advanced_settings">展开高级参数</string>
     <string name="a11y_collapse_advanced_settings">收起高级参数</string>
+
+    <!-- Phase 3B：播放调优设置（C04 / C06） -->
+    <string name="settings_section_playback">播放调优</string>
+    <string name="settings_loudness_boost_level_title">响度增强强度</string>
+    <string name="settings_loudness_boost_level_summary">当前增益：%1$s（范围 0 至 +12 dB）</string>
+    <string name="settings_pause_rewind_duration_title">暂停回退时长</string>
+    <string name="settings_pause_rewind_duration_summary">恢复播放时自动回退 %1$d 秒</string>
+    <string name="backup_error_invalid_format">备份文件格式无效</string>
+    <string name="backup_error_unsupported_version">不支持此备份版本</string>
+    <string name="backup_error_file_too_large">备份文件超过 16 MB</string>
+
+    <!-- Phase 3C：数据与迁移（C09） -->
+    <string name="settings_section_data_migration">数据与迁移</string>
+    <string name="settings_backup_export_title">导出迁移包</string>
+    <string name="settings_backup_export_summary">导出自建歌单、进度、书签、字幕偏移与收藏等个人数据</string>
+    <string name="settings_backup_import_title">导入迁移包</string>
+    <string name="settings_backup_import_summary">从 JSON 迁移包合并个人数据，较新的本地记录不会被覆盖</string>
+    <string name="settings_backup_export_dialog_title">导出迁移包</string>
+    <string name="settings_backup_export_scope_note">将导出以下白名单数据：自建播放列表、收听进度、书签、字幕偏移、作品偏好、喜欢与稍后听、隐藏条目。</string>
+    <string name="settings_backup_export_privacy_reassurance">安全说明：绝不包含账号密码、Cookie、API Key、剪贴板内容、本地音频文件或临时媒体链接。</string>
+    <string name="settings_backup_export_include_privacy">同时导出最近播放与搜索历史</string>
+    <string name="settings_backup_export_include_privacy_summary">默认关闭，勾选后才会一并写入迁移包</string>
+    <string name="settings_backup_export_confirm">选择保存位置</string>
+    <string name="settings_backup_export_success">已导出迁移包（%1$d 个播放列表 · %2$d 条进度 · %3$d 条书签）</string>
+    <string name="settings_backup_export_failed">导出迁移包失败，请重试</string>
+    <string name="settings_backup_read_failed">读取迁移包失败，请确认文件可访问</string>
+    <string name="settings_backup_import_failed">导入迁移包失败，请重试</string>
+    <string name="settings_backup_picker_unavailable">无法打开系统文件选择器，请检查系统文件管理组件后重试</string>
+    <string name="settings_backup_import_preview_title">确认导入迁移包</string>
+    <string name="settings_backup_import_preview_meta">导出时间：%1$s · 来源平台：%2$s</string>
+    <string name="settings_backup_platform_unknown">未知平台</string>
+    <string name="settings_backup_import_counts">自建播放列表：%1$d（含 %2$d 首曲目）\n收听进度：%3$d · 书签：%4$d · 字幕偏移：%5$d\n作品偏好：%6$d · 喜欢与稍后听：%7$d · 隐藏条目：%8$d</string>
+    <string name="settings_backup_import_include_privacy">同时导入最近播放与搜索历史</string>
+    <string name="settings_backup_import_include_privacy_summary">包含最近播放 %1$d 条、搜索历史 %2$d 条（默认关闭）</string>
+    <string name="settings_backup_import_confirm">开始导入</string>
+    <string name="settings_backup_import_result_title">导入完成</string>
+    <string name="settings_backup_import_result_counts">已合并自建播放列表 %1$d 个（新增曲目 %2$d 首）、收听进度 %3$d 条、书签 %4$d 条、字幕偏移 %5$d 条、作品偏好 %6$d 条、收藏 %7$d 条、隐藏条目 %8$d 条。</string>
+    <string name="settings_backup_import_result_privacy">已合并最近播放 %1$d 条、搜索历史 %2$d 条。</string>
+    <string name="settings_backup_import_result_skipped">另有 %1$d 首播放列表曲目尚未加入本机音频库，已跳过。入库后可再次导入补齐。</string>
 </resources>

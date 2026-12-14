@@ -127,6 +127,49 @@ class SubtitleSource(
         hasRemovableSubtitles(subtitleQueueRow(track))
     }
 
+    /** Never enter workCues, bilibiliCues or librarySubtitleText: localWorkCuesForSearch reads localUri only. */
+    internal suspend fun loadLocalCuesForSearch(track: TrackEntity): List<SubtitleCue> = withContext(Dispatchers.IO) {
+        try {
+            val binding = db.trackSubtitles().getForTrack(track.id)
+            if (binding?.kind == TrackSubtitleKind.NONE) return@withContext emptyList()
+            val row = subtitleQueueRow(track)
+            val manual = when (binding?.kind) {
+                TrackSubtitleKind.APP_FILE, TrackSubtitleKind.EXTERNAL_URI -> boundCues(binding)
+                TrackSubtitleKind.LIBRARY_FILE -> binding.fileId?.let { db.files().get(it) }?.localUri?.let {
+                    TrackSubtitles(parseSubtitleDocument(readLocalTextFull(context, it).orEmpty()),
+                        sourceKind = SubtitleSourceKind.LIBRARY_FILE)
+                }
+                else -> null
+            }
+            if (binding != null && binding.kind != TrackSubtitleKind.GENERATED) {
+                return@withContext manual?.takeIf { it.cues.isNotEmpty() }
+                    ?.let { loadedAttachment(row, it, binding).cues }.orEmpty()
+            }
+            val generated = generatedState(row)
+            if (generated is GeneratedState.Ready) {
+                val loaded = loadedGenerated(generated.fingerprint, generated.document)
+                return@withContext resolveOffset(row, loaded, binding).cues
+            }
+            val cached = if (track.source == TrackSource.BILIBILI && track.bvid != null && track.cid != null) {
+                readBiliSubtitle(context.filesDir, track.bvid, track.cid)?.let {
+                    TrackSubtitles(parseSubtitleDocument(it), sourceKind = SubtitleSourceKind.BILIBILI,
+                        allowLegacyOverlay = true)
+                }
+            } else null
+            val local = cached?.takeIf { it.cues.isNotEmpty() }
+                ?: if (track.source == TrackSource.LOCAL) localCues(track) else null
+            if (local != null && local.cues.isNotEmpty()) return@withContext loadedAttachment(row, local, null).cues
+            val attachment = localWorkCuesForSearch(track)
+            if (attachment.cues.isEmpty()) return@withContext emptyList()
+            loadedAttachment(row, attachment, null).cues
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Revoked grants and missing copies do not invalidate other tracks.
+            emptyList()
+        }
+    }
+
     private suspend fun loadSelection(row: QueuedTrack, includeGenerated: Boolean): LoadedSubtitles = withContext(Dispatchers.IO) {
         try {
             val trackId = row.trackId?.takeIf { it > 0L }

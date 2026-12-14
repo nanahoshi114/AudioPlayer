@@ -35,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import com.nanahoshi.audioplayer.data.ContentIdentity
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -162,17 +163,27 @@ internal fun shouldApplyQueueMediaReplacement(
     return !recoverable || !sameLocalReference(oldUri, persistedLocalUri)
 }
 
-private fun sameLocalReference(a: String?, b: String?): Boolean {
+internal fun normalizeLocalReference(uri: String): String = uri.queueLocalFilePath() ?: uri
+
+internal fun sameLocalReference(a: String?, b: String?): Boolean {
     if (a == null || b == null) return false
     if (a == b) return true
     val path = a.queueLocalFilePath() ?: return false
     return path == b.queueLocalFilePath()
 }
 
-private fun String.queueLocalFilePath(): String? = when {
-    startsWith("/") -> this
-    startsWith("file:") -> parseQueueUri()?.path
-    else -> null
+private fun String.queueLocalFilePath(): String? {
+    val rawPath = when {
+        startsWith("/") -> this
+        startsWith("file:") -> parseQueueUri()?.normalize()?.path
+        else -> null
+    }
+    if (rawPath.isNullOrBlank()) return null
+    return try {
+        java.io.File(rawPath).toPath().normalize().toString()
+    } catch (_: java.nio.file.InvalidPathException) {
+        null
+    }
 }
 
 private fun String.parseQueueUri(): URI? = try {
@@ -186,6 +197,8 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private var subtitles: PlaybackSubtitles? = null
+    private val boost = LoudnessBoostController()
+    private val rewind = PauseRewindPolicy({ android.os.SystemClock.elapsedRealtime() }, initialPlayWhenReady = false)
     private val recovery = PlaybackRecovery()
     private var selectedMediaId: String? = null
     private var restoreJob: Job? = null
@@ -238,6 +251,59 @@ class PlaybackService : MediaSessionService() {
             graph.japaneseAsmr,
             applicationContext,
         )
+        val abLoop = AbLoopCoordinator(
+            scope, object : AbLoopOutput {
+                override val mediaId get() = exoPlayer.currentMediaItem?.mediaId
+                override val positionMs get() = exoPlayer.currentPosition
+                override val durationMs get() = exoPlayer.duration
+                override val playing get() = exoPlayer.isPlaying
+                override val playWhenReady get() = exoPlayer.playWhenReady
+                override fun durationMsOf(index: Int): Long {
+                    val timeline = exoPlayer.currentTimeline
+                    if (index !in 0 until timeline.windowCount) return -1L
+                    val duration = timeline.getWindow(index, androidx.media3.common.Timeline.Window()).durationMs
+                    return duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L } ?: -1L
+                }
+                override fun seekTo(positionMs: Long) = exoPlayer.seekTo(positionMs)
+                override fun seekToItem(index: Int, positionMs: Long) = exoPlayer.seekTo(index, positionMs)
+                override fun play() = exoPlayer.play()
+            }, coordinator.abLoopSignals, android.os.SystemClock::elapsedRealtime,
+            onTooShort = { graph.show(R.string.player_ab_loop_too_short) },
+        )
+        coordinator.abLoop = abLoop
+
+        // A short timer may expire before Room returns. Only expire its own captured anchor.
+        var capture: Job? = null
+        var recorded = false
+        var pendingExpiry: Long? = null
+        fun captureAnchor() {
+            capture?.cancel()
+            recorded = false
+            pendingExpiry = null
+            val item = exoPlayer.currentMediaItem ?: return
+            if (coordinator.ownership.trialOwnershipToken != null || isTrialMediaId(item.mediaId)) return
+            val id = item.mediaId.toLongOrNull() ?: return
+            val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val metadata = item.mediaMetadata
+            val now = System.currentTimeMillis()
+            capture = scope.launch {
+                val row = try {
+                    graph.library.queueSnapshot().firstOrNull { it.queueItemId == id }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    null
+                } ?: return@launch
+                if (coordinator.ownership.trialOwnershipToken != null) return@launch
+                val identity = ContentIdentity.resolve(row) ?: return@launch
+                graph.bedtimeAnchorStore.recordStart(
+                    identity.contentKey, identity.workKey, id, position,
+                    metadata.title?.toString().orEmpty(), metadata.artist?.toString(), now,
+                )
+                recorded = true
+                pendingExpiry?.let(graph.bedtimeAnchorStore::markExpired)
+            }
+        }
         val sleep = SleepTimerCoordinator(
             scope, object : SleepOutput {
                 override var volume: Float
@@ -255,15 +321,41 @@ class PlaybackService : MediaSessionService() {
             chapterEnd = { queueItemId, positionMs, durationMs ->
                 graph.db.chapterBoundary(queueItemId, positionMs, chapterResolver, durationMs)
             },
+            onStarted = ::captureAnchor,
+            onExpired = {
+                val now = System.currentTimeMillis()
+                if (recorded) graph.bedtimeAnchorStore.markExpired(now) else pendingExpiry = now
+            },
             onChapterUnavailable = { graph.show(R.string.player_sleep_chapter_unavailable) },
         )
         coordinator.sleep = sleep
+        val tuning = graph.playbackTuning.state
+        scope.launch {
+            tuning.collect {
+                boost.update(exoPlayer.audioSessionId, it)
+                rewind.onTuningChanged(it)
+            }
+        }
+        scope.launch { coordinator.trial.collect { rewind.clear() } }
         exoPlayer.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                boost.update(audioSessionId, tuning.value)
+            }
+
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) client.dismissRecoveryPlan()
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
             ) {
                 coordinator.controlChanged()
+                rewind.onDiscontinuity(reason)
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    if (abLoop.handleAutoTransition(
+                            oldPosition.mediaItem?.mediaId, oldPosition.mediaItemIndex, newPosition.mediaItem?.mediaId,
+                        )
+                    ) return
                     checkpoints.checkpoint(exoPlayer, SnapshotReason.AUTO, oldPosition)
                 } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
@@ -275,6 +367,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                abLoop.onIsPlayingChanged(isPlaying)
                 if (!isPlaying && exoPlayer.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
                     sleep.playbackChanged()
                 }
@@ -285,6 +378,13 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val mediaId = exoPlayer.currentMediaItem?.mediaId
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) rewind.clear()
+                else rewind.onPlayWhenReadyChanged(
+                    playWhenReady, exoPlayer.playbackState == Player.STATE_READY,
+                    coordinator.ownership.trialOwnershipToken != null || isTrialMediaId(mediaId),
+                    exoPlayer.duration, exoPlayer.currentPosition, tuning.value, client.abLoopState.value,
+                )?.let { exoPlayer.seekTo(it) }
                 coordinator.controlChanged()
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                     sleep.playbackChanged(ended = true)
@@ -312,8 +412,10 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                rewind.onMediaItemTransition()
                 coordinator.controlChanged()
                 val mediaId = mediaItem?.mediaId
+                abLoop.transition(mediaId)
                 sleep.transition(mediaId)
                 if (mediaId != selectedMediaId) {
                     if (isTrialMediaId(mediaId)) exoPlayer.setPlaybackSpeed(1f)
@@ -336,8 +438,10 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                rewind.onPlaybackStateChanged(playbackState)
                 recovery.onPlaybackStateChanged(playbackState)
                 if (playbackState == Player.STATE_ENDED && exoPlayer.mediaItemCount > 0) {
+                    if (abLoop.handleEnded()) return
                     val endedId = exoPlayer.currentMediaItem?.mediaId
                     graph.player.naturalEnd(endedId)
                     if (!isTrialMediaId(endedId)) {
@@ -367,6 +471,7 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                rewind.clear()
                 sleep.playbackChanged()
                 val item = exoPlayer.currentMediaItem ?: return
                 val uri = item.localConfiguration?.uri
@@ -576,6 +681,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        rewind.clear()
+        boost.release()
+        client.dismissRecoveryPlan()
+        client.coordinator.abLoop?.clear()
+        client.coordinator.abLoop = null
         client.coordinator.sleep?.cancel()
         client.coordinator.sleep = null
         client.coordinator.repeat.value = Player.REPEAT_MODE_OFF

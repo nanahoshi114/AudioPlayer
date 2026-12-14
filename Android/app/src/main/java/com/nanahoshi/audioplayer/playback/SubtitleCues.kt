@@ -27,6 +27,11 @@ data class SubtitleCue(
     val sourceCount: Int = 1,
 )
 
+/** The last LRC cue has no explicit end. Never persist its open-ended sentinel. */
+internal fun resolveCueEndMs(rawEndMs: Long, startMs: Long, trackDurationMs: Long): Long? =
+    if (rawEndMs == Long.MAX_VALUE || rawEndMs <= startMs) trackDurationMs.takeIf { it > startMs }
+    else rawEndMs
+
 enum class SubtitleDisplayMode { ORIGINAL, TRANSLATED, BILINGUAL }
 
 fun SubtitleCue.line(mode: SubtitleDisplayMode): String = when (mode) {

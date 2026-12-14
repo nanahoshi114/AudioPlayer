@@ -44,4 +44,5 @@
     <string name="playlist_collection_kind_track">单曲</string>
     <string name="playlist_system_expand">展开全部 %1$d 项</string>
     <string name="playlist_system_collapse">收起</string>
+    <string name="playlist_export_bookmarks_header">全部书签</string>
 </resources>

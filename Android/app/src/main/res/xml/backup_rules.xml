@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="database" path="." />
     <exclude domain="sharedpref" path="bili_secret_prefs.xml" />
+    <exclude domain="sharedpref" path="bedtime_anchor_prefs.xml" />
 </full-backup-content>

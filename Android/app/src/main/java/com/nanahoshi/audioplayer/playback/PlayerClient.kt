@@ -9,6 +9,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.nanahoshi.audioplayer.data.BedtimeAnchor
+import com.nanahoshi.audioplayer.data.BedtimeAnchorStore
+import com.nanahoshi.audioplayer.data.ContentIdentity
+import com.nanahoshi.audioplayer.data.ContentIdentityResolver
+import com.nanahoshi.audioplayer.data.anchorKey
+import com.nanahoshi.audioplayer.data.storedIdentity
+import com.nanahoshi.audioplayer.data.playable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
 import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.LocalAudio
 import com.nanahoshi.audioplayer.data.TrackSource
@@ -93,19 +102,25 @@ internal fun queueClickAction(
     else -> QueueClickAction.RESUME
 }
 
+internal enum class SeekOrPlayResult { PERFORMED, UNAVAILABLE, SUPERSEDED }
+
 class PlayerClient internal constructor(
     context: Context,
     private val library: LibraryRepository,
     privacy: PrivacyPreferences = PrivacyPreferences(context),
     progress: ListeningProgressRepository = ListeningProgressRepository(library.db.history(), privacy),
     controller: Player?,
+    private val bedtimeAnchorStore: BedtimeAnchorStore = BedtimeAnchorStore(context),
+    private val contentResolver: ContentIdentityResolver = ContentIdentityResolver(context, library.db),
     private val onRemovalRejected: (String) -> Unit = {},
 ) {
     constructor(
         context: Context, library: LibraryRepository, privacy: PrivacyPreferences = PrivacyPreferences(context),
         progress: ListeningProgressRepository = ListeningProgressRepository(library.db.history(), privacy),
+        bedtimeAnchorStore: BedtimeAnchorStore = BedtimeAnchorStore(context),
+        contentResolver: ContentIdentityResolver = ContentIdentityResolver(context, library.db),
         onRemovalRejected: (String) -> Unit = {},
-    ) : this(context, library, privacy, progress, null, onRemovalRejected)
+    ) : this(context, library, privacy, progress, null, bedtimeAnchorStore, contentResolver, onRemovalRejected)
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(
@@ -117,11 +132,83 @@ class PlayerClient internal constructor(
     internal val coordinator = QueueMutationCoordinator(appContext, library, progress, privacy, scope)
     val trialSession: StateFlow<TrialSessionState?> = coordinator.trial
     val queueUndoEvent: StateFlow<QueueUndoEvent?> = coordinator.undoEvent
+    private val _queueSheetVisible = MutableStateFlow(false)
+    val queueSheetVisible: StateFlow<Boolean> = _queueSheetVisible
+
+    fun setQueueSheetVisible(visible: Boolean) { _queueSheetVisible.value = visible }
     private var recoveringId: String? = null
     private var terminal: Pair<String, PlaybackPhase.Error>? = null
     private var readyId: String? = null
 
+    internal val hiddenEntries = com.nanahoshi.audioplayer.data.HiddenWorkEntriesRepository(library.db, contentResolver)
+    private val recoveryLibrary = PlaybackFailureRecoveryLibrary(appContext, library, contentResolver, hiddenEntries)
+    private val recovery = PlaybackFailureRecoveryState()
+    val recoveryPlan = recovery.plan
+
+    fun dismissRecoveryPlan() { recovery.reset() }
+    fun retryCurrentItem() = retryPlayback()
+
+    /** Call only after explicit selection (and version confirmation for AltSourceTrack). */
+    fun applyRecoveryOption(option: PlaybackRecoveryOption) {
+        val plan = recoveryPlan.value
+        fun notice(res: Int) = onRemovalRejected(appContext.getString(res))
+        fun unavailable() = notice(R.string.player_recovery_option_unavailable)
+        if (plan == null || plan.options.none { it === option }) return unavailable()
+        if (option is PlaybackRecoveryOption.OpenWorkDetails) {
+            dismissRecoveryPlan()
+            return // Navigation belongs to the screen.
+        }
+        val id = terminal?.first?.toLongOrNull() ?: return unavailable()
+        val revision = reserveSelectionRevision()
+        val expectedGeneration = recovery.currentGeneration()
+        scope.launch {
+            try {
+                val player = ready.await()
+                fun current() = recoveryPlan.value === plan && isSelectionRevisionCurrent(revision) &&
+                    player.currentMediaItem?.mediaId == id.toString() && trialSession.value == null
+                val track = withContext(Dispatchers.IO) {
+                    val fresh = recoveryLibrary.resolve(id, plan.failingUri)
+                    if (fresh?.trackId != plan.trackId || fresh.workId != plan.workId || option !in fresh.options) {
+                        return@withContext null
+                    }
+                    val target = when (option) {
+                        is PlaybackRecoveryOption.LocalCopy -> option.trackId
+                        is PlaybackRecoveryOption.AltSourceTrack -> option.trackId
+                        else -> return@withContext null
+                    }
+                    library.db.tracks().getById(target)
+                }
+                if (!current()) return@launch
+                if (track == null) {
+                    dismissRecoveryPlan()
+                    return@launch unavailable()
+                }
+                val local = option as? PlaybackRecoveryOption.LocalCopy
+                val position = if (local?.trackId == plan.trackId) player.currentPosition.coerceAtLeast(0L) else 0L
+                val intent = PlaybackIntent.PlayAtPosition(QueuePlayable.Saved(track), position)
+                coordinator.execute(
+                    player, QueueEdit.Intent(intent), revision, option, stillCurrent = ::current,
+                    recoveryValid = { recovery.matches(expectedGeneration) },
+                )
+                if (!isSelectionRevisionCurrent(revision)) return@launch
+                val selected = player.currentMediaItem?.mediaId?.toLongOrNull()
+                val row = library.queueSnapshot().firstOrNull { it.queueItemId == selected }
+                if (!isSelectionRevisionCurrent(revision) || player.currentMediaItem?.mediaId != selected.toString()) {
+                    return@launch
+                }
+                if (row?.trackId != track.id) return@launch unavailable()
+                if (recoveryPlan.value === plan) resetPhase(player)
+                if (option is PlaybackRecoveryOption.AltSourceTrack) notice(R.string.player_recovery_switched_version)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                unavailable()
+            }
+        }
+    }
+
     internal fun recovering(player: Player) {
+        dismissRecoveryPlan()
         recoveringId = player.currentMediaItem?.mediaId
         terminal = null
         publish(player)
@@ -129,12 +216,23 @@ class PlayerClient internal constructor(
 
     internal fun failed(player: Player, message: String, retryable: Boolean, offline: Boolean) {
         recoveringId = null
-        val id = player.currentMediaItem?.mediaId ?: return
+        val item = player.currentMediaItem
+        val request = recovery.reset(item?.mediaId)
+        val id = item?.mediaId ?: return
         terminal = id to PlaybackPhase.Error(message, retryable, offline)
         publish(player)
+        val queueId = id.toLongOrNull() ?: return
+        val uri = item.localConfiguration?.uri?.toString()
+        scope.launch {
+            val plan = withContext(Dispatchers.IO) { recoveryLibrary.resolve(queueId, uri) } ?: return@launch
+            if (terminal?.first == id && plan.options.isNotEmpty()) {
+                recovery.publish(request, player.currentMediaItem?.mediaId, plan)
+            }
+        }
     }
 
     internal fun resetPhase(player: Player) {
+        dismissRecoveryPlan()
         recoveringId = null
         terminal = null
         readyId = player.currentMediaItem?.mediaId?.takeIf { player.playbackState == Player.STATE_READY }
@@ -213,10 +311,19 @@ class PlayerClient internal constructor(
         }
     }
 
+    val abLoopState: StateFlow<AbLoopState> = coordinator.abLoopSignals.state
+    val bedtimeAnchor: StateFlow<BedtimeAnchor?> = bedtimeAnchorStore.anchor
     val sleepTimerState: StateFlow<SleepTimerState> = coordinator.sleepSignals.state
     val sleepRemainingMs: StateFlow<Long?> = coordinator.sleepSignals.remaining
     val sleepNoticeAtMs: StateFlow<Long?> = coordinator.sleepSignals.notice
     val channelStatus = coordinator.stereo.status
+    internal val tuningPreferences by lazy { PlaybackTuningPreferences(appContext) }
+    val playbackTuning get() = tuningPreferences.state
+    fun setLoudnessBoostEnabled(value: Boolean) = tuningPreferences.setLoudnessBoostEnabled(value)
+    fun setLoudnessBoostLevelMb(value: Int) = tuningPreferences.setLoudnessBoostLevelMb(value)
+    fun setPauseRewindEnabled(value: Boolean) = tuningPreferences.setPauseRewindEnabled(value)
+    fun setPauseRewindSeconds(value: Int) = tuningPreferences.setPauseRewindSeconds(value)
+
     val channelMode: StateFlow<ChannelMode> = coordinator.channelMode
     val repeatMode: StateFlow<Int> = coordinator.repeat
     val playbackSpeed: StateFlow<Float> = coordinator.speed
@@ -259,15 +366,19 @@ class PlayerClient internal constructor(
     }
 
     fun retryPlayback() {
+        reserveSelectionRevision()
+        dismissRecoveryPlan()
         scope.launch {
             withController {
-                val error = state.value.phase as? PlaybackPhase.Error ?: return@withController
-                if (!error.retryable || currentMediaItem == null) return@withController
-                clearJaPlaybackFailure()
-                resetPhase(this)
-                coordinator.checkpoints.explicitPlay()
-                prepare()
-                play()
+                coordinator.locked {
+                    val error = state.value.phase as? PlaybackPhase.Error ?: return@locked
+                    if (!error.retryable || currentMediaItem == null) return@locked
+                    clearJaPlaybackFailure()
+                    resetPhase(this)
+                    coordinator.checkpoints.explicitPlay()
+                    prepare()
+                    play()
+                }
             }
         }
     }
@@ -285,6 +396,9 @@ class PlayerClient internal constructor(
                 } ?: return@withController
                 coordinator.locked {
                     if (library.queueSnapshot().none { it == row } || currentMediaItem?.mediaId != id.toString()) {
+                        return@locked
+                    }
+                    if (sameLocalReference(local.toString(), currentMediaItem?.localConfiguration?.uri?.toString())) {
                         return@locked
                     }
                     val at = currentMediaItemIndex
@@ -310,7 +424,7 @@ class PlayerClient internal constructor(
     fun toggle() = scope.launch {
         withController {
             coordinator.controlChanged()
-            when (playbackToggle(state.value.phase, playWhenReady)) {
+            when (val action = playbackToggle(state.value.phase, playWhenReady)) {
                 PlaybackToggle.PAUSE -> pause()
                 PlaybackToggle.REPLAY -> {
                     coordinator.checkpoints.explicitPlay()
@@ -318,6 +432,10 @@ class PlayerClient internal constructor(
                     play()
                 }
                 PlaybackToggle.PLAY, PlaybackToggle.RETRY -> {
+                    if (action == PlaybackToggle.RETRY) {
+                        reserveSelectionRevision()
+                        dismissRecoveryPlan()
+                    }
                     coordinator.checkpoints.explicitPlay()
                     if (playbackState == Player.STATE_IDLE) {
                         resetPhase(this)
@@ -329,11 +447,39 @@ class PlayerClient internal constructor(
         }
     }
 
-    fun next() = scope.launch { withController { coordinator.controlChanged(); seekToNext() } }
+    fun next(): Job {
+        reserveSelectionRevision()
+        dismissRecoveryPlan()
+        return scope.launch {
+            withController {
+                coordinator.locked {
+                    coordinator.controlChanged()
+                    seekToNext()
+                }
+            }
+        }
+    }
 
-    fun previous() = scope.launch { withController { coordinator.controlChanged(); seekToPrevious() } }
+    fun previous(): Job {
+        reserveSelectionRevision()
+        dismissRecoveryPlan()
+        return scope.launch {
+            withController {
+                coordinator.locked {
+                    coordinator.controlChanged()
+                    seekToPrevious()
+                }
+            }
+        }
+    }
 
-    fun seekTo(positionMs: Long) = scope.launch { withController { coordinator.controlChanged(); seekTo(positionMs) } }
+    fun seekTo(positionMs: Long, clearLoopIfOutside: Boolean = false) = scope.launch {
+        withController {
+            coordinator.controlChanged()
+            if (clearLoopIfOutside) coordinator.abLoop?.clearIfOutside(positionMs)
+            seekTo(positionMs)
+        }
+    }
 
     fun seekBack(): Job = seekByStep(forward = false)
 
@@ -342,6 +488,88 @@ class PlayerClient internal constructor(
     private fun seekByStep(forward: Boolean): Job = scope.launch {
         withController {
             if (seekStepIfAvailable(forward)) publish(this)
+        }
+    }
+
+    private fun loop(action: AbLoopCoordinator.() -> Unit) {
+        scope.launch { ready.await(); coordinator.abLoop?.action() }
+    }
+
+    fun markAbLoopPoint() = loop { markPoint() }
+    fun setAbLoopA(positionMs: Long? = null) = loop { setPointA(positionMs) }
+    fun setAbLoopB(positionMs: Long? = null) = loop { setPointB(positionMs) }
+    fun setAbLoopRange(startMs: Long, endMs: Long) = loop { setRange(startMs, endMs) }
+    fun clearAbLoop() = loop { clear() }
+
+    fun dismissBedtimeAnchorBanner() {
+        bedtimeAnchorStore.dismissBanner()
+        dismissSleepNotice()
+    }
+
+    /** Reserve before reading Room so a newer selection wins during either lookup. */
+    internal suspend fun seekOrPlayAt(
+        positionMs: Long,
+        matches: (ContentIdentity) -> Boolean,
+        allowed: suspend () -> Boolean = { true },
+        resolve: suspend () -> QueuePlayable?,
+    ): SeekOrPlayResult = withContext(Dispatchers.Main.immediate) {
+        val revision = reserveSelectionRevision()
+        val controller = ready.await()
+        val available = allowed()
+        if (!isSelectionRevisionCurrent(revision)) return@withContext SeekOrPlayResult.SUPERSEDED
+        if (!available) return@withContext SeekOrPlayResult.UNAVAILABLE
+        val id = controller.currentMediaItem?.mediaId?.toLongOrNull()
+        if (id != null && coordinator.ownership.trialOwnershipToken == null) {
+            val row = library.queueSnapshot().firstOrNull { it.queueItemId == id }
+            if (!isSelectionRevisionCurrent(revision)) return@withContext SeekOrPlayResult.SUPERSEDED
+            if (row != null && ContentIdentity.resolve(row)?.let(matches) == true &&
+                coordinator.ownership.trialOwnershipToken == null && controller.currentMediaItem?.mediaId == id.toString()
+            ) {
+                coordinator.controlChanged()
+                coordinator.abLoop?.clearIfOutside(positionMs)
+                controller.seekTo(positionMs)
+                return@withContext SeekOrPlayResult.PERFORMED
+            }
+        }
+        val target = withContext(Dispatchers.IO) { resolve() }
+        if (!isSelectionRevisionCurrent(revision)) return@withContext SeekOrPlayResult.SUPERSEDED
+        if (target == null) return@withContext SeekOrPlayResult.UNAVAILABLE
+        dispatch(PlaybackIntent.PlayAtPosition(target, positionMs), selectionRevision = revision)
+        SeekOrPlayResult.PERFORMED
+    }
+
+    private suspend fun resolveAnchor(anchor: BedtimeAnchor): ContentIdentity? {
+        fun matches(id: ContentIdentity) = anchorKey(id.contentKey) == anchor.contentKey
+        library.queueSnapshot().mapNotNull { ContentIdentity.resolve(it) }.firstOrNull(::matches)?.let { return it }
+        if (!anchor.contentKey.startsWith("digest:") && !anchor.workKey.startsWith("digest:")) {
+            return storedIdentity(anchor.contentKey, anchor.workKey)
+        }
+        return contentResolver.resolveTracks(library.db.tracks().observeAll().first()).values.firstOrNull(::matches)
+    }
+
+    fun restoreBedtimeAnchor() {
+        val anchor = bedtimeAnchor.value ?: return onRemovalRejected(
+            appContext.getString(R.string.player_bedtime_anchor_unavailable),
+        )
+        scope.launch {
+            val restored = try {
+                seekOrPlayAt(anchor.positionMs, { anchorKey(it.contentKey) == anchor.contentKey }) {
+                    resolveAnchor(anchor)?.let { contentResolver.playable(it) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                SeekOrPlayResult.UNAVAILABLE
+            }
+            val message = when (restored) {
+                SeekOrPlayResult.PERFORMED -> {
+                    if (bedtimeAnchor.value == anchor) dismissBedtimeAnchorBanner()
+                    R.string.player_bedtime_anchor_restored
+                }
+                SeekOrPlayResult.UNAVAILABLE -> R.string.player_bedtime_anchor_unavailable
+                SeekOrPlayResult.SUPERSEDED -> return@launch
+            }
+            onRemovalRejected(appContext.getString(message))
         }
     }
 
@@ -474,6 +702,8 @@ class PlayerClient internal constructor(
 
     fun move(from: Int, to: Int) = submit(QueueEdit.Move(from, to))
 
+    fun reorder(orderedIds: List<Long>): Job = submit(QueueEdit.Reorder(orderedIds))
+
     @Suppress("UNUSED_PARAMETER")
     fun remove(index: Int, queueItemId: Long) = submit(QueueEdit.Remove(queueItemId))
 
@@ -499,6 +729,7 @@ class PlayerClient internal constructor(
         val metadata = player.mediaMetadata
         val duration = player.duration.takeIf { it > 0 } ?: 0L
         val id = player.currentMediaItem?.mediaId
+        recovery.trackChanged(id)
         val phase = reducePlaybackPhase(
             hasMedia = player.mediaItemCount > 0,
             playbackState = player.playbackState,

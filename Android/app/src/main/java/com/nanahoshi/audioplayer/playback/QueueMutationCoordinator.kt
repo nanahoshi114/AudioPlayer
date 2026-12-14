@@ -12,6 +12,7 @@ import com.nanahoshi.audioplayer.data.LibraryRepository
 import com.nanahoshi.audioplayer.data.ListeningProgressRepository
 import com.nanahoshi.audioplayer.data.PrivacyPreferences
 import com.nanahoshi.audioplayer.data.RemovalCleanup
+import com.nanahoshi.audioplayer.data.reconcileReorderedIds
 import com.nanahoshi.audioplayer.data.db.PlaybackStateEntity
 import com.nanahoshi.audioplayer.data.db.QueuedTrack
 import com.nanahoshi.audioplayer.data.db.QueueItemEntity
@@ -29,6 +30,7 @@ internal sealed interface QueueEdit {
     data class Select(val id: Long, val restart: Boolean) : QueueEdit
     data class PlaySaved(val item: QueuePlayable.Saved) : QueueEdit
     data class Move(val from: Int, val to: Int) : QueueEdit
+    data class Reorder(val orderedIds: List<Long>) : QueueEdit
     data class Remove(val id: Long) : QueueEdit
     data class Undo(val token: Long) : QueueEdit
     data class Exit(val autoResume: Boolean?, val token: Long, val automatic: Boolean = false) : QueueEdit
@@ -37,7 +39,7 @@ internal sealed interface QueueEdit {
 
 internal val QueueEdit.passive: Boolean
     get() = when (this) {
-        is QueueEdit.Move, is QueueEdit.Remove, is QueueEdit.Delete -> true
+        is QueueEdit.Move, is QueueEdit.Reorder, is QueueEdit.Remove, is QueueEdit.Delete -> true
         is QueueEdit.Intent -> value is PlaybackIntent.AppendToQueue || value is PlaybackIntent.InsertNext
         else -> false
     }
@@ -121,6 +123,37 @@ private data class Commit(
     val cleanup: RemovalCleanup?,
 )
 
+internal fun computeMoveSteps(currentIds: List<Long>, targetIds: List<Long>): List<Pair<Int, Int>> {
+    if (currentIds == targetIds || currentIds.size != targetIds.size) return emptyList()
+    var firstDiff = 0
+    while (firstDiff < currentIds.size && currentIds[firstDiff] == targetIds[firstDiff]) firstDiff++
+    var lastDiff = currentIds.lastIndex
+    while (lastDiff > firstDiff && currentIds[lastDiff] == targetIds[lastDiff]) lastDiff--
+    if (firstDiff < lastDiff) {
+        if (currentIds[firstDiff] == targetIds[lastDiff] &&
+            currentIds.subList(firstDiff + 1, lastDiff + 1) == targetIds.subList(firstDiff, lastDiff)
+        ) {
+            return listOf(firstDiff to lastDiff)
+        }
+        if (currentIds[lastDiff] == targetIds[firstDiff] &&
+            currentIds.subList(firstDiff, lastDiff) == targetIds.subList(firstDiff + 1, lastDiff + 1)
+        ) {
+            return listOf(lastDiff to firstDiff)
+        }
+    }
+    val working = currentIds.toMutableList()
+    val steps = mutableListOf<Pair<Int, Int>>()
+    for (targetIdx in targetIds.indices) {
+        val curIdx = working.indexOf(targetIds[targetIdx])
+        if (curIdx < 0) return emptyList()
+        if (curIdx != targetIdx) {
+            steps += curIdx to targetIdx
+            working.add(targetIdx, working.removeAt(curIdx))
+        }
+    }
+    return steps
+}
+
 private fun Player.order() = (0 until mediaItemCount).map { getMediaItemAt(it).mediaId.toLongOrNull() }
 
 /** Entry points run on main; only immutable values cross the Room/IO boundary. */
@@ -135,6 +168,8 @@ internal class QueueMutationCoordinator(
     private val queue = db.queue()
     private val queueMutex = Mutex()
     val ownership = QueueOwnership()
+    val abLoopSignals = AbLoopSignals()
+    var abLoop: AbLoopCoordinator? = null
     val sleepSignals = SleepSignals()
     var sleep: SleepTimerCoordinator? = null
     val stereo = StereoChannelAudioProcessor()
@@ -302,7 +337,97 @@ internal class QueueMutationCoordinator(
     private fun SuspendedQueueSnapshot.state() =
         PlaybackStateEntity(queueItemId = queueItemId, positionMs = positionMs)
 
-    suspend fun execute(player: Player, edit: QueueEdit, revision: Long?) {
+    private suspend fun executeReorderFast(player: Player, edit: QueueEdit, revision: Long?): Boolean {
+        var recovery: Pair<Long, SuspendedQueueSnapshot>? = null
+        try {
+            var alignedHandled = true
+            locked {
+                if (!revisions.accepts(revision) || ownership.suspended != null) return@locked
+                val rows = queue.snapshot()
+                val order = rows.map { it.queueItemId }
+                val targetOrder = when (edit) {
+                    is QueueEdit.Reorder -> reconcileReorderedIds(order, edit.orderedIds)
+                    is QueueEdit.Move -> {
+                        if (edit.from !in rows.indices || edit.to !in rows.indices || edit.from == edit.to) return@locked
+                        order.toMutableList().apply { add(edit.to, removeAt(edit.from)) }
+                    }
+                    else -> return@locked
+                }
+                if (targetOrder == order) return@locked
+                if (player.order() != order) {
+                    alignedHandled = false
+                    return@locked
+                }
+                val formal = selection(player, rows)
+                val initialControl = controlRevision
+                val byId = rows.associateBy { it.queueItemId }
+                val newRows = targetOrder.map(byId::getValue)
+                withContext(NonCancellable) {
+                    val committed = formal.restored(newRows)
+                    db.withTransaction {
+                        check(queue.snapshot() == rows)
+                        targetOrder.forEachIndexed { index, id ->
+                            if (order[index] != id) queue.updatePosition(id, index)
+                        }
+                        queue.savePlayback(committed.state())
+                    }
+                    var finalSelection = committed
+                    var liveRemoved = false
+                    var revisionAtSave = initialControl
+                    while (true) {
+                        val observed = controlRevision
+                        val live = selection(player, rows)
+                        liveRemoved = newRows.none { it.queueItemId == live.queueItemId }
+                        val latest = reconcilePassiveSelection(committed, live, rows, newRows)
+                        val drift = observed != revisionAtSave || latest.queueItemId != finalSelection.queueItemId ||
+                            latest.wasPlaying != finalSelection.wasPlaying ||
+                            (!latest.wasPlaying && latest.positionMs != finalSelection.positionMs)
+                        finalSelection = latest
+                        if (!drift && !checkpoints.hasPending) break
+                        checkpoints.flushBeforeAdvance(latest.state(), false)
+                        revisionAtSave = observed
+                    }
+                    ownership.invalidate()
+                    ownership.modified = newRows.isNotEmpty()
+                    undoEvent.value = null
+                    ownership.advance()
+                    val selected = finalSelection.copy(
+                        repeatMode = ownership.repeatFor(finalSelection.queueItemId, finalSelection.repeatMode, false),
+                    )
+                    checkpoints.bind(newRows, selected.queueItemId, restoring = false, start = false)
+                    recovery = ownership.queueGeneration to selected
+                    player.repeatMode = selected.repeatMode
+                    computeMoveSteps(order, targetOrder).forEach { (from, to) ->
+                        player.moveMediaItem(from, to)
+                    }
+                    if (liveRemoved || player.currentMediaItem?.mediaId != selected.queueItemId.toString()) {
+                        player.seekTo(selected.index, selected.positionMs)
+                    }
+                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                    check(player.order() == targetOrder)
+                }
+            }
+            return alignedHandled
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val (generation, expected) = recovery ?: throw error
+            withRevalidatedQueue { items, rows ->
+                if (ownership.canRestore(generation)) applyFull(player, items, expected.restored(rows))
+            }
+            return true
+        }
+    }
+
+    suspend fun execute(
+        player: Player, edit: QueueEdit, revision: Long?,
+        recoveryOption: PlaybackRecoveryOption? = null,
+        stillCurrent: () -> Boolean = { true },
+        recoveryValid: () -> Boolean = { true },
+    ) {
+        if (edit is QueueEdit.Move || edit is QueueEdit.Reorder) {
+            if (executeReorderFast(player, edit, revision)) return
+        }
         val intent = (edit as? QueueEdit.Intent)?.value
         val requested = when (intent) {
             is PlaybackIntent.StartTrial -> return startTrial(player, intent, revision)
@@ -313,7 +438,6 @@ internal class QueueMutationCoordinator(
             is PlaybackIntent.PlayAtPosition -> listOf(intent.target)
             null -> listOfNotNull((edit as? QueueEdit.PlaySaved)?.item)
         }.toList()
-        val moveOrder = if (edit is QueueEdit.Move) queue.items().map { it.id } else null
         val savedTracks = requested.filterIsInstance<QueuePlayable.Saved>().map { it.track.id }.distinct()
             .chunked(500).flatMap { db.tracks().getByIds(it) }.associateBy { it.id }
         // Refresh saved file bindings before the probe without collapsing repeated occurrences.
@@ -345,6 +469,10 @@ internal class QueueMutationCoordinator(
             }
             inputs.map { it.playbackTarget(context) }
         }
+        if (recoveryOption != null) {
+            // Never apply the old local override to a newly rebound track.
+            check(inputs.single() == requested.single())
+        }
         var recovery: Pair<Long, SuspendedQueueSnapshot>? = null
         var cleanup: RemovalCleanup? = null
         try {
@@ -353,7 +481,6 @@ internal class QueueMutationCoordinator(
                 if (ownership.suspended != null && !edit.allowedDuringTrial()) return@withRevalidatedQueue
                 if (edit is QueueEdit.Exit && ownership.trialOwnershipToken != edit.token) return@withRevalidatedQueue
                 if (undo != null && ownership.undo !== undo) return@withRevalidatedQueue
-                if (moveOrder != null && moveOrder != rows.map { it.queueItemId }) return@withRevalidatedQueue
                 if (edit is QueueEdit.Move && (edit.from !in rows.indices || edit.to !in rows.indices || edit.from == edit.to)) {
                     return@withRevalidatedQueue
                 }
@@ -361,6 +488,7 @@ internal class QueueMutationCoordinator(
                 if (edit is QueueEdit.Select && rows.none { it.queueItemId == edit.id }) return@withRevalidatedQueue
                 val formal = selection(player, rows)
                 if (!revisions.accepts(revision)) return@withRevalidatedQueue
+                if (!stillCurrent()) return@withRevalidatedQueue
                 // The suspended snapshot supplies the anchor; do not touch the trial timeline
                 // until the replacement or single-next transaction has actually committed.
                 val inTrial = ownership.suspended != null
@@ -381,7 +509,9 @@ internal class QueueMutationCoordinator(
                         }
                         if (current != null && outgoing != null) checkpoints.outgoing(current, outgoing)
                         val result = commit(edit, intent, inputs, rows, formal, undo, inTrial)
-                        if (!revisions.accepts(revision)) throw CancellationException("Superseded selection")
+                        if (!revisions.accepts(revision) || !recoveryValid()) {
+                            throw CancellationException("Superseded selection")
+                        }
                         result
                     }
                     if (commit == null) {
@@ -446,6 +576,16 @@ internal class QueueMutationCoordinator(
                     val prepared = order.zip(media).toMap() + undoMedia.orEmpty() +
                         commit.inserted.mapIndexed { i, id -> id to inputs[i].mediaItem(id, targets[i]) }
                     val next = commit.rows.map { prepared.getValue(it.queueItemId) }
+                    // Rebuild even an existing occurrence: its old URI may be the failing one.
+                    // Keep the database identity, metadata and subtitle bindings intact.
+                    if (recoveryOption != null) {
+                        val refreshed = inputs.single().mediaItem(checkNotNull(selected.queueItemId), targets.single())
+                        val replacement = if (recoveryOption is PlaybackRecoveryOption.LocalCopy) {
+                            refreshed.buildUpon().setUri(recoveryOption.targetUri).setMimeType(null).build()
+                        } else refreshed
+                        applyFull(player, next.toMutableList().apply { set(selected.index, replacement) }, selected)
+                        return@withContext
+                    }
                     // Preserve buffered playback on simple edits; replace a stale controller wholesale.
                     when {
                         !aligned || player.order() != order || intent is PlaybackIntent.ReplaceContext ||
@@ -455,6 +595,8 @@ internal class QueueMutationCoordinator(
                             player.repeatMode = selected.repeatMode
                             when {
                                 edit is QueueEdit.Move -> player.moveMediaItem(edit.from, edit.to)
+                                edit is QueueEdit.Reorder -> computeMoveSteps(order, commit.rows.map { it.queueItemId })
+                                    .forEach { (from, to) -> player.moveMediaItem(from, to) }
                                 edit is QueueEdit.Remove -> player.removeMediaItem(order.indexOf(edit.id))
                                 commit.inserted.isNotEmpty() -> {
                                     val at = commit.rows.indexOfFirst { it.queueItemId == commit.inserted.first() }
@@ -546,7 +688,16 @@ internal class QueueMutationCoordinator(
                 is QueueEdit.Move -> {
                     val order = rows.toMutableList()
                     order.add(edit.to, order.removeAt(edit.from))
-                    order.forEachIndexed { index, row -> queue.updatePosition(row.queueItemId, index) }
+                    order.forEachIndexed { index, row ->
+                        if (rows[index].queueItemId != row.queueItemId) queue.updatePosition(row.queueItemId, index)
+                    }
+                }
+                is QueueEdit.Reorder -> {
+                    val currentIds = rows.map { it.queueItemId }
+                    val targetIds = reconcileReorderedIds(currentIds, edit.orderedIds)
+                    targetIds.forEachIndexed { index, id ->
+                        if (currentIds[index] != id) queue.updatePosition(id, index)
+                    }
                 }
                 is QueueEdit.Remove -> {
                     queue.delete(edit.id)
