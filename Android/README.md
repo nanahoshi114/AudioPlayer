@@ -12,7 +12,7 @@
 
 | 项目 | 要求 / 版本 |
 | --- | --- |
-| 应用版本 | `versionName = "1.5"` / `versionCode = 6`（Release APK 由 Android Studio 签名输出至 `app/release/app-release.apk`） |
+| 应用版本 | `versionName = "1.6"` / `versionCode = 7`（Release APK 由 Android Studio 签名输出至 `app/release/app-release.apk`） |
 | Android SDK | `compileSdk 37` / `targetSdk 37` / `minSdk 24`（Android 7.0+） |
 | 目标 ABI | 仅 `arm64-v8a`（`app/build.gradle.kts` 配置 `ndk.abiFilters += "arm64-v8a"`，内含 `sherpa-onnx` 与 `onnxruntime`） |
 | 构建工具 | Gradle `9.6.0`、AGP `9.4.1`、Kotlin `2.2.10`、Gradle Daemon JDK `25`（编译目标 Java 11） |
